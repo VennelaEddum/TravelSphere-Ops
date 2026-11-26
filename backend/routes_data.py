@@ -21,17 +21,6 @@ def get_auth_user(authorization: Optional[str] = Header(None)):
         )
     token = parts[1]
     
-    # Handle demo JWT tokens
-    if token.startswith("demo_jwt_token_"):
-        if "super_admin" in token:
-            return {"userId": 1, "role": "Super Admin", "franchiseId": None, "branchId": None}
-        elif "franchise_owner" in token:
-            return {"userId": 2, "role": "Franchise Owner", "franchiseId": 1, "branchId": None}
-        elif "branch_manager" in token or "franchise_manager" in token:
-            return {"userId": 3, "role": "Branch Manager", "franchiseId": 1, "branchId": 1}
-        elif "staff" in token:
-            return {"userId": 4, "role": "Staff", "franchiseId": 1, "branchId": 1}
-
     payload = decode_access_token(token)
     if not payload:
         raise HTTPException(
@@ -241,6 +230,11 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
     Retrieves information strictly bounded by the user's role and data scope.
     """
     user = get_auth_user(authorization)
+    from backend.finance_agent import answer_finance_question
+
+    finance_answer = answer_finance_question(req.message, user)
+    if finance_answer is not None:
+        return ChatResponse(**finance_answer)
     role = user.get("role")
     user_id = user.get("userId")
     branch_id = user.get("branchId")

@@ -1,10 +1,15 @@
 import os
+import secrets
 import bcrypt
 import jwt
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "travelsphere-ops-jwt-secret-key-2026-secure-franchise-ops")
+SECRET_KEY = os.getenv("JWT_SECRET_KEY")
+if not SECRET_KEY:
+    if os.getenv("ENVIRONMENT", "development").lower() in {"prod", "production"}:
+        raise RuntimeError("JWT_SECRET_KEY must be configured in production.")
+    SECRET_KEY = secrets.token_urlsafe(48)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
 

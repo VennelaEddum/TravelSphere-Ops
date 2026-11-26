@@ -336,7 +336,13 @@ def login(request: LoginRequest):
     if email_clean in DEMO_ACCOUNTS:
         demo = DEMO_ACCOUNTS[email_clean]
         if demo["password"] == request.password:
-            token = f"demo_jwt_token_{demo['role'].replace(' ', '_').lower()}_{int(datetime.now().timestamp())}"
+            token = create_access_token({
+                "sub": demo["email"],
+                "userId": demo["id"],
+                "role": demo["role"],
+                "franchiseId": demo.get("franchiseId"),
+                "branchId": demo.get("branchId"),
+            })
             return LoginResponse(
                 success=True,
                 token=token,

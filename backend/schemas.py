@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, field_validator
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Literal
 import re
 
 EMAIL_REGEX = r"^[\w\.-]+@[\w\.-]+\.\w+$"
@@ -89,3 +89,4 @@ class ChatResponse(BaseModel):
     authorized_role: str
     records_accessed: Optional[int] = 0
     is_demo: bool = True
+    agent_source: Optional[Literal["AI_GENERATED", "RULE_BASED_FALLBACK"]] = None

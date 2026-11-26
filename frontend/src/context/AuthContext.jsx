@@ -79,17 +79,16 @@ export const AuthProvider = ({ children }) => {
     try {
       const demoAccount = DEMO_ACCOUNTS[roleName];
       if (!demoAccount) throw new Error(`Demo role ${roleName} not found`);
-      
-      const demoToken = `demo_jwt_${roleName.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`;
-      setUser(demoAccount);
-      setToken(demoToken);
+      const result = await loginUser(demoAccount.email, demoAccount.password);
+      setUser(result.user);
+      setToken(result.token);
       setIsDemo(true);
       if (roleName === ROLES.SUPER_ADMIN) {
         setSelectedBranch('All Branches');
       } else {
         setSelectedBranch(demoAccount.branchName);
       }
-      return demoAccount;
+      return result.user;
     } catch (err) {
       setAuthError(err.message);
       throw err;
