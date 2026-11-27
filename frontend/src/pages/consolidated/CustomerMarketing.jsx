@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Users, Megaphone, Star, ShieldAlert } from 'lucide-react';
+import { Users, Megaphone, Star, ShieldAlert, Tag } from 'lucide-react';
 import { CustomerManagement } from '../customers/CustomerManagement';
 import { MarketingCampaigns } from '../marketing/MarketingCampaigns';
 import { CustomerFeedback } from '../feedback/CustomerFeedback';
+import { OffersManagement } from '../offers/OffersManagement';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 
@@ -13,7 +14,13 @@ export const CustomerMarketing = () => {
   const currentTab = searchParams.get('tab') || 'customers';
 
   const [activeTab, setActiveTab] = useState(
-    currentTab === 'marketing' ? 'marketing' : currentTab === 'feedback' ? 'feedback' : 'customers'
+    currentTab === 'marketing'
+      ? 'marketing'
+      : currentTab === 'feedback'
+      ? 'feedback'
+      : currentTab === 'offers'
+      ? 'offers'
+      : 'customers'
   );
 
   const handleTabChange = (tab) => {
@@ -67,6 +74,18 @@ export const CustomerMarketing = () => {
         </button>
 
         <button
+          onClick={() => handleTabChange('offers')}
+          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'offers'
+              ? 'border-teal-600 text-teal-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Tag className="w-4 h-4" />
+          <span>Offers & Discounts</span>
+        </button>
+
+        <button
           onClick={() => handleTabChange('feedback')}
           className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'feedback'
@@ -82,6 +101,7 @@ export const CustomerMarketing = () => {
       {/* Render Consolidated View */}
       {activeTab === 'customers' && <CustomerManagement />}
       {activeTab === 'marketing' && <MarketingCampaigns />}
+      {activeTab === 'offers' && <OffersManagement />}
       {activeTab === 'feedback' && <CustomerFeedback />}
     </div>
   );

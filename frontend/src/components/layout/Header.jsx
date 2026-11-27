@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
+import { notificationsApi } from '../../api/customerMarketingApi';
 import {
   Menu,
   Bell,
@@ -62,9 +63,27 @@ export const Header = ({ onOpenMobileMenu, isCollapsed }) => {
 
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isBranchMenuOpen, setIsBranchMenuOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const userMenuRef = useRef(null);
   const branchMenuRef = useRef(null);
+
+  // Fetch unread notifications count
+  useEffect(() => {
+    let isMounted = true;
+    const fetchUnread = async () => {
+      try {
+        const res = await notificationsApi.getNotifications();
+        if (isMounted && res) {
+          setUnreadCount(res.unread_count ?? (res.notifications ? res.notifications.filter(n => !n.isRead && !n.is_read).length : 0));
+        }
+      } catch (e) {
+        // Silent fallback
+      }
+    };
+    fetchUnread();
+    return () => { isMounted = false; };
+  }, [location.pathname, selectedBranch]);
 
   // Close dropdowns when clicking outside
   useEffect(() => {
@@ -180,7 +199,13 @@ export const Header = ({ onOpenMobileMenu, isCollapsed }) => {
           title="Notifications"
         >
           <Bell className="w-5 h-5" />
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white" />
+          {unreadCount > 0 ? (
+            <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-rose-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center ring-2 ring-white">
+              {unreadCount > 9 ? '9+' : unreadCount}
+            </span>
+          ) : (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-slate-300 rounded-full" />
+          )}
         </Link>
 
         {/* User Profile Menu */}

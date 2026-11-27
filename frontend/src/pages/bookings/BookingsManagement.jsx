@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import {
@@ -30,6 +30,7 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { INITIAL_BOOKINGS } from '../../mock/bookingData';
 import { INITIAL_PACKAGES } from '../../mock/packageData';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { bookingsApi } from '../../api/customerMarketingApi';
 
 export const BookingsManagement = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -43,6 +44,7 @@ export const BookingsManagement = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [paymentFilter, setPaymentFilter] = useState('All');
+  const [loading, setLoading] = useState(false);
 
   // Modals & Drawers
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -59,11 +61,51 @@ export const BookingsManagement = () => {
     customerPhone: '',
     packageName: 'Goa Coastal Weekend Break',
     branchName: userBranch === 'All Branches' ? 'Mumbai' : userBranch,
-    travelDate: '25 Nov 2026',
+    travelDate: '2026-12-15',
     pax: 2,
     totalAmount: 37000,
     specialRequests: ''
   });
+
+  const normalizeBooking = (b) => ({
+    id: b.booking_reference || `BK-${b.booking_id || Math.floor(1000 + Math.random() * 9000)}`,
+    backendId: b.booking_id,
+    customerName: b.customer_name || 'Valued Customer',
+    customerId: b.customer_id || 1,
+    customerEmail: b.customer_email || 'client@travelsphere.ops',
+    customerPhone: b.customer_phone || '+91 98000 00000',
+    packageName: b.package_name,
+    branchName: b.branch_name || (b.branch_id === 2 ? 'Pune' : 'Mumbai'),
+    branchId: b.branch_id || 1,
+    franchiseId: b.franchise_id || 1,
+    travelDate: b.travel_date || '2026-12-15',
+    bookingDate: b.created_at ? b.created_at.slice(0, 10) : 'Today',
+    pax: b.pax || 2,
+    totalAmount: b.amount || 35000,
+    paymentStatus: (b.status === 'Confirmed' || b.status === 'Completed') ? 'Paid' : b.status === 'Cancelled' ? 'Refunded' : 'Pending',
+    bookingStatus: b.status || 'Confirmed',
+    assignedStaffName: b.assigned_staff_name || 'Travel Consultant',
+    assignedStaffId: b.assigned_staff_id,
+    specialRequests: 'Standard tour logistics & airport transfers included.'
+  });
+
+  const loadBookings = async () => {
+    setLoading(true);
+    try {
+      const res = await bookingsApi.getBookings();
+      if (res && res.bookings && res.bookings.length > 0) {
+        setBookings(res.bookings.map(normalizeBooking));
+      }
+    } catch (err) {
+      console.warn('Using initial bookings fallback:', err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadBookings();
+  }, [userBranch]);
 
   // Role branch filtering
   const branchScopedBookings = userBranch === 'All Branches'
@@ -96,7 +138,7 @@ export const BookingsManagement = () => {
       customerPhone: '',
       packageName: 'Goa Coastal Weekend Break',
       branchName: userBranch === 'All Branches' ? 'Mumbai' : userBranch,
-      travelDate: '25 Nov 2026',
+      travelDate: '2026-12-15',
       pax: 2,
       totalAmount: 37000,
       specialRequests: ''
@@ -104,27 +146,49 @@ export const BookingsManagement = () => {
     setIsAddOpen(true);
   };
 
-  const handleSaveAdd = (e) => {
+  const handleSaveAdd = async (e) => {
     e.preventDefault();
     if (!formData.customerName) return;
 
-    const newBooking = {
-      id: `BK-${Math.floor(1000 + Math.random() * 9000)}`,
-      customerName: formData.customerName,
-      customerEmail: formData.customerEmail || 'customer@gmail.com',
-      customerPhone: formData.customerPhone || '+91 98000 00000',
-      packageName: formData.packageName,
-      branchName: formData.branchName,
-      bookingDate: 'Today',
-      travelDate: formData.travelDate,
-      pax: Number(formData.pax),
-      totalAmount: Number(formData.totalAmount),
-      paymentStatus: 'Paid',
-      bookingStatus: 'Confirmed',
-      specialRequests: formData.specialRequests || 'Standard package inclusions.'
-    };
+    try {
+      const travelDateFormatted = formData.travelDate && formData.travelDate.includes('-')
+        ? formData.travelDate
+        : '2026-12-15';
 
-    setBookings([newBooking, ...bookings]);
+      const payload = {
+        customerId: 1,
+        customerName: formData.customerName,
+        packageName: formData.packageName,
+        travelDate: travelDateFormatted,
+        pax: Number(formData.pax) || 2,
+        amount: Number(formData.totalAmount) || 35000,
+        branchId: user?.branchId || 1,
+        status: 'Confirmed'
+      };
+
+      const created = await bookingsApi.createBooking(payload);
+      if (created) {
+        setBookings([normalizeBooking(created), ...bookings]);
+      }
+    } catch (err) {
+      console.error('Failed to create booking on backend:', err.message);
+      const newBooking = {
+        id: `BK-${Math.floor(1000 + Math.random() * 9000)}`,
+        customerName: formData.customerName,
+        customerEmail: formData.customerEmail || 'customer@gmail.com',
+        customerPhone: formData.customerPhone || '+91 98000 00000',
+        packageName: formData.packageName,
+        branchName: formData.branchName,
+        bookingDate: 'Today',
+        travelDate: formData.travelDate,
+        pax: Number(formData.pax),
+        totalAmount: Number(formData.totalAmount),
+        paymentStatus: 'Paid',
+        bookingStatus: 'Confirmed',
+        specialRequests: formData.specialRequests || 'Standard package inclusions.'
+      };
+      setBookings([newBooking, ...bookings]);
+    }
     setIsAddOpen(false);
   };
 
@@ -133,7 +197,15 @@ export const BookingsManagement = () => {
     setIsDrawerOpen(true);
   };
 
-  const handleConfirmStatus = (bookingId) => {
+  const handleConfirmStatus = async (bookingId) => {
+    const target = bookings.find((b) => b.id === bookingId);
+    if (target?.backendId) {
+      try {
+        await bookingsApi.updateBooking(target.backendId, { status: 'Confirmed' });
+      } catch (e) {
+        console.warn('Backend update failed:', e.message);
+      }
+    }
     setBookings(
       bookings.map((b) => (b.id === bookingId ? { ...b, bookingStatus: 'Confirmed', paymentStatus: 'Paid' } : b))
     );
@@ -144,8 +216,15 @@ export const BookingsManagement = () => {
     setIsConfirmCancelOpen(true);
   };
 
-  const handleConfirmCancel = () => {
+  const handleConfirmCancel = async () => {
     if (!bookingToCancel) return;
+    if (bookingToCancel.backendId) {
+      try {
+        await bookingsApi.updateBooking(bookingToCancel.backendId, { status: 'Cancelled' });
+      } catch (e) {
+        console.warn('Backend cancel update failed:', e.message);
+      }
+    }
     setBookings(
       bookings.map((b) =>
         b.id === bookingToCancel.id ? { ...b, bookingStatus: 'Cancelled' } : b

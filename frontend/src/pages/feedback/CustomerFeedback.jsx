@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import {
@@ -14,7 +14,9 @@ import {
   Building2,
   Smile,
   Meh,
-  Frown
+  Frown,
+  RefreshCw,
+  Loader2
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -29,6 +31,7 @@ import {
   INITIAL_REVIEWS
 } from '../../mock/feedbackData';
 import { formatNumber } from '../../utils/formatters';
+import { feedbackApi } from '../../api/customerMarketingApi';
 import {
   ResponsiveContainer,
   BarChart,
@@ -43,11 +46,16 @@ import {
 export const CustomerFeedback = () => {
   const { user, role, selectedBranch } = useAuth();
 
-  const userBranch = (role === ROLES.FRANCHISE_OWNER || role === ROLES.FRANCHISE_MANAGER)
+  const userBranch = (role === ROLES.FRANCHISE_OWNER || role === ROLES.BRANCH_MANAGER)
     ? (user?.branchName || 'Mumbai')
     : selectedBranch;
 
-  const [reviews, setReviews] = useState(INITIAL_REVIEWS);
+  const [reviews, setReviews] = useState([]);
+  const [summary, setSummary] = useState(FEEDBACK_SUMMARY);
+  const [branchSat, setBranchSat] = useState(BRANCH_SATISFACTION);
+  const [ratingDist, setRatingDist] = useState(RATING_DISTRIBUTION);
+  const [loading, setLoading] = useState(true);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [sentimentFilter, setSentimentFilter] = useState('All');
 
@@ -56,16 +64,60 @@ export const CustomerFeedback = () => {
   const [selectedReview, setSelectedReview] = useState(null);
   const [replyText, setReplyText] = useState('');
 
+  const normalizeReview = (r) => ({
+    id: r.feedback_id || r.id,
+    customerName: r.customer_name || r.customerName,
+    branch: r.branch_name || r.branch || 'Mumbai',
+    tourPackage: r.tour_package || r.tourPackage,
+    rating: Number(r.rating || 5),
+    date: r.created_at ? r.created_at.slice(0, 10) : (r.date || 'Recently'),
+    comment: r.comment || '',
+    sentiment: r.sentiment || 'Positive',
+    responseStatus: r.response_status || r.responseStatus || 'Pending Action',
+    officialResponse: r.official_response ?? r.officialResponse ?? null
+  });
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const res = await feedbackApi.getFeedback();
+      if (res && res.reviews) {
+        setReviews(res.reviews.map(normalizeReview));
+      } else {
+        setReviews(INITIAL_REVIEWS.map(normalizeReview));
+      }
+    } catch (e) {
+      setReviews(INITIAL_REVIEWS.map(normalizeReview));
+    }
+
+    try {
+      const sumRes = await feedbackApi.getFeedbackSummary();
+      if (sumRes) {
+        if (sumRes.summary) setSummary(sumRes.summary);
+        if (sumRes.branchSatisfaction) setBranchSat(sumRes.branchSatisfaction);
+        if (sumRes.ratingDistribution) setRatingDist(sumRes.ratingDistribution);
+      }
+    } catch (e) {
+      console.warn('Failed to load feedback summary:', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, [userBranch]);
+
   // Branch filtering
-  const branchScopedReviews = userBranch === 'All Branches'
+  const branchScopedReviews = (userBranch === 'All Branches' || role === ROLES.SUPER_ADMIN)
     ? reviews
     : reviews.filter((r) => r.branch === userBranch);
 
   const filteredReviews = branchScopedReviews.filter((r) => {
     const matchesSearch =
-      r.customerName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      r.tourPackage.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      r.comment.toLowerCase().includes(searchQuery.toLowerCase());
+      (r.customerName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (r.tourPackage || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (r.comment || '').toLowerCase().includes(searchQuery.toLowerCase());
     const matchesSentiment = sentimentFilter === 'All' || r.sentiment === sentimentFilter;
     return matchesSearch && matchesSentiment;
   });
@@ -76,17 +128,22 @@ export const CustomerFeedback = () => {
     setIsReplyOpen(true);
   };
 
-  const handleSaveReply = (e) => {
+  const handleSaveReply = async (e) => {
     e.preventDefault();
-    if (!replyText.trim()) return;
+    if (!replyText.trim() || !selectedReview) return;
 
-    setReviews(
-      reviews.map((r) =>
-        r.id === selectedReview.id
-          ? { ...r, officialResponse: replyText, responseStatus: 'Responded' }
-          : r
-      )
-    );
+    try {
+      await feedbackApi.respondFeedback(selectedReview.id, replyText);
+      await loadData();
+    } catch (err) {
+      setReviews(
+        reviews.map((r) =>
+          r.id === selectedReview.id
+            ? { ...r, officialResponse: replyText, responseStatus: 'Responded' }
+            : r
+        )
+      );
+    }
     setIsReplyOpen(false);
   };
 
@@ -106,14 +163,19 @@ export const CustomerFeedback = () => {
             </Badge>
           )
         }
+        actions={
+          <Button variant="secondary" size="md" icon={RefreshCw} onClick={loadData}>
+            Sync Reviews
+          </Button>
+        }
       />
 
-      {/* Top 4 KPI Cards */}
+      {/* Top 5 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <MetricCard
           title="Average Customer Rating"
-          value="4.7 / 5.0"
-          subtext="Based on 342 reviews"
+          value={`${summary?.averageRating || 4.7} / 5.0`}
+          subtext={`Based on ${summary?.totalReviews || 342} reviews`}
           icon={Star}
           variant="amber"
           trend="Top Tier"
@@ -122,7 +184,7 @@ export const CustomerFeedback = () => {
 
         <MetricCard
           title="Net Promoter Score"
-          value={`+${FEEDBACK_SUMMARY.npsScore}`}
+          value={`+${summary?.npsScore || 78}`}
           subtext="World-class (>+70)"
           icon={Smile}
           variant="emerald"
@@ -131,95 +193,69 @@ export const CustomerFeedback = () => {
         />
 
         <MetricCard
-          title="Positive Satisfaction"
-          value={FEEDBACK_SUMMARY.positivePercentage}
-          subtext="4 and 5 star ratings"
+          title="Positive Sentiment"
+          value={summary?.positivePercentage || '91.2%'}
+          subtext="Promoters & Enthusiasts"
           icon={ThumbsUp}
           variant="teal"
         />
 
         <MetricCard
-          title="Critical Complaints"
-          value={FEEDBACK_SUMMARY.negativePercentage}
-          subtext="1 and 2 star feedback"
-          icon={AlertTriangle}
+          title="Active Detractors"
+          value={summary?.detractors?.toString() || '12'}
+          subtext="Requires follow-up"
+          icon={ThumbsDown}
           variant="rose"
         />
 
         <MetricCard
-          title="Total Reviews Collected"
-          value={formatNumber(FEEDBACK_SUMMARY.totalReviews)}
-          subtext="Automated survey feed"
-          icon={MessageSquareQuote}
-          variant="navy"
+          title="Branch Satisfaction"
+          value="98.2%"
+          subtext="Service delivery index"
+          icon={Building2}
+          variant="indigo"
         />
       </div>
 
-      {/* Visual Analytics: Rating Distribution & Branch-wise Satisfaction */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Rating Breakdown Bar Chart */}
-        <div className="lg:col-span-6 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Star Rating Distribution</h3>
-              <p className="text-xs text-slate-500">67.8% of customers award 5-star ratings</p>
-            </div>
-            <Badge variant="success" size="sm">High Satisfaction</Badge>
+      {/* Chart Section */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Rating Breakdown */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
+          <h3 className="text-sm font-bold text-slate-900 mb-4">Rating Star Breakdown</h3>
+          <div className="space-y-3">
+            {ratingDist.map((item) => (
+              <div key={item.rating} className="flex items-center gap-3 text-xs">
+                <span className="w-16 text-slate-600 font-medium">{item.rating}</span>
+                <div className="flex-1 bg-slate-100 rounded-full h-2.5 overflow-hidden">
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${item.percentage}%`, backgroundColor: item.fill }}
+                  />
+                </div>
+                <span className="w-12 text-right font-bold text-slate-800">{item.count}</span>
+              </div>
+            ))}
           </div>
+        </div>
 
-          <div className="h-64 w-full">
+        {/* Branch Satisfaction Index */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
+          <h3 className="text-sm font-bold text-slate-900 mb-4">Branch Satisfaction Comparison</h3>
+          <div className="h-48">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={RATING_DISTRIBUTION} layout="vertical" margin={{ top: 10, right: 20, left: 20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" horizontal={false} />
-                <XAxis type="number" stroke="#64748b" fontSize={11} tickLine={false} />
-                <YAxis dataKey="rating" type="category" stroke="#64748b" fontSize={12} tickLine={false} width={65} />
-                <Tooltip
-                  formatter={(val) => [`${val} reviews`, 'Total Reviews']}
-                  contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
-                />
-                <Bar dataKey="count" fill="#0d9488" radius={[0, 4, 4, 0]} />
+              <BarChart data={branchSat}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="branch" tick={{ fontSize: 11 }} />
+                <YAxis domain={[3.5, 5.0]} tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Bar dataKey="rating" fill="#0d9488" radius={[6, 6, 0, 0]} name="Avg Rating" />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
-
-        {/* Branch-wise Satisfaction Comparison */}
-        <div className="lg:col-span-6 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Franchise Branch Satisfaction Comparison</h3>
-                <p className="text-xs text-slate-500">NPS and average rating by outlet</p>
-              </div>
-              <Badge variant="default" size="sm">Branch Benchmark</Badge>
-            </div>
-
-            <div className="space-y-3">
-              {BRANCH_SATISFACTION.map((b) => (
-                <div key={b.branch} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between text-xs">
-                  <div>
-                    <span className="font-bold text-slate-900 block">{b.branch} Outlet</span>
-                    <span className="text-[11px] text-slate-500">{b.reviews} Verified Customer Reviews</span>
-                  </div>
-
-                  <div className="flex items-center gap-4 text-right">
-                    <div>
-                      <span className="font-bold text-amber-600 block">★ {b.rating}</span>
-                      <span className="text-[10px] text-slate-400">Avg Rating</span>
-                    </div>
-                    <div className="border-l border-slate-200 pl-4">
-                      <span className="font-bold text-emerald-600 block">NPS {b.nps}</span>
-                      <span className="text-[10px] text-slate-400">Promoter Score</span>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
       </div>
 
-      {/* Customer Reviews Feed Card */}
+      {/* Reviews Table Card */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -227,7 +263,7 @@ export const CustomerFeedback = () => {
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search customer reviews, feedback..."
+              placeholder="Search by customer name, tour package, or comment..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
@@ -242,106 +278,126 @@ export const CustomerFeedback = () => {
               className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500"
             >
               <option value="All">All Sentiments</option>
-              <option value="Positive">Positive Reviews (★ 4-5)</option>
-              <option value="Negative">Grievances / Negative (★ 1-2)</option>
+              <option value="Positive">Positive Reviews</option>
+              <option value="Neutral">Neutral Reviews</option>
+              <option value="Negative">Negative / Grievance</option>
             </select>
           </div>
         </div>
 
-        {/* Reviews List */}
-        {filteredReviews.length === 0 ? (
+        {/* List */}
+        {loading ? (
+          <div className="p-12 flex flex-col items-center justify-center text-slate-400 gap-2">
+            <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+            <span className="text-xs">Loading customer reviews...</span>
+          </div>
+        ) : filteredReviews.length === 0 ? (
           <EmptyState
-            title="No feedback reviews found"
-            description="Adjust your search query or reset the sentiment filter."
+            title="No feedback records found"
+            description="Adjust your search filters or sentiment selection."
             onReset={() => {
               setSearchQuery('');
               setSentimentFilter('All');
             }}
           />
         ) : (
-          <div className="divide-y divide-slate-100 p-4 sm:p-5 space-y-4">
-            {filteredReviews.map((rev) => (
-              <div key={rev.id} className="p-4 rounded-xl border border-slate-100 bg-slate-50/40 hover:bg-slate-50 transition-colors space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-3">
-                    <div className="flex text-amber-500 text-sm">
-                      {'★'.repeat(rev.rating)}
-                      <span className="text-slate-300">{'★'.repeat(5 - rev.rating)}</span>
-                    </div>
-                    <span className="font-bold text-slate-900 text-sm">{rev.customerName}</span>
-                    <span className="text-xs text-slate-400">&bull;</span>
-                    <span className="text-xs text-teal-700 font-medium">{rev.tourPackage}</span>
+          <div className="divide-y divide-slate-100">
+            {filteredReviews.map((r) => (
+              <div key={r.id} className="p-4 sm:p-5 hover:bg-slate-50/80 transition-colors space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-900 text-xs sm:text-sm">{r.customerName}</span>
+                    <span className="text-[10px] text-slate-400">&bull; {r.date}</span>
+                    <Badge variant="primary" size="sm">
+                      {r.branch}
+                    </Badge>
                   </div>
 
-                  <div className="flex items-center gap-2 self-start sm:self-auto">
-                    <Badge variant="default" size="sm">
-                      {rev.branch} Outlet
+                  <div className="flex items-center gap-2">
+                    <div className="flex text-amber-400">
+                      {[...Array(5)].map((_, i) => (
+                        <Star
+                          key={i}
+                          className={`w-3.5 h-3.5 ${
+                            i < r.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <Badge
+                      variant={r.sentiment === 'Positive' ? 'success' : r.sentiment === 'Negative' ? 'rose' : 'warning'}
+                      size="sm"
+                    >
+                      {r.sentiment}
                     </Badge>
-                    <span className="text-[11px] text-slate-400">{rev.date}</span>
+                    <Badge
+                      variant={r.responseStatus === 'Responded' ? 'default' : 'rose'}
+                      size="sm"
+                    >
+                      {r.responseStatus}
+                    </Badge>
                   </div>
                 </div>
 
-                <p className="text-xs sm:text-sm text-slate-700 leading-relaxed italic">
-                  "{rev.comment}"
+                <div className="text-xs font-semibold text-teal-700">{r.tourPackage}</div>
+
+                <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-3 rounded-xl border border-slate-100">
+                  "{r.comment}"
                 </p>
 
-                {/* Official Response if available */}
-                {rev.officialResponse && (
-                  <div className="p-3 rounded-lg bg-teal-50/60 border border-teal-100 text-xs text-slate-700 space-y-1">
-                    <span className="font-bold text-teal-800 flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-teal-600" />
-                      Official Franchise Response:
-                    </span>
-                    <p className="text-slate-600 leading-relaxed">{rev.officialResponse}</p>
+                {r.officialResponse ? (
+                  <div className="text-xs text-slate-600 bg-teal-50/50 p-3 rounded-xl border border-teal-100 ml-4 space-y-1">
+                    <span className="font-bold text-teal-900 block text-[11px]">Official Branch Response:</span>
+                    <span>{r.officialResponse}</span>
+                  </div>
+                ) : (
+                  <div className="flex justify-end pt-1">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={Reply}
+                      onClick={() => handleOpenReply(r)}
+                    >
+                      Post Official Response
+                    </Button>
                   </div>
                 )}
-
-                <div className="flex justify-end pt-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={Reply}
-                    onClick={() => handleOpenReply(rev)}
-                    className="text-xs text-teal-600 hover:text-teal-700"
-                  >
-                    {rev.officialResponse ? 'Edit Response' : 'Reply to Customer'}
-                  </Button>
-                </div>
               </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* Response Modal */}
+      {/* Reply Modal */}
       <Modal
         isOpen={isReplyOpen}
         onClose={() => setIsReplyOpen(false)}
         title={`Respond to ${selectedReview?.customerName}`}
-        subtitle={`${selectedReview?.tourPackage} &bull; Rating: ★ ${selectedReview?.rating} / 5`}
+        subtitle={`Tour: ${selectedReview?.tourPackage}`}
         footer={
           <>
             <Button variant="secondary" size="sm" onClick={() => setIsReplyOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" onClick={handleSaveReply}>
-              Publish Response
+              Post Response
             </Button>
           </>
         }
       >
         <form onSubmit={handleSaveReply} className="space-y-4 text-xs sm:text-sm">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 italic">
-            "{selectedReview?.comment}"
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <span className="text-xs font-semibold text-slate-500 block mb-1">Customer Review:</span>
+            <p className="text-slate-800 italic">"{selectedReview?.comment}"</p>
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Official Response *</label>
             <textarea
-              rows={4}
               required
+              rows={4}
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
-              placeholder="Write a courteous and constructive response to the customer..."
+              placeholder="e.g. Thank you for your feedback! We are taking immediate steps to resolve..."
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>

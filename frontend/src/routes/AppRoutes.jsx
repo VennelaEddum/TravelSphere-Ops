@@ -131,6 +131,7 @@ export const AppRoutes = () => {
         <Route path="finance" element={<Navigate to="/finance-performance?tab=finance" replace />} />
         <Route path="partners" element={<Navigate to="/booking-resources?tab=partners" replace />} />
         <Route path="feedback" element={<Navigate to="/customer-marketing?tab=feedback" replace />} />
+        <Route path="offers" element={<Navigate to="/customer-marketing?tab=offers" replace />} />
         <Route path="audit" element={<Navigate to="/franchise-intelligence?tab=audit" replace />} />
         <Route path="insights" element={<Navigate to="/franchise-intelligence?tab=insights" replace />} />
         <Route path="reports" element={<Navigate to="/finance-performance?tab=reports" replace />} />

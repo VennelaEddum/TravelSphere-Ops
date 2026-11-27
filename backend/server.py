@@ -14,29 +14,64 @@ from database.create_tables import create_tables
 from database.seed_data import seed_data
 from database.create_auth_tables import create_auth_tables
 from database.migrate_four_roles_hierarchy import migrate_database
+from database.migrate_milestone2_customer_marketing import migrate_milestone2
+from database.migrate_milestone2_phase1_foundation import migrate_milestone2_phase1_foundation
+from database.migrate_milestone2_phase2_tour_packages import migrate_tour_packages
 from database.db_connection import get_connection
 
+from datetime import datetime, date
+from typing import Optional
+from fastapi import Header, HTTPException, status
 from backend.routes_auth import router as auth_router
 from backend.routes_admin import router as admin_router
-from backend.routes_data import router as data_router
+from backend.routes_data import router as data_router, get_auth_user
+from backend.routes_customers import router as customers_router
+from backend.routes_marketing import router as marketing_router
+from backend.routes_notifications import router as notifications_router
+from backend.routes_feedback import router as feedback_router
+from backend.routes_agent import router as agent_router
+from backend.routes_offers import router as offers_router
+from backend.services.travel_reminder_service import (
+    start_travel_reminder_scheduler,
+    stop_travel_reminder_scheduler,
+    TravelReminderService
+)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Ensure database tables exist, are seeded, and migrated to 4-role hierarchy
+    # Ensure database tables exist, are seeded, and migrated to 4-role hierarchy & milestone 2 foundation
     try:
         create_tables()
         seed_data()
         create_auth_tables()
         migrate_database()
-        print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, and verified.")
+        migrate_milestone2()
+        migrate_milestone2_phase1_foundation()
+        migrate_tour_packages()
+        print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, Milestone 2 Phase 1 & 2, and verified.")
     except Exception as e:
         print(f"Warning during DB startup migration: {e}")
+
+    # Start automated travel reminder engine
+    try:
+        start_travel_reminder_scheduler(interval_seconds=3600)
+        print("TravelSphere automated travel reminder background scheduler started.")
+    except Exception as e:
+        print(f"Warning starting reminder scheduler: {e}")
+
     yield
+
+    # Graceful shutdown of background scheduler
+    try:
+        await stop_travel_reminder_scheduler()
+        print("TravelSphere automated travel reminder background scheduler stopped.")
+    except Exception as e:
+        print(f"Warning stopping reminder scheduler: {e}")
 
 app = FastAPI(
     title="TRAVELSPHERE OPS – Smart Franchise Management & Performance Intelligence API",
-    description="Enterprise REST API for TravelSphere Ops supporting four-role RBAC, franchise & branch level data isolation, and operations intelligence.",
-    version="2.0.0",
+    description="Enterprise REST API for TravelSphere Ops supporting four-role RBAC, franchise & branch level data isolation, customer engagement, and marketing intelligence.",
+    version="2.1.0",
     lifespan=lifespan
 )
 
@@ -50,13 +85,35 @@ app.add_middleware(
 )
 
 # Mount routes under both /api/v1 (recommended spec) and /api (standard fallback)
-app.include_router(auth_router, prefix="/api/v1")
-app.include_router(admin_router, prefix="/api/v1")
-app.include_router(data_router, prefix="/api/v1")
+for prefix in ["/api/v1", "/api"]:
+    app.include_router(auth_router, prefix=prefix)
+    app.include_router(admin_router, prefix=prefix)
+    app.include_router(data_router, prefix=prefix)
+    app.include_router(customers_router, prefix=prefix)
+    app.include_router(marketing_router, prefix=prefix)
+    app.include_router(notifications_router, prefix=prefix)
+    app.include_router(feedback_router, prefix=prefix)
+    app.include_router(agent_router, prefix=prefix)
+    app.include_router(offers_router, prefix=prefix)
 
-app.include_router(auth_router, prefix="/api")
-app.include_router(admin_router, prefix="/api")
-app.include_router(data_router, prefix="/api")
+@app.post("/api/v1/reminders/evaluate")
+@app.post("/api/reminders/evaluate")
+def evaluate_travel_reminders(
+    reference_date: Optional[str] = None,
+    authorization: Optional[str] = Header(None)
+):
+    """
+    Administrator-protected endpoint to evaluate upcoming travel reminders on demand.
+    Strictly verifies Super Admin claims to prevent unauthorized generation.
+    """
+    user = get_auth_user(authorization)
+    if user.get("role") != "Super Admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Only Super Admin users are authorized to invoke manual travel reminder evaluations."
+        )
+    ref_d = datetime.strptime(reference_date, "%Y-%m-%d").date() if reference_date else None
+    return TravelReminderService.evaluate_reminders(reference_date=ref_d)
 
 @app.get("/")
 def root():
@@ -86,11 +143,21 @@ def health():
         tasks_count = cursor.fetchone()["cnt"]
         cursor.execute("SELECT COUNT(*) as cnt FROM bookings")
         bookings_count = cursor.fetchone()["cnt"]
+        cursor.execute("SELECT COUNT(*) as cnt FROM customers")
+        customers_count = cursor.fetchone()["cnt"]
+        cursor.execute("SELECT COUNT(*) as cnt FROM campaigns")
+        campaigns_count = cursor.fetchone()["cnt"]
+        cursor.execute("SELECT COUNT(*) as cnt FROM notifications")
+        notifications_count = cursor.fetchone()["cnt"]
+        cursor.execute("SELECT COUNT(*) as cnt FROM customer_feedback")
+        feedback_count = cursor.fetchone()["cnt"]
+        cursor.execute("SELECT COUNT(*) as cnt FROM offers")
+        offers_count = cursor.fetchone()["cnt"]
         conn.close()
         db_healthy = True
     except Exception as e:
         db_healthy = False
-        franchises_count = branches_count = users_count = registrations_count = tasks_count = bookings_count = 0
+        franchises_count = branches_count = users_count = registrations_count = tasks_count = bookings_count = customers_count = campaigns_count = notifications_count = feedback_count = offers_count = 0
 
     return {
         "status": "healthy" if db_healthy else "degraded",
@@ -102,7 +169,12 @@ def health():
             "users": users_count,
             "registrationRequests": registrations_count,
             "tasks": tasks_count,
-            "bookings": bookings_count
+            "bookings": bookings_count,
+            "customers": customers_count,
+            "campaigns": campaigns_count,
+            "notifications": notifications_count,
+            "feedback": feedback_count,
+            "offers": offers_count
         }
     }
 

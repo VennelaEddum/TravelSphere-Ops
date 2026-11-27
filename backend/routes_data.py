@@ -1,8 +1,13 @@
+from datetime import datetime
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, status, Header, Query
 from database.db_connection import get_connection
 from backend.auth_utils import decode_access_token
-from backend.schemas import ChatRequest, ChatResponse
+from backend.schemas import (
+    ChatRequest, ChatResponse, BookingCreate, BookingUpdate,
+    TaskCreate, TaskUpdate
+)
+from backend.services.notification_service import NotificationService
 
 router = APIRouter(tags=["Data & Operations Intelligence"])
 
@@ -39,21 +44,6 @@ def get_auth_user(authorization: Optional[str] = Header(None)):
             detail="Session expired or invalid token."
         )
     return payload
-
-@router.get("/workforce/tasks")
-def get_workforce_tasks(
-    requested_branch_id: Optional[int] = Query(None),
-    requested_franchise_id: Optional[int] = Query(None),
-    user: dict = Header(None) # will use dependency or direct call
-):
-    """
-    Enforces strict four-level task access:
-    - Super Admin: All tasks
-    - Franchise Owner: Only tasks belonging to user's franchise_id
-    - Branch Manager: Only tasks belonging to user's branch_id
-    - Staff: Strictly only tasks assigned to user's userId
-    """
-    pass
 
 # Helper function to query tasks with strict scoping
 def query_scoped_tasks(user_claims: dict, req_branch_id: Optional[int] = None, req_franchise_id: Optional[int] = None):
@@ -143,6 +133,242 @@ def get_tasks(
         "authorized_role": user.get("role")
     }
 
+@router.post("/workforce/tasks", status_code=status.HTTP_201_CREATED)
+def create_task(payload: TaskCreate, authorization: Optional[str] = Header(None)):
+    """
+    Creates a new operational task with strict role-based scoping and assignment notifications:
+    - Super Admin: Can create and assign tasks across any franchise and branch.
+    - Franchise Owner: Can create and assign tasks strictly within their franchise.
+    - Branch Manager: Can create and assign tasks strictly within their branch.
+    - Staff: Forbidden (403) from creating or delegating tasks to others.
+    - Dispatches in-app notification to the assigned user via NotificationService.
+    """
+    user = get_auth_user(authorization)
+    role = user.get("role")
+    user_id = user.get("userId")
+    user_branch_id = user.get("branchId")
+    user_franchise_id = user.get("franchiseId")
+
+    if role == "Staff":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Staff members cannot create or delegate tasks."
+        )
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    # Verify assignee user exists
+    cursor.execute("SELECT id, full_name, role, branch_id, franchise_id FROM users WHERE id = ?", (payload.assignedTo,))
+    assignee = cursor.fetchone()
+    if not assignee:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignee user not found.")
+
+    assignee_dict = dict(assignee)
+    task_branch_id = payload.branchId or assignee_dict.get("branch_id") or user_branch_id or 1
+    task_franchise_id = payload.franchiseId or assignee_dict.get("franchise_id") or user_franchise_id or 1
+
+    # Role tenant scoping check
+    if role == "Franchise Owner":
+        if task_franchise_id != user_franchise_id or assignee_dict.get("franchise_id") != user_franchise_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Cannot assign tasks outside your franchise (Franchise #{user_franchise_id})."
+            )
+    elif role == "Branch Manager":
+        if task_branch_id != user_branch_id or assignee_dict.get("branch_id") != user_branch_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Cannot assign tasks outside your branch (Branch #{user_branch_id})."
+            )
+
+    now_iso = datetime.now().isoformat()
+    cursor.execute("""
+        INSERT INTO tasks (
+            title, description, assigned_to, assigned_by,
+            branch_id, franchise_id, due_date, priority, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        payload.title.strip(),
+        payload.description.strip() if payload.description else "",
+        payload.assignedTo,
+        user_id,
+        task_branch_id,
+        task_franchise_id,
+        payload.dueDate,
+        payload.priority or "Medium",
+        payload.status or "Pending",
+        now_iso
+    ))
+    new_task_id = cursor.lastrowid
+    conn.commit()
+
+    # Dispatch assignment notification to assigned user
+    NotificationService.send_to_user(
+        user_id=payload.assignedTo,
+        title=f"New Task Assigned: {payload.title.strip()}",
+        message=f"You have been assigned task '{payload.title.strip()}' (Priority: {payload.priority or 'Medium'}). Due: {payload.dueDate}.",
+        category="Operations",
+        priority=payload.priority or "Medium",
+        action_route="/workforce",
+        related_record_type="TASK",
+        related_record_id=new_task_id,
+        idempotency_key=f"task_assigned_{new_task_id}_{payload.assignedTo}"
+    )
+
+    cursor.execute("""
+        SELECT t.*, u.full_name as assignee_name, u.role as assignee_role,
+               b.branch_name, f.franchise_name
+        FROM tasks t
+        LEFT JOIN users u ON t.assigned_to = u.id
+        LEFT JOIN branches b ON t.branch_id = b.branch_id
+        LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
+        WHERE t.task_id = ?
+    """, (new_task_id,))
+    created_task = dict(cursor.fetchone())
+    conn.close()
+    return created_task
+
+@router.put("/workforce/tasks/{task_id}")
+def update_task(task_id: int, payload: TaskUpdate, authorization: Optional[str] = Header(None)):
+    """
+    Updates a task with strict role scoping and notification dispatch on reassignment or status changes:
+    - Super Admin: Can update any task.
+    - Franchise Owner: Restricted to tasks within their franchise.
+    - Branch Manager: Restricted to tasks within their branch.
+    - Staff: Strictly can only update status of tasks assigned to themselves. Cannot reassign.
+    - If reassigned: Dispatches notification to new assignee.
+    - If status changed: Dispatches notification to task assigner / branch manager.
+    """
+    user = get_auth_user(authorization)
+    role = user.get("role")
+    user_id = user.get("userId")
+    user_branch_id = user.get("branchId")
+    user_franchise_id = user.get("franchiseId")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,))
+    existing = cursor.fetchone()
+    if not existing:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+
+    task = dict(existing)
+    prev_assigned_to = task["assigned_to"]
+    prev_status = task["status"]
+    task_branch_id = task["branch_id"]
+    task_franchise_id = task["franchise_id"]
+    assigned_by = task["assigned_by"]
+
+    # Role scoping checks
+    if role == "Staff":
+        if prev_assigned_to != user_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Staff can only update their own assigned tasks."
+            )
+        if payload.assignedTo is not None and payload.assignedTo != user_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Staff cannot reassign tasks to others."
+            )
+    elif role == "Branch Manager":
+        if task_branch_id != user_branch_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Cannot modify tasks outside Branch #{user_branch_id}."
+            )
+    elif role == "Franchise Owner":
+        if task_franchise_id != user_franchise_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Cannot modify tasks outside Franchise #{user_franchise_id}."
+            )
+
+    new_title = payload.title.strip() if payload.title is not None else task["title"]
+    new_desc = payload.description.strip() if payload.description is not None else task["description"]
+    new_assigned_to = payload.assignedTo if payload.assignedTo is not None else prev_assigned_to
+    new_due_date = payload.dueDate if payload.dueDate is not None else task["due_date"]
+    new_priority = payload.priority if payload.priority is not None else task["priority"]
+    new_status = payload.status if payload.status is not None else prev_status
+
+    cursor.execute("""
+        UPDATE tasks
+        SET title = ?, description = ?, assigned_to = ?, due_date = ?,
+            priority = ?, status = ?
+        WHERE task_id = ?
+    """, (
+        new_title, new_desc, new_assigned_to, new_due_date,
+        new_priority, new_status, task_id
+    ))
+    conn.commit()
+
+    # 1. Did reassignment occur?
+    if new_assigned_to != prev_assigned_to:
+        NotificationService.send_to_user(
+            user_id=new_assigned_to,
+            title=f"Task Reassigned: {new_title}",
+            message=f"Task '{new_title}' has been reassigned to you. Priority: {new_priority}, Due: {new_due_date}.",
+            category="Operations",
+            priority=new_priority,
+            action_route="/workforce",
+            related_record_type="TASK",
+            related_record_id=task_id,
+            idempotency_key=f"task_reassigned_{task_id}_{new_assigned_to}"
+        )
+
+    # 2. Did status change?
+    if new_status.lower() != prev_status.lower():
+        status_msg = f"Task '{new_title}' status updated from '{prev_status}' to '{new_status}'."
+        if assigned_by and assigned_by != user_id:
+            NotificationService.send_to_user(
+                user_id=assigned_by,
+                title=f"Task Status Updated: {new_title}",
+                message=status_msg,
+                category="Operations",
+                priority="Medium",
+                action_route="/workforce",
+                related_record_type="TASK",
+                related_record_id=task_id,
+                idempotency_key=f"task_status_{task_id}_{prev_status.lower()}_{new_status.lower()}_user_{assigned_by}"
+            )
+        else:
+            NotificationService.create_notification(
+                title=f"Task Status Updated: {new_title}",
+                message=status_msg,
+                category="Operations",
+                priority="Medium",
+                target_role="Branch Manager",
+                branch_id=task_branch_id,
+                franchise_id=task_franchise_id,
+                action_route="/workforce",
+                related_record_type="TASK",
+                related_record_id=task_id,
+                idempotency_key=f"task_status_{task_id}_{prev_status.lower()}_{new_status.lower()}_bm_{task_branch_id}"
+            )
+
+    cursor.execute("""
+        SELECT t.*, u.full_name as assignee_name, u.role as assignee_role,
+               b.branch_name, f.franchise_name
+        FROM tasks t
+        LEFT JOIN users u ON t.assigned_to = u.id
+        LEFT JOIN branches b ON t.branch_id = b.branch_id
+        LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
+        WHERE t.task_id = ?
+    """, (task_id,))
+    updated_task = dict(cursor.fetchone())
+    conn.close()
+    return updated_task
+
 # Helper function to query bookings with strict scoping
 def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None, req_franchise_id: Optional[int] = None):
     role = user_claims.get("role")
@@ -154,7 +380,7 @@ def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None
     cursor = conn.cursor()
 
     base_query = """
-        SELECT bk.booking_id, bk.booking_reference, bk.customer_name, bk.package_name,
+        SELECT bk.booking_id, bk.booking_reference, bk.customer_id, bk.customer_name, bk.package_name,
                bk.branch_id, bk.franchise_id, bk.assigned_staff_id, bk.travel_date,
                bk.pax, bk.amount, bk.status, b.branch_name, f.franchise_name,
                u.full_name as assigned_staff_name
@@ -230,6 +456,310 @@ def get_bookings(
         "data_scope": scope,
         "authorized_role": user.get("role")
     }
+
+@router.post("/bookings", status_code=status.HTTP_201_CREATED)
+def create_booking(payload: BookingCreate, authorization: Optional[str] = Header(None)):
+    """
+    Creates a new booking with tenant-boundary enforcement and automatic event notifications:
+    - Customer and branch tenant validation
+    - RBAC isolation (Super Admin, Franchise Owner, Branch Manager, Staff)
+    - Automated in-app thank-you notification dispatch upon confirmation with idempotency key
+    """
+    user = get_auth_user(authorization)
+    role = user.get("role")
+    user_id = user.get("userId")
+    user_branch_id = user.get("branchId")
+    user_franchise_id = user.get("franchiseId")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    # 1. Validate Customer
+    cursor.execute("SELECT * FROM customers WHERE customer_id = ?", (payload.customerId,))
+    customer = cursor.fetchone()
+    if not customer:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+
+    cust_dict = dict(customer)
+    cust_name = payload.customerName or cust_dict.get("full_name") or "Valued Customer"
+
+    # 2. Determine and validate branch & franchise
+    branch_id = payload.branchId or cust_dict.get("branch_id") or user_branch_id or 1
+    cursor.execute("SELECT branch_id, franchise_id, branch_name FROM branches WHERE branch_id = ?", (branch_id,))
+    branch_row = cursor.fetchone()
+    if not branch_row:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Branch #{branch_id} does not exist.")
+
+    franchise_id = branch_row["franchise_id"]
+
+    # 3. Role-Based Access Enforcement
+    if role == "Super Admin":
+        pass
+    elif role == "Franchise Owner":
+        if franchise_id != user_franchise_id or (payload.franchiseId and payload.franchiseId != user_franchise_id):
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Cannot create bookings outside your franchise (Franchise #{user_franchise_id})."
+            )
+    elif role == "Branch Manager":
+        if branch_id != user_branch_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Cannot create bookings for other branches (Assigned: Branch #{user_branch_id})."
+            )
+    elif role == "Staff":
+        if branch_id != user_branch_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Staff restricted to assigned Branch #{user_branch_id}."
+            )
+        if payload.assignedStaffId and payload.assignedStaffId != user_id:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Staff can only assign bookings to themselves."
+            )
+    else:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized role.")
+
+    assigned_staff = payload.assignedStaffId or (user_id if role == "Staff" else cust_dict.get("assigned_staff_id") or 4)
+
+    # 4. Generate unique booking reference
+    cursor.execute("SELECT MAX(booking_id) as max_id FROM bookings")
+    max_id_row = cursor.fetchone()
+    next_num = 901 + (max_id_row["max_id"] if max_id_row and max_id_row["max_id"] else 0)
+    booking_ref = f"TS-BK-2026-{next_num}"
+
+    # 5. Insert Booking
+    booking_status = payload.status or "Confirmed"
+    cursor.execute("""
+        INSERT INTO bookings (
+            booking_reference, customer_id, customer_name, package_name,
+            branch_id, franchise_id, assigned_staff_id, travel_date,
+            pax, amount, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        booking_ref,
+        payload.customerId,
+        cust_name,
+        payload.packageName.strip(),
+        branch_id,
+        franchise_id,
+        assigned_staff,
+        payload.travelDate,
+        payload.pax,
+        payload.amount,
+        booking_status
+    ))
+    new_booking_id = cursor.lastrowid
+    conn.commit()
+
+    # 6. Event Notification: Confirmation Thank-You Notification
+    if booking_status.title() == "Confirmed":
+        thank_you_msg = (
+            f"Thank you {cust_name} for choosing TravelSphere Ops! Your journey '{payload.packageName.strip()}' "
+            f"on {payload.travelDate} ({payload.pax} pax) has been confirmed. Ref: {booking_ref}."
+        )
+        NotificationService.create_notification(
+            title=f"Booking Confirmed: {booking_ref}",
+            message=thank_you_msg,
+            category="Booking",
+            priority="High",
+            target_role="Staff",
+            user_id=assigned_staff,
+            franchise_id=franchise_id,
+            branch_id=branch_id,
+            action_route="/bookings",
+            related_record_type="BOOKING",
+            related_record_id=new_booking_id,
+            idempotency_key=f"booking_confirmed_{new_booking_id}"
+        )
+        # Recipient-aware operational notification for Branch Manager
+        NotificationService.create_notification(
+            title=f"Booking Confirmed: {booking_ref}",
+            message=f"New confirmed booking for '{payload.packageName.strip()}' at Branch #{branch_id} ({cust_name}). Ref: {booking_ref}.",
+            category="Booking",
+            priority="Medium",
+            target_role="Branch Manager",
+            branch_id=branch_id,
+            franchise_id=franchise_id,
+            action_route="/bookings",
+            related_record_type="BOOKING",
+            related_record_id=new_booking_id,
+            idempotency_key=f"booking_confirmed_{new_booking_id}_bm_{branch_id}"
+        )
+
+    # Fetch created record
+    cursor.execute("SELECT * FROM bookings WHERE booking_id = ?", (new_booking_id,))
+    created_booking = dict(cursor.fetchone())
+    conn.close()
+
+    return created_booking
+
+@router.put("/bookings/{booking_id}")
+def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optional[str] = Header(None)):
+    """
+    Updates an existing booking with strict tenant scoping and state transition alerts:
+    - Verifies tenant scope across Super Admin, Franchise Owner, Branch Manager, Staff
+    - Emits in-app status update notification only on actual state change
+    - Emits thank-you notification if transitioned to 'Confirmed'
+    """
+    user = get_auth_user(authorization)
+    role = user.get("role")
+    user_id = user.get("userId")
+    user_branch_id = user.get("branchId")
+    user_franchise_id = user.get("franchiseId")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM bookings WHERE booking_id = ?", (booking_id,))
+    existing = cursor.fetchone()
+    if not existing:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
+
+    booking = dict(existing)
+    prev_status = booking["status"]
+    b_branch_id = booking["branch_id"]
+    b_franchise_id = booking["franchise_id"]
+    b_staff_id = booking["assigned_staff_id"]
+
+    # Role Access Check
+    if role == "Super Admin":
+        pass
+    elif role == "Franchise Owner":
+        if b_franchise_id != user_franchise_id:
+            conn.close()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to bookings outside your franchise.")
+        if payload.franchiseId and payload.franchiseId != user_franchise_id:
+            conn.close()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot transfer booking outside your franchise.")
+    elif role == "Branch Manager":
+        if b_branch_id != user_branch_id:
+            conn.close()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to bookings outside your assigned branch.")
+        if payload.branchId and payload.branchId != user_branch_id:
+            conn.close()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot transfer booking to another branch.")
+    elif role == "Staff":
+        if b_staff_id != user_id:
+            conn.close()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Staff can only modify their assigned bookings.")
+        if payload.assignedStaffId and payload.assignedStaffId != user_id:
+            conn.close()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff cannot reassign booking to another staff member.")
+    else:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized role.")
+
+    # Determine update values
+    new_customer_name = payload.customerName if payload.customerName is not None else booking["customer_name"]
+    new_package = payload.packageName if payload.packageName is not None else booking["package_name"]
+    new_travel_date = payload.travelDate if payload.travelDate is not None else booking["travel_date"]
+    new_pax = payload.pax if payload.pax is not None else booking["pax"]
+    new_amount = payload.amount if payload.amount is not None else booking["amount"]
+    new_branch_id = payload.branchId if payload.branchId is not None else booking["branch_id"]
+    new_franchise_id = payload.franchiseId if payload.franchiseId is not None else booking["franchise_id"]
+    new_staff_id = payload.assignedStaffId if payload.assignedStaffId is not None else booking["assigned_staff_id"]
+    new_status = payload.status if payload.status is not None else prev_status
+
+    cursor.execute("""
+        UPDATE bookings
+        SET customer_name = ?, package_name = ?, travel_date = ?, pax = ?,
+            amount = ?, branch_id = ?, franchise_id = ?, assigned_staff_id = ?,
+            status = ?
+        WHERE booking_id = ?
+    """, (
+        new_customer_name, new_package, new_travel_date, new_pax,
+        new_amount, new_branch_id, new_franchise_id, new_staff_id,
+        new_status, booking_id
+    ))
+    conn.commit()
+
+    # Event Notifications
+    status_changed = (new_status.strip().title() != prev_status.strip().title())
+
+    # 1. Did status become Confirmed?
+    if status_changed and new_status.strip().title() == "Confirmed":
+        thank_you_msg = (
+            f"Thank you {new_customer_name} for choosing TravelSphere Ops! Your journey '{new_package}' "
+            f"on {new_travel_date} ({new_pax} pax) has been confirmed. Ref: {booking['booking_reference']}."
+        )
+        NotificationService.create_notification(
+            title=f"Booking Confirmed: {booking['booking_reference']}",
+            message=thank_you_msg,
+            category="Booking",
+            priority="High",
+            target_role="Staff",
+            user_id=new_staff_id,
+            franchise_id=new_franchise_id,
+            branch_id=new_branch_id,
+            action_route="/bookings",
+            related_record_type="BOOKING",
+            related_record_id=booking_id,
+            idempotency_key=f"booking_confirmed_{booking_id}"
+        )
+        # Recipient-aware operational notification for Branch Manager
+        NotificationService.create_notification(
+            title=f"Booking Confirmed: {booking['booking_reference']}",
+            message=f"Booking {booking['booking_reference']} confirmed for '{new_package}' at Branch #{new_branch_id}.",
+            category="Booking",
+            priority="Medium",
+            target_role="Branch Manager",
+            branch_id=new_branch_id,
+            franchise_id=new_franchise_id,
+            action_route="/bookings",
+            related_record_type="BOOKING",
+            related_record_id=booking_id,
+            idempotency_key=f"booking_confirmed_{booking_id}_bm_{new_branch_id}"
+        )
+
+    # 2. Status change notification (only on actual change)
+    if status_changed:
+        status_msg = (
+            f"Booking {booking['booking_reference']} for '{new_package}' at Branch #{new_branch_id} "
+            f"changed from '{prev_status}' to '{new_status}'."
+        )
+        NotificationService.create_notification(
+            title=f"Booking Status Updated: {booking['booking_reference']}",
+            message=status_msg,
+            category="Booking",
+            priority="Medium",
+            target_role="Branch Manager",
+            user_id=new_staff_id,
+            franchise_id=new_franchise_id,
+            branch_id=new_branch_id,
+            action_route="/bookings",
+            related_record_type="BOOKING",
+            related_record_id=booking_id,
+            idempotency_key=f"booking_status_{booking_id}_{prev_status.lower()}_{new_status.lower()}"
+        )
+        if new_staff_id and new_staff_id != user_id:
+            NotificationService.send_to_user(
+                user_id=new_staff_id,
+                title=f"Assigned Booking Status: {booking['booking_reference']}",
+                message=status_msg,
+                category="Booking",
+                priority="Medium",
+                action_route="/bookings",
+                related_record_type="BOOKING",
+                related_record_id=booking_id,
+                idempotency_key=f"booking_status_{booking_id}_{prev_status.lower()}_{new_status.lower()}_staff_{new_staff_id}"
+            )
+
+    cursor.execute("SELECT * FROM bookings WHERE booking_id = ?", (booking_id,))
+    updated_row = dict(cursor.fetchone())
+    conn.close()
+
+    return updated_row
+
 
 # ==============================================================================
 # TRAVELSPHERE AI ASSISTANT ENDPOINT (ROLE-AWARE INTELLIGENCE)

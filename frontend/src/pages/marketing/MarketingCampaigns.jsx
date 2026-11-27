@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import {
   Megaphone,
@@ -15,7 +15,12 @@ import {
   Calendar,
   Eye,
   Edit,
-  ArrowRight
+  ArrowRight,
+  Sparkles,
+  Copy,
+  Check,
+  RefreshCw,
+  Loader2
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -25,6 +30,7 @@ import { Modal } from '../../components/common/Modal';
 import { EmptyState } from '../../components/common/EmptyState';
 import { INITIAL_CAMPAIGNS, CHANNEL_DISTRIBUTION, FUNNEL_DATA } from '../../mock/marketingData';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { marketingApi, customerMarketingAgentApi } from '../../api/customerMarketingApi';
 import {
   ResponsiveContainer,
   BarChart,
@@ -42,9 +48,15 @@ import {
 export const MarketingCampaigns = () => {
   const { user, selectedBranch } = useAuth();
 
-  const [campaigns, setCampaigns] = useState(INITIAL_CAMPAIGNS);
+  const [campaigns, setCampaigns] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [channelFilter, setChannelFilter] = useState('All');
+
+  // Stats
+  const [stats, setStats] = useState(null);
+  const [channelData, setChannelData] = useState(CHANNEL_DISTRIBUTION);
+  const [funnel, setFunnel] = useState(FUNNEL_DATA);
 
   // Modals
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -61,12 +73,65 @@ export const MarketingCampaigns = () => {
     endDate: '25 Dec 2026'
   });
 
+  // AI Copy Generation state
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [generatedCopy, setGeneratedCopy] = useState(null);
+  const [copiedKey, setCopiedKey] = useState(null);
+
+  // Normalizer helper
+  const normalizeCampaign = (c) => ({
+    id: c.campaign_id || c.id,
+    name: c.title || c.name,
+    channel: c.channel,
+    targetBranch: c.target_audience || c.targetBranch || 'All Branches',
+    budget: Number(c.budget || 0),
+    spend: Number(c.spend || 0),
+    leads: c.leads_count ?? c.leads ?? 0,
+    conversions: c.conversions_count ?? c.conversions ?? 0,
+    cpc: Number(c.cpc || 18.5),
+    roi: c.roi || '320%',
+    status: c.status || 'Active',
+    startDate: c.start_date || c.startDate || '01 Nov 2026',
+    endDate: c.end_date || c.endDate || '30 Nov 2026'
+  });
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const res = await marketingApi.getCampaigns();
+      if (res && res.campaigns) {
+        setCampaigns(res.campaigns.map(normalizeCampaign));
+      } else {
+        setCampaigns(INITIAL_CAMPAIGNS.map(normalizeCampaign));
+      }
+    } catch (e) {
+      setCampaigns(INITIAL_CAMPAIGNS.map(normalizeCampaign));
+    }
+
+    try {
+      const statsRes = await marketingApi.getMarketingStats();
+      if (statsRes) {
+        setStats(statsRes.metrics);
+        if (statsRes.channel_distribution) setChannelData(statsRes.channel_distribution);
+        if (statsRes.funnel_data) setFunnel(statsRes.funnel_data);
+      }
+    } catch (e) {
+      console.warn('Failed to load marketing stats:', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, [selectedBranch]);
+
   const filteredCampaigns = campaigns.filter((c) => {
     const matchesSearch =
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.channel.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.targetBranch.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesChannel = channelFilter === 'All' || c.channel.includes(channelFilter);
+      (c.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (c.channel || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (c.targetBranch || '').toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesChannel = channelFilter === 'All' || (c.channel || '').includes(channelFilter);
     return matchesSearch && matchesChannel;
   });
 
@@ -86,30 +151,64 @@ export const MarketingCampaigns = () => {
       startDate: '01 Dec 2026',
       endDate: '25 Dec 2026'
     });
+    setGeneratedCopy(null);
     setIsAddOpen(true);
   };
 
-  const handleSaveAdd = (e) => {
+  const handleGenerateAiCopy = async () => {
+    if (!formData.name) return;
+    setAiGenerating(true);
+    try {
+      const copy = await customerMarketingAgentApi.generateCampaignCopy({
+        destination: formData.name.replace(/campaign|offer|special|blitz/gi, '').trim() || 'Himachal Pradesh',
+        targetAudience: formData.targetBranch === 'All Branches' ? 'TravelSphere Vacationers' : `${formData.targetBranch} Travelers`,
+        season: 'Winter 2026',
+        discountCode: 'WINTER15'
+      });
+      setGeneratedCopy(copy);
+    } catch (e) {
+      console.warn('AI Copy generation error:', e);
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleCopyText = (key, text) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleSaveAdd = async (e) => {
     e.preventDefault();
     if (!formData.name) return;
 
-    const newCamp = {
-      id: Date.now(),
-      name: formData.name,
-      channel: formData.channel,
-      targetBranch: formData.targetBranch,
-      budget: Number(formData.budget),
-      spend: 0,
-      leads: 0,
-      conversions: 0,
-      cpc: 20.0,
-      roi: 'Projected 300%',
-      status: 'Active',
-      startDate: formData.startDate,
-      endDate: formData.endDate
-    };
-
-    setCampaigns([newCamp, ...campaigns]);
+    try {
+      await marketingApi.createCampaign({
+        title: formData.name,
+        channel: formData.channel,
+        targetAudience: formData.targetBranch,
+        budget: Number(formData.budget),
+        startDate: formData.startDate,
+        endDate: formData.endDate
+      });
+      await loadData();
+    } catch (err) {
+      const newCamp = normalizeCampaign({
+        campaign_id: Date.now(),
+        title: formData.name,
+        channel: formData.channel,
+        target_audience: formData.targetBranch,
+        budget: Number(formData.budget),
+        spend: 0,
+        leads_count: 0,
+        conversions_count: 0,
+        status: 'Active',
+        start_date: formData.startDate,
+        end_date: formData.endDate
+      });
+      setCampaigns([newCamp, ...campaigns]);
+    }
     setIsAddOpen(false);
   };
 
@@ -119,136 +218,139 @@ export const MarketingCampaigns = () => {
     setIsEditOpen(true);
   };
 
-  const handleSaveEdit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault();
-    setCampaigns(
-      campaigns.map((c) => (c.id === selectedCampaign.id ? { ...c, ...formData } : c))
-    );
+    try {
+      await marketingApi.updateCampaign(selectedCampaign.id, {
+        title: formData.name,
+        budget: Number(formData.budget)
+      });
+      await loadData();
+    } catch (err) {
+      setCampaigns(
+        campaigns.map((c) =>
+          c.id === selectedCampaign.id
+            ? { ...c, name: formData.name, budget: Number(formData.budget) }
+            : c
+        )
+      );
+    }
     setIsEditOpen(false);
   };
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Marketing & Growth Campaigns (Marketing Agent)"
-        subtitle="Analyze paid acquisition channels, customer inquiry funnels, conversion rates, and promotional ROI across franchise branches."
+        title="Marketing & Multi-Channel Lead Campaigns"
+        subtitle="Manage promotional campaigns, monitor customer conversion funnels, and optimize cross-channel budget ROI."
         breadcrumbs={[
           { label: 'Overview', href: '/dashboard' },
           { label: 'Marketing & Campaigns' }
         ]}
         actions={
-          <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd}>
-            Launch New Campaign
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="md" icon={RefreshCw} onClick={loadData}>
+              Sync Data
+            </Button>
+            <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd}>
+              Launch Campaign
+            </Button>
+          </div>
         }
       />
 
       {/* Top 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <MetricCard
-          title="Active Paid Campaigns"
+          title="Active Lead Campaigns"
           value={formatNumber(activeCount)}
-          subtext="Meta, Google & Print channels"
+          subtext="Persistent SQLite campaign records"
           icon={Megaphone}
           variant="teal"
         />
 
         <MetricCard
-          title="Total Marketing Spend"
+          title="Total Advertising Spend"
           value={formatCurrency(totalSpend)}
-          subtext="Allocated across all outlets"
+          subtext={`Avg ROI: ${stats?.avg_roi || '359%'}`}
           icon={DollarSign}
+          variant="indigo"
+        />
+
+        <MetricCard
+          title="Total Leads Generated"
+          value={formatNumber(totalLeads)}
+          subtext="Captured enquiries"
+          icon={Users}
           variant="navy"
         />
 
         <MetricCard
-          title="Total Inquiries & Leads"
-          value={`${formatNumber(totalLeads)} Leads`}
-          subtext="Verified traveler inquiries"
-          icon={Users}
-          variant="indigo"
-          trend="+22% this week"
-          trendType="up"
-        />
-
-        <MetricCard
-          title="Inquiry Conversion Rate"
+          title="Overall Conversion Rate"
           value={`${conversionRate}%`}
-          subtext={`${totalConversions} confirmed bookings`}
+          subtext={`${formatNumber(totalConversions)} Bookings confirmed`}
           icon={Target}
           variant="emerald"
-          trend="Benchmark: >10%"
-          trendType="up"
         />
       </div>
 
-      {/* Visual Analytics: Channel Spend & Lead Conversion Funnel */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Channel Spend Breakdown Bar Chart */}
-        <div className="lg:col-span-6 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+      {/* Analytics Charts Section */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Channel Distribution */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
           <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Marketing Channel Budget Distribution</h3>
-              <p className="text-xs text-slate-500">Spend comparison across digital and print media</p>
+            <div className="flex items-center gap-2">
+              <PieIcon className="w-4 h-4 text-teal-600" />
+              <h3 className="text-sm font-bold text-slate-900">Channel Spend Breakdown</h3>
             </div>
-            <Badge variant="primary" size="sm">Channel Mix</Badge>
           </div>
-
-          <div className="h-64 w-full">
+          <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={CHANNEL_DISTRIBUTION} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="name" stroke="#64748b" fontSize={11} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={11} tickFormatter={(v) => `₹${v / 1000}k`} tickLine={false} />
-                <Tooltip
-                  formatter={(val) => [formatCurrency(val), 'Budget Spend']}
-                  contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
-                />
-                <Bar dataKey="spend" fill="#0d9488" radius={[6, 6, 0, 0]} />
-              </BarChart>
+              <PieChart>
+                <Pie
+                  data={channelData}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={60}
+                  outerRadius={85}
+                  paddingAngle={4}
+                  dataKey="spend"
+                >
+                  {channelData.map((entry, index) => (
+                    <Cell key={`cell-${index}`} fill={entry.fill} />
+                  ))}
+                </Pie>
+                <Tooltip formatter={(value) => formatCurrency(value)} />
+                <Legend iconType="circle" />
+              </PieChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* Lead Conversion Funnel */}
-        <div className="lg:col-span-6 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Inquiry-to-Booking Conversion Funnel</h3>
-                <p className="text-xs text-slate-500">Drop-off analysis from impression to paid booking</p>
-              </div>
-              <Badge variant="success" size="sm">31.7% Close Rate</Badge>
+        {/* Funnel Performance */}
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <BarChart2 className="w-4 h-4 text-blue-600" />
+              <h3 className="text-sm font-bold text-slate-900">Customer Conversion Funnel</h3>
             </div>
-
-            <div className="space-y-3">
-              {FUNNEL_DATA.map((step, idx) => (
-                <div key={idx} className="space-y-1">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="font-semibold text-slate-800">{step.stage}</span>
-                    <span className="text-slate-500 font-medium">
-                      {formatNumber(step.count)} ({step.rate})
-                    </span>
-                  </div>
-                  <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
-                    <div
-                      className="bg-gradient-to-r from-teal-500 to-teal-700 h-full rounded-full"
-                      style={{ width: `${100 - idx * 18}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
+            <span className="text-xs text-slate-400">Impressions to Bookings</span>
           </div>
-
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>Marketing Agent Recommendation:</span>
-            <span className="text-teal-600 font-semibold">Scale Meta Video Reels (+3.2x ROI)</span>
+          <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={funnel} layout="vertical" margin={{ left: 20, right: 30 }}>
+                <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                <XAxis type="number" tickFormatter={(v) => formatNumber(v)} />
+                <YAxis dataKey="stage" type="category" width={110} tick={{ fontSize: 11 }} />
+                <Tooltip formatter={(value) => formatNumber(value)} />
+                <Bar dataKey="count" fill="#0d9488" radius={[0, 8, 8, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
           </div>
         </div>
       </div>
 
-      {/* Campaigns Directory Table */}
+      {/* Campaigns Table Card */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -256,7 +358,7 @@ export const MarketingCampaigns = () => {
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search campaigns, channels..."
+              placeholder="Search campaigns by name, channel, target branch..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
@@ -271,20 +373,25 @@ export const MarketingCampaigns = () => {
               className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500"
             >
               <option value="All">All Channels</option>
-              <option value="Meta Ads">Meta Ads</option>
+              <option value="Meta">Meta Ads</option>
               <option value="Google">Google Search</option>
+              <option value="Email">Email Marketing</option>
               <option value="Influencer">Influencer</option>
-              <option value="Email">Email Blast</option>
               <option value="Offline">Offline Print</option>
             </select>
           </div>
         </div>
 
         {/* Table */}
-        {filteredCampaigns.length === 0 ? (
+        {loading ? (
+          <div className="p-12 flex flex-col items-center justify-center text-slate-400 gap-2">
+            <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+            <span className="text-xs">Loading campaign ledger...</span>
+          </div>
+        ) : filteredCampaigns.length === 0 ? (
           <EmptyState
-            title="No campaigns found"
-            description="Adjust your search criteria or create a new campaign."
+            title="No marketing campaigns found"
+            description="Adjust your search filters or launch a new campaign."
             onReset={() => {
               setSearchQuery('');
               setChannelFilter('All');
@@ -295,11 +402,10 @@ export const MarketingCampaigns = () => {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200">
                 <tr>
-                  <th className="py-3 px-4 font-semibold">Campaign Name</th>
+                  <th className="py-3 px-4 font-semibold">Campaign</th>
                   <th className="py-3 px-4 font-semibold">Channel</th>
-                  <th className="py-3 px-4 font-semibold">Target Branch</th>
-                  <th className="py-3 px-4 font-semibold">Budget (₹)</th>
-                  <th className="py-3 px-4 font-semibold">Spend (₹)</th>
+                  <th className="py-3 px-4 font-semibold">Target Outlet</th>
+                  <th className="py-3 px-4 font-semibold">Budget / Spend</th>
                   <th className="py-3 px-4 font-semibold">Leads</th>
                   <th className="py-3 px-4 font-semibold">Conversions</th>
                   <th className="py-3 px-4 font-semibold">ROI</th>
@@ -310,20 +416,27 @@ export const MarketingCampaigns = () => {
               <tbody className="divide-y divide-slate-100">
                 {filteredCampaigns.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3.5 px-4 font-bold text-slate-900">{c.name}</td>
-                    <td className="py-3.5 px-4 text-slate-700">{c.channel}</td>
-                    <td className="py-3.5 px-4 text-slate-600 font-medium">{c.targetBranch}</td>
-                    <td className="py-3.5 px-4 font-semibold text-slate-800">{formatCurrency(c.budget)}</td>
-                    <td className="py-3.5 px-4 text-slate-700">{formatCurrency(c.spend)}</td>
-                    <td className="py-3.5 px-4 text-slate-800 font-bold">{c.leads}</td>
-                    <td className="py-3.5 px-4 text-emerald-600 font-bold">{c.conversions}</td>
-                    <td className="py-3.5 px-4">
-                      <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
-                        {c.roi}
+                    <td className="py-3.5 px-4 font-bold text-slate-900 max-w-[220px]">
+                      <span className="block truncate">{c.name}</span>
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        {c.startDate} &rarr; {c.endDate}
                       </span>
                     </td>
+                    <td className="py-3.5 px-4 text-slate-700 font-medium">{c.channel}</td>
+                    <td className="py-3.5 px-4 text-slate-600 font-medium">{c.targetBranch}</td>
                     <td className="py-3.5 px-4">
-                      <Badge variant={c.status === 'Active' ? 'success' : 'warning'} size="sm" dot>
+                      <span className="font-bold text-slate-900 block">{formatCurrency(c.spend)}</span>
+                      <span className="text-[10px] text-slate-400">Budget: {formatCurrency(c.budget)}</span>
+                    </td>
+                    <td className="py-3.5 px-4 text-slate-800 font-semibold">{formatNumber(c.leads)}</td>
+                    <td className="py-3.5 px-4 text-slate-800 font-semibold">{formatNumber(c.conversions)}</td>
+                    <td className="py-3.5 px-4">
+                      <Badge variant="teal" size="sm">
+                        {c.roi}
+                      </Badge>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <Badge variant={c.status === 'Active' ? 'success' : 'default'} size="sm">
                         {c.status}
                       </Badge>
                     </td>
@@ -344,12 +457,12 @@ export const MarketingCampaigns = () => {
         )}
       </div>
 
-      {/* Add Campaign Modal */}
+      {/* Add Campaign Modal with AI Copy Generator */}
       <Modal
         isOpen={isAddOpen}
         onClose={() => setIsAddOpen(false)}
         title="Create Marketing Campaign"
-        subtitle="Set promotional channel, target outlet, and budget parameters."
+        subtitle="Set promotional channel, target outlet, budget, and leverage AI copy generation."
         footer={
           <>
             <Button variant="secondary" size="sm" onClick={() => setIsAddOpen(false)}>
@@ -363,16 +476,72 @@ export const MarketingCampaigns = () => {
       >
         <form onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign Title *</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-700">Campaign Title / Theme *</label>
+              <button
+                type="button"
+                onClick={handleGenerateAiCopy}
+                disabled={!formData.name || aiGenerating}
+                className="text-xs text-teal-700 hover:text-teal-900 font-bold flex items-center gap-1 disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+                {aiGenerating ? 'Generating Copy...' : 'Generate Multi-Channel Copy with AI'}
+              </button>
+            </div>
             <input
               type="text"
               required
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              placeholder="e.g. New Year Kashmir Honeymoon Blitz"
+              placeholder="e.g. Winter Wonderland Himachal Snow Campaign"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>
+
+          {/* AI Copy Preview Box */}
+          {generatedCopy && (
+            <div className="p-3.5 rounded-xl border border-teal-200 bg-teal-50/50 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-teal-900 text-xs flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+                  AI Generated Multi-Channel Copy ({generatedCopy.destination})
+                </span>
+                <Badge variant="teal" size="sm">Code: {generatedCopy.discount_code}</Badge>
+              </div>
+
+              {/* Instagram Copy */}
+              <div className="bg-white p-2.5 rounded-lg border border-teal-100 text-[11px] space-y-1">
+                <div className="flex items-center justify-between text-slate-500 font-semibold">
+                  <span>Meta / Instagram Caption</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText('meta', generatedCopy.channels.meta_instagram.caption)}
+                    className="text-teal-700 hover:underline flex items-center gap-0.5"
+                  >
+                    {copiedKey === 'meta' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedKey === 'meta' ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+                <p className="text-slate-800 line-clamp-3">{generatedCopy.channels.meta_instagram.caption}</p>
+              </div>
+
+              {/* SMS Copy */}
+              <div className="bg-white p-2.5 rounded-lg border border-teal-100 text-[11px] space-y-1">
+                <div className="flex items-center justify-between text-slate-500 font-semibold">
+                  <span>Direct SMS Promo</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText('sms', generatedCopy.channels.sms.content)}
+                    className="text-teal-700 hover:underline flex items-center gap-0.5"
+                  >
+                    {copiedKey === 'sms' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedKey === 'sms' ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+                <p className="text-slate-800 font-mono text-[10px]">{generatedCopy.channels.sms.content}</p>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -443,7 +612,7 @@ export const MarketingCampaigns = () => {
         isOpen={isEditOpen}
         onClose={() => setIsEditOpen(false)}
         title={`Edit ${selectedCampaign?.name}`}
-        subtitle="Modify budget or timeline."
+        subtitle="Modify budget or parameters."
         footer={
           <>
             <Button variant="secondary" size="sm" onClick={() => setIsEditOpen(false)}>

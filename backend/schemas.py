@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field, field_validator
-from typing import Optional, List, Any
+from pydantic import BaseModel, Field, field_validator, model_validator
+from typing import Optional, List, Any, Dict, Union
 import re
 
 EMAIL_REGEX = r"^[\w\.-]+@[\w\.-]+\.\w+$"
@@ -89,3 +89,455 @@ class ChatResponse(BaseModel):
     authorized_role: str
     records_accessed: Optional[int] = 0
     is_demo: bool = True
+
+# ==============================================================================
+# MILESTONE 2: CUSTOMER ENGAGEMENT & MARKETING SCHEMAS
+# ==============================================================================
+
+class CustomerCreate(BaseModel):
+    fullName: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=150)
+    phone: Optional[str] = Field(None, max_length=25)
+    city: Optional[str] = Field(None, max_length=100)
+    tier: Optional[str] = Field("Bronze", max_length=20)
+    status: Optional[str] = Field("Active", max_length=20)
+    preferredDestinations: Optional[str] = Field(None, max_length=500)
+    branchId: Optional[int] = None
+    assignedStaffId: Optional[int] = None
+    notes: Optional[str] = Field(None, max_length=1000)
+    communicationConsent: Optional[bool] = False
+    communicationPreferences: Optional[Dict[str, bool]] = Field(
+        default_factory=lambda: {"email": False, "sms": False, "whatsapp": False}
+    )
+    consentDate: Optional[str] = None
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_format(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean):
+            raise ValueError("Invalid email format.")
+        return clean
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone_format(cls, v: Optional[str]) -> Optional[str]:
+        if not v or not v.strip():
+            return None
+        clean = v.strip()
+        digits = re.sub(r"[\s\-\(\)]", "", clean)
+        if digits.startswith("+91"):
+            digits = digits[3:]
+        elif digits.startswith("91") and len(digits) == 12:
+            digits = digits[2:]
+        elif digits.startswith("0") and len(digits) == 11:
+            digits = digits[1:]
+        if not re.match(r"^[6-9]\d{9}$", digits):
+            raise ValueError("Invalid Indian mobile number. Must be a valid 10-digit number starting with 6, 7, 8, or 9.")
+        return f"+91 {digits[:5]} {digits[5:]}"
+
+    @model_validator(mode="after")
+    def validate_consent_logic(self):
+        # Do not allow any channel preference to be True if communicationConsent is False
+        if not self.communicationConsent:
+            if self.communicationPreferences:
+                for channel, opted_in in self.communicationPreferences.items():
+                    if opted_in:
+                        raise ValueError(f"Cannot opt in to '{channel}' when communication consent is absent.")
+            self.communicationPreferences = {"email": False, "sms": False, "whatsapp": False}
+        return self
+
+class CustomerUpdate(BaseModel):
+    fullName: Optional[str] = Field(None, min_length=2, max_length=100)
+    email: Optional[str] = Field(None, min_length=5, max_length=150)
+    phone: Optional[str] = Field(None, max_length=25)
+    city: Optional[str] = Field(None, max_length=100)
+    tier: Optional[str] = Field(None, max_length=20)
+    status: Optional[str] = Field(None, max_length=20)
+    totalSpend: Optional[float] = None
+    bookingsCount: Optional[int] = None
+    loyaltyPoints: Optional[int] = None
+    preferredDestinations: Optional[str] = Field(None, max_length=500)
+    branchId: Optional[int] = None
+    assignedStaffId: Optional[int] = None
+    notes: Optional[str] = Field(None, max_length=1000)
+    communicationConsent: Optional[bool] = None
+    communicationPreferences: Optional[Dict[str, bool]] = None
+    consentDate: Optional[str] = None
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_format(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip().lower()
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean):
+            raise ValueError("Invalid email format.")
+        return clean
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone_format(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        clean = v.strip()
+        digits = re.sub(r"[\s\-\(\)]", "", clean)
+        if digits.startswith("+91"):
+            digits = digits[3:]
+        elif digits.startswith("91") and len(digits) == 12:
+            digits = digits[2:]
+        elif digits.startswith("0") and len(digits) == 11:
+            digits = digits[1:]
+        if not re.match(r"^[6-9]\d{9}$", digits):
+            raise ValueError("Invalid Indian mobile number. Must be a valid 10-digit number starting with 6, 7, 8, or 9.")
+        return f"+91 {digits[:5]} {digits[5:]}"
+
+    @model_validator(mode="after")
+    def validate_consent_update_logic(self):
+        if self.communicationConsent is False:
+            if self.communicationPreferences:
+                for channel, opted_in in self.communicationPreferences.items():
+                    if opted_in:
+                        raise ValueError(f"Cannot opt in to '{channel}' when communication consent is absent.")
+            self.communicationPreferences = {"email": False, "sms": False, "whatsapp": False}
+        return self
+
+class CampaignCreate(BaseModel):
+    title: str = Field(..., min_length=3)
+    channel: str = Field(..., min_length=2)
+    targetAudience: Optional[str] = "All Branches"
+    status: Optional[str] = "Active"
+    budget: float = Field(0.0, ge=0.0)
+    spend: Optional[float] = 0.0
+    startDate: Optional[str] = None
+    endDate: Optional[str] = None
+    branchId: Optional[int] = None
+
+class CampaignUpdate(BaseModel):
+    title: Optional[str] = None
+    channel: Optional[str] = None
+    targetAudience: Optional[str] = None
+    status: Optional[str] = None
+    budget: Optional[float] = None
+    spend: Optional[float] = None
+    leadsCount: Optional[int] = None
+    conversionsCount: Optional[int] = None
+    revenueGenerated: Optional[float] = None
+    startDate: Optional[str] = None
+    endDate: Optional[str] = None
+
+class LeadCreate(BaseModel):
+    campaignId: Optional[int] = None
+    customerId: Optional[int] = None
+    leadName: str = Field(..., min_length=2)
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    sourceChannel: Optional[str] = "Meta Ads"
+    notes: Optional[str] = None
+    branchId: Optional[int] = None
+
+class LeadUpdate(BaseModel):
+    status: Optional[str] = None
+    notes: Optional[str] = None
+    assignedStaffId: Optional[int] = None
+
+class NotificationCreate(BaseModel):
+    title: str = Field(..., min_length=3)
+    message: str = Field(..., min_length=5)
+    category: Optional[str] = "System"
+    priority: Optional[str] = "Info"
+    targetRole: Optional[str] = "All"
+    actionRoute: Optional[str] = None
+    branchId: Optional[int] = None
+    franchiseId: Optional[int] = None
+
+class FeedbackCreate(BaseModel):
+    customerId: Optional[int] = None
+    customerName: str = Field(..., min_length=2)
+    bookingId: Optional[int] = None
+    tourPackage: str = Field(..., min_length=3)
+    rating: int = Field(..., ge=1, le=5)
+    npsScore: Optional[int] = Field(8, ge=0, le=10)
+    sentiment: Optional[str] = "Positive"
+    comment: Optional[str] = None
+    branchId: Optional[int] = None
+
+class FeedbackRespond(BaseModel):
+    officialResponse: str = Field(..., min_length=2)
+
+class AgentReengagementRequest(BaseModel):
+    customerId: int
+    discountPercentage: Optional[int] = 12
+    customMessage: Optional[str] = None
+
+class AgentCampaignCopyRequest(BaseModel):
+    destination: str
+    targetAudience: str
+    season: Optional[str] = "Winter"
+    discountCode: Optional[str] = "TRAVELSPHERE15"
+
+class AgentThankYouRequest(BaseModel):
+    bookingId: Optional[Union[int, str]] = Field(None, description="Booking ID (numeric) or public Booking Reference (e.g. 'TS-BK-2026-948')")
+    bookingReference: Optional[str] = Field(None, description="Public Booking Reference (e.g. 'TS-BK-2026-948')")
+
+    @model_validator(mode="after")
+    def check_identifier(self):
+        val = self.bookingReference or self.bookingId
+        if val is None or (isinstance(val, str) and not val.strip()):
+            raise ValueError("Either bookingId or bookingReference must be provided.")
+        if isinstance(val, int) and val <= 0:
+            raise ValueError("bookingId must be a positive integer if provided as numeric.")
+        return self
+
+class AgentReminderRequest(BaseModel):
+    bookingId: Optional[Union[int, str]] = Field(None, description="Booking ID (numeric) or public Booking Reference (e.g. 'TS-BK-2026-948')")
+    bookingReference: Optional[str] = Field(None, description="Public Booking Reference (e.g. 'TS-BK-2026-948')")
+    reminderType: str = Field(..., min_length=3, description="'DESTINATION_10D' or 'PRE_DEPARTURE_3D'")
+
+    @model_validator(mode="after")
+    def check_identifier(self):
+        val = self.bookingReference or self.bookingId
+        if val is None or (isinstance(val, str) and not val.strip()):
+            raise ValueError("Either bookingId or bookingReference must be provided.")
+        if isinstance(val, int) and val <= 0:
+            raise ValueError("bookingId must be a positive integer if provided as numeric.")
+        return self
+
+# ==============================================================================
+# ==============================================================================
+# OFFERS AND PROMOTIONS SCHEMAS
+# ==============================================================================
+
+class OfferCreate(BaseModel):
+    title: str = Field(..., min_length=3, max_length=150)
+    description: Optional[str] = Field(None, max_length=1000)
+    discountType: str = Field(..., description="'PERCENTAGE' or 'FIXED'")
+    discountValue: float = Field(..., gt=0)
+    minBookingAmount: Optional[float] = Field(0.0, ge=0.0)
+    maxDiscountAmount: Optional[float] = Field(None, gt=0.0)
+    startDate: str
+    endDate: str
+    status: Optional[str] = "ACTIVE"
+    branchId: Optional[int] = None
+    applicablePackages: Optional[List[str]] = Field(default_factory=list)
+
+    @field_validator("discountType")
+    @classmethod
+    def validate_discount_type(cls, v: str) -> str:
+        clean = v.strip().upper()
+        if clean not in ["PERCENTAGE", "FIXED"]:
+            raise ValueError("discountType must be either 'PERCENTAGE' or 'FIXED'.")
+        return clean
+
+    @field_validator("discountValue")
+    @classmethod
+    def validate_discount_value(cls, v: float) -> float:
+        if v <= 0:
+            raise ValueError("discountValue must be strictly positive.")
+        return v
+
+    @model_validator(mode="after")
+    def validate_offer_rules(self):
+        if self.discountType == "PERCENTAGE" and self.discountValue > 100:
+            raise ValueError("Percentage discount value cannot exceed 100%.")
+        if self.startDate and self.endDate and self.endDate < self.startDate:
+            raise ValueError("End date must not precede start date.")
+        return self
+
+class OfferUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=3, max_length=150)
+    description: Optional[str] = Field(None, max_length=1000)
+    discountType: Optional[str] = None
+    discountValue: Optional[float] = None
+    minBookingAmount: Optional[float] = None
+    maxDiscountAmount: Optional[float] = None
+    startDate: Optional[str] = None
+    endDate: Optional[str] = None
+    status: Optional[str] = None
+    branchId: Optional[int] = None
+    applicablePackages: Optional[List[str]] = None
+
+    @model_validator(mode="after")
+    def validate_update_rules(self):
+        if self.discountType:
+            clean = self.discountType.strip().upper()
+            if clean not in ["PERCENTAGE", "FIXED"]:
+                raise ValueError("discountType must be either 'PERCENTAGE' or 'FIXED'.")
+            self.discountType = clean
+        if self.discountValue is not None and self.discountValue <= 0:
+            raise ValueError("discountValue must be strictly positive.")
+        if self.discountType == "PERCENTAGE" and self.discountValue is not None and self.discountValue > 100:
+            raise ValueError("Percentage discount value cannot exceed 100%.")
+        if self.startDate and self.endDate and self.endDate < self.startDate:
+            raise ValueError("End date must not precede start date.")
+        return self
+
+class OfferValidateRequest(BaseModel):
+    offerId: Optional[int] = None
+    title: Optional[str] = None
+    packageName: str = Field(..., min_length=2)
+    bookingAmount: float = Field(..., gt=0)
+    travelDate: Optional[str] = None
+    branchId: Optional[int] = None
+    franchiseId: Optional[int] = None
+
+class OfferValidateResponse(BaseModel):
+    valid: bool
+    offerId: Optional[int] = None
+    title: Optional[str] = None
+    discountType: Optional[str] = None
+    discountValue: Optional[float] = None
+    calculatedDiscount: float = 0.0
+    finalAmount: float = 0.0
+    reason: Optional[str] = None
+
+# ==============================================================================
+# BOOKING CREATION & UPDATE SCHEMAS
+# ==============================================================================
+
+class BookingCreate(BaseModel):
+    customerId: int
+    customerName: Optional[str] = None
+    packageName: str = Field(..., min_length=2, max_length=150)
+    travelDate: str = Field(..., description="YYYY-MM-DD")
+    pax: int = Field(..., ge=1, le=100)
+    amount: float = Field(..., gt=0)
+    branchId: Optional[int] = None
+    franchiseId: Optional[int] = None
+    assignedStaffId: Optional[int] = None
+    status: Optional[str] = "Confirmed"
+
+    @field_validator("travelDate")
+    @classmethod
+    def validate_travel_date_format(cls, v: str) -> str:
+        clean = v.strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", clean):
+            raise ValueError("travelDate must be formatted as YYYY-MM-DD.")
+        return clean
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, v: Optional[str]) -> str:
+        if not v:
+            return "Confirmed"
+        clean = v.strip().title()
+        allowed = ["Confirmed", "Pending", "Completed", "Cancelled"]
+        if clean not in allowed:
+            raise ValueError(f"Status must be one of: {', '.join(allowed)}")
+        return clean
+
+class BookingUpdate(BaseModel):
+    customerName: Optional[str] = None
+    packageName: Optional[str] = None
+    travelDate: Optional[str] = None
+    pax: Optional[int] = Field(None, ge=1, le=100)
+    amount: Optional[float] = Field(None, gt=0)
+    branchId: Optional[int] = None
+    franchiseId: Optional[int] = None
+    assignedStaffId: Optional[int] = None
+    status: Optional[str] = None
+
+    @field_validator("travelDate")
+    @classmethod
+    def validate_travel_date_format(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", clean):
+            raise ValueError("travelDate must be formatted as YYYY-MM-DD.")
+        return clean
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip().title()
+        allowed = ["Confirmed", "Pending", "Completed", "Cancelled"]
+        if clean not in allowed:
+            raise ValueError(f"Status must be one of: {', '.join(allowed)}")
+        return clean
+
+# ==============================================================================
+# WORKFORCE & TASK SCHEMAS
+# ==============================================================================
+
+class TaskCreate(BaseModel):
+    title: str = Field(..., min_length=3, max_length=150)
+    description: Optional[str] = Field(None, max_length=1000)
+    assignedTo: int = Field(..., description="Target user ID to whom task is assigned")
+    dueDate: str = Field(..., description="YYYY-MM-DD")
+    priority: Optional[str] = "Medium"
+    status: Optional[str] = "Pending"
+    branchId: Optional[int] = None
+    franchiseId: Optional[int] = None
+
+    @field_validator("dueDate")
+    @classmethod
+    def validate_due_date_format(cls, v: str) -> str:
+        clean = v.strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", clean):
+            raise ValueError("dueDate must be formatted as YYYY-MM-DD.")
+        return clean
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, v: Optional[str]) -> str:
+        if not v:
+            return "Medium"
+        clean = v.strip().title()
+        allowed = ["Low", "Medium", "High", "Critical"]
+        if clean not in allowed:
+            raise ValueError(f"Priority must be one of: {', '.join(allowed)}")
+        return clean
+
+    @field_validator("status")
+    @classmethod
+    def validate_task_status(cls, v: Optional[str]) -> str:
+        if not v:
+            return "Pending"
+        clean = v.strip().title()
+        allowed = ["Pending", "In Progress", "Completed", "Blocked"]
+        if clean not in allowed:
+            raise ValueError(f"Task status must be one of: {', '.join(allowed)}")
+        return clean
+
+class TaskUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=3, max_length=150)
+    description: Optional[str] = Field(None, max_length=1000)
+    assignedTo: Optional[int] = None
+    dueDate: Optional[str] = None
+    priority: Optional[str] = None
+    status: Optional[str] = None
+
+    @field_validator("dueDate")
+    @classmethod
+    def validate_due_date_format(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", clean):
+            raise ValueError("dueDate must be formatted as YYYY-MM-DD.")
+        return clean
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip().title()
+        allowed = ["Low", "Medium", "High", "Critical"]
+        if clean not in allowed:
+            raise ValueError(f"Priority must be one of: {', '.join(allowed)}")
+        return clean
+
+    @field_validator("status")
+    @classmethod
+    def validate_task_status(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip().title()
+        allowed = ["Pending", "In Progress", "Completed", "Blocked"]
+        if clean not in allowed:
+            raise ValueError(f"Task status must be one of: {', '.join(allowed)}")
+        return clean

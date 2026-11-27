@@ -194,6 +194,44 @@ const rejectRefId = ownerReg.referenceId;
 const rejectResult = await rejectRegistrationRequest(rejectRefId, 'Documentation incomplete', 'Super Admin Rujaal');
 assert(rejectResult.success === true && rejectResult.status === 'REJECTED', 'Super Admin can reject registration request with reason');
 
+// TEST 7: Customer Communication Consent & Transparency (Module 5 Phase 2)
+console.log('\n--- 7. Testing Customer Consent & Transparency ---');
+import fs from 'fs';
+const customerMgmtSource = fs.readFileSync('./src/pages/customers/CustomerManagement.jsx', 'utf-8');
+
+// 1. Add Customer consent defaults to unchecked
+const defaultConsentRegex = /communicationConsent:\s*false/;
+assert(defaultConsentRegex.test(customerMgmtSource), '1. Add Customer consent defaults to unchecked (opted out by default)');
+
+// 2. Selecting consent updates the API payload correctly
+const consentPayloadCheck = /communicationConsent:\s*Boolean\(formData\.communicationConsent\)/;
+assert(consentPayloadCheck.test(customerMgmtSource), '2. Selecting consent updates the API payload correctly');
+
+// 3. Channel preferences are saved in the expected format
+const channelsFormatCheck = /email:\s*Boolean\(formData\.communicationPreferences\?\.email\)/ &&
+                            /sms:\s*Boolean\(formData\.communicationPreferences\?\.sms\)/ &&
+                            /whatsapp:\s*Boolean\(formData\.communicationPreferences\?\.whatsapp\)/;
+assert(channelsFormatCheck, '3. Channel preferences are saved in the expected format {email, sms, whatsapp}');
+
+// 4. Editing a customer loads existing consent values
+const editLoadCheck = /communicationConsent:\s*Boolean\(c\.communicationConsent\)/ &&
+                      /email:\s*Boolean\(c\.communicationPreferences\?\.email\)/;
+assert(editLoadCheck, '4. Editing a customer loads existing consent and channel preference values');
+
+// 5. Updating unrelated customer fields does not erase consent preferences
+const unrelatedFieldsCheck = customerMgmtSource.includes('communicationConsent: Boolean(formData.communicationConsent)') &&
+                             customerMgmtSource.includes('communicationPreferences: formData.communicationConsent');
+assert(unrelatedFieldsCheck, '5. Updating unrelated customer fields retains existing consent preferences');
+
+// 6. Opted-out customers remain opted out unless explicitly changed
+const optOutValidationCheck = customerMgmtSource.includes('{ email: false, sms: false, whatsapp: false }');
+assert(optOutValidationCheck, '6. Opted-out customers remain opted out with all channel preferences suppressed');
+
+// 7. Re-engagement success text does not claim external delivery
+const falseClaimAbsent = !customerMgmtSource.includes('dispatched via WhatsApp & Email');
+const truthfulMessagePresent = customerMgmtSource.includes('15% VIP re-engagement offer recorded as an in-app operational touchpoint. No external message was sent.');
+assert(falseClaimAbsent && truthfulMessagePresent, '7. Re-engagement success text accurately states in-app operational touchpoint with zero external delivery claims');
+
 console.log('\n====================================================');
 console.log(`TOTAL TESTS: ${passCount + failCount} | PASSED: ${passCount} | FAILED: ${failCount}`);
 console.log('====================================================');

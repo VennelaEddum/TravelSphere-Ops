@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, status, Query, Header, Depends
 from database.db_connection import get_connection
 from backend.schemas import ApproveRequest, RejectRequest, CreateStaffRequest
 from backend.auth_utils import decode_access_token, hash_password
+from backend.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/admin", tags=["Super Admin & User Management"])
 
@@ -189,6 +190,25 @@ def approve_registration(ref_id: str, payload: Optional[ApproveRequest] = None):
     conn.commit()
     conn.close()
 
+    # Module 2 Partner Approval Notification to the newly activated user account
+    try:
+        NotificationService.create_notification(
+            title=f"Registration Application Approved ({ref_id})",
+            message=f"Welcome {req['full_name']}! Your registration application ({ref_id}) for role '{assigned_role}' has been approved by {reviewer}. Your account is now active.",
+            category="Administrative",
+            priority="High",
+            target_role=assigned_role,
+            user_id=user_id,
+            franchise_id=franchise_id,
+            branch_id=branch_id,
+            action_route="/dashboard",
+            related_record_type="REGISTRATION",
+            related_record_id=req["id"],
+            idempotency_key=f"reg_approved_{ref_id}"
+        )
+    except Exception as e:
+        print(f"[ADMIN] Failed to dispatch registration approval notification: {e}")
+
     return {
         "success": True,
         "message": f"Registration {ref_id} approved successfully. User account has been activated for {req['full_name']} ({email_clean}).",
@@ -231,8 +251,32 @@ def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
     # Also deactivate user in `users` if an account was linked
     cursor.execute("UPDATE users SET is_active = 0 WHERE registration_ref = ?", (ref_id,))
 
+    # Check if a linked user exists in `users` table to receive status notification
+    cursor.execute("SELECT id, role, branch_id, franchise_id FROM users WHERE registration_ref = ? OR LOWER(email) = ?", (ref_id, req["email"].lower()))
+    linked_user = cursor.fetchone()
+
     conn.commit()
     conn.close()
+
+    # Module 2 Partner Rejection Notification (dispatched ONLY if a valid authenticated user record exists)
+    if linked_user:
+        try:
+            NotificationService.create_notification(
+                title=f"Registration Status Update: {ref_id}",
+                message=f"Your registration application ({ref_id}) has been reviewed and was not approved at this time.",
+                category="Administrative",
+                priority="Medium",
+                target_role=linked_user["role"],
+                user_id=linked_user["id"],
+                franchise_id=linked_user["franchise_id"],
+                branch_id=linked_user["branch_id"],
+                action_route="/login",
+                related_record_type="REGISTRATION",
+                related_record_id=req["id"],
+                idempotency_key=f"reg_rejected_{ref_id}"
+            )
+        except Exception as e:
+            print(f"[ADMIN] Failed to dispatch rejection notification: {e}")
 
     return {
         "success": True,

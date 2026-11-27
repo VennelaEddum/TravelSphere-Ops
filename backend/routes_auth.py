@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from database.db_connection import get_connection
 from backend.auth_utils import hash_password, verify_password, create_access_token
 from backend.schemas import RegisterRequest, LoginRequest, LoginResponse, RegistrationResponse, UserResponse
+from backend.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/auth", tags=["Authentication & Registration"])
 
@@ -227,8 +228,24 @@ def register(request: RegisterRequest):
         hashed_pwd,
         submitted_time
     ))
+    new_reg_id = cursor.lastrowid
     conn.commit()
     conn.close()
+
+    # Module 2 Partner Registration Event: notify Super Admin
+    try:
+        NotificationService.send_to_super_admin(
+            title=f"New Partner Application: {ref_id} ({request.fullName.strip()})",
+            message=f"A new partner registration application ({ref_id}) was submitted for role '{normalized_account_type}' by {request.fullName.strip()} ({email_clean}). Awaiting review and approval.",
+            category="Administrative",
+            priority="High",
+            action_route="/franchise-management",
+            related_record_type="REGISTRATION",
+            related_record_id=new_reg_id,
+            idempotency_key=f"reg_submitted_{ref_id}"
+        )
+    except Exception as e:
+        print(f"[AUTH] Failed to dispatch registration notification to Super Admin: {e}")
 
     return RegistrationResponse(
         success=True,
