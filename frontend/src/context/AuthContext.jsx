@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { loginUser, DEMO_ACCOUNTS } from '../api/authApi';
+import { loginUser, logoutUser, DEMO_ACCOUNTS } from '../api/authApi';
 import { ROLES, canUserAccessRoute } from '../utils/rolePermissions';
 
 const AuthContext = createContext(null);
@@ -74,32 +74,20 @@ export const AuthProvider = ({ children }) => {
 
   // Quick Demo Login helper (for rapid evaluator role-switching)
   const loginAsDemo = async (roleName) => {
-    setLoading(true);
-    setAuthError(null);
-    try {
-      const demoAccount = DEMO_ACCOUNTS[roleName];
-      if (!demoAccount) throw new Error(`Demo role ${roleName} not found`);
-      
-      const demoToken = `demo_jwt_${roleName.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`;
-      setUser(demoAccount);
-      setToken(demoToken);
-      setIsDemo(true);
-      if (roleName === ROLES.SUPER_ADMIN) {
-        setSelectedBranch('All Branches');
-      } else {
-        setSelectedBranch(demoAccount.branchName);
-      }
-      return demoAccount;
-    } catch (err) {
+    const demoAccount = DEMO_ACCOUNTS[roleName];
+    if (!demoAccount) {
+      const err = new Error(`Demo role ${roleName} not found`);
       setAuthError(err.message);
       throw err;
-    } finally {
-      setLoading(false);
     }
+    // Goes through the real /auth/login endpoint so the session carries a signed JWT.
+    // (The old client-side "demo_jwt_*" token is no longer accepted by the backend.)
+    return login(demoAccount.email, demoAccount.password);
   };
 
   // Logout
   const logout = () => {
+    logoutUser(token); // revoke the token on the server (fire and forget)
     setUser(null);
     setToken(null);
     setIsDemo(false);

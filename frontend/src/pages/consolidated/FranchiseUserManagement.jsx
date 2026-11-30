@@ -19,7 +19,8 @@ import {
   UserCheck,
   UserX,
   RefreshCw,
-  UserPlus
+  UserPlus,
+  GitBranch
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -34,12 +35,13 @@ import { formatCurrency, formatNumber } from '../../utils/formatters';
 import { fetchAllUsers, toggleUserActive, createStaffAccount } from '../../api/authApi';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
+import { NetworkSetupPanel } from './NetworkSetupPanel';
 
 export const FranchiseUserManagement = () => {
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') || 'directory';
-  const [activeTab, setActiveTab] = useState(initialTab === 'users' ? 'users' : 'directory');
+  const [activeTab, setActiveTab] = useState(['users', 'network'].includes(initialTab) ? initialTab : 'directory');
 
   // Sync tab with URL
   const handleTabChange = (tab) => {
@@ -87,7 +89,7 @@ export const FranchiseUserManagement = () => {
     phone: '',
     branchId: 1,
     title: 'Travel Consultant & Booking Specialist',
-    password: 'Staff@123'
+    password: ''
   });
   const [userActionMsg, setUserActionMsg] = useState(null);
 
@@ -125,11 +127,17 @@ export const FranchiseUserManagement = () => {
     e.preventDefault();
     if (!staffForm.fullName || !staffForm.email) return;
     try {
-      const res = await createStaffAccount(staffForm);
-      setUserActionMsg({ type: 'success', text: res.message || 'Staff account created successfully.' });
-      setTimeout(() => setUserActionMsg(null), 4000);
+      const payload = { ...staffForm };
+      if (!payload.password) delete payload.password; // backend generates a random temporary password
+      const res = await createStaffAccount(payload);
+      setUserActionMsg({
+        type: 'success',
+        text: (res.message || 'Staff account created successfully.') +
+          (res.temporaryPassword ? ` Temporary password: ${res.temporaryPassword}` : '')
+      });
+      setTimeout(() => setUserActionMsg(null), res.temporaryPassword ? 30000 : 4000);
       setIsAddStaffOpen(false);
-      setStaffForm({ fullName: '', email: '', phone: '', branchId: 1, title: 'Travel Consultant', password: 'Staff@123' });
+      setStaffForm({ fullName: '', email: '', phone: '', branchId: 1, title: 'Travel Consultant', password: '' });
       await loadUsers();
     } catch (err) {
       setUserActionMsg({ type: 'error', text: err.message || 'Failed to create staff account.' });
@@ -177,7 +185,7 @@ export const FranchiseUserManagement = () => {
           </Badge>
         }
         actions={
-          activeTab === 'directory' ? (
+          activeTab === 'network' ? null : activeTab === 'directory' ? (
             <Button variant="primary" size="md" icon={Plus} onClick={() => setIsAddModalOpen(true)}>
               Add Franchise Outlet
             </Button>
@@ -230,7 +238,24 @@ export const FranchiseUserManagement = () => {
             {usersList.length}
           </span>
         </button>
+
+        <button
+          onClick={() => handleTabChange('network')}
+          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition-colors ${
+            activeTab === 'network'
+              ? 'border-teal-600 text-teal-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <GitBranch className="w-4 h-4" />
+          <span>Franchises &amp; Branches</span>
+        </button>
       </div>
+
+      {/* ==================================================================== */}
+      {/* TAB 3 (rendered first): LIVE FRANCHISES & BRANCHES                   */}
+      {/* ==================================================================== */}
+      {activeTab === 'network' && <NetworkSetupPanel onMessage={setUserActionMsg} />}
 
       {/* ==================================================================== */}
       {/* TAB 1: FRANCHISE DIRECTORY                                           */}
@@ -535,10 +560,11 @@ export const FranchiseUserManagement = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Initial Password</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Initial Password (optional)</label>
               <input
                 type="text"
                 value={staffForm.password}
+                placeholder="Leave blank to auto-generate"
                 onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
               />

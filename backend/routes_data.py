@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, status, Header, Query
 from database.db_connection import get_connection
-from backend.auth_utils import decode_access_token
+from backend.security import authenticate
 from backend.schemas import (
     ChatRequest, ChatResponse, BookingCreate, BookingUpdate,
     TaskCreate, TaskUpdate
@@ -12,38 +12,14 @@ from backend.services.notification_service import NotificationService
 router = APIRouter(tags=["Data & Operations Intelligence"])
 
 def get_auth_user(authorization: Optional[str] = Header(None)):
-    """Authenticate and extract user claims from Authorization header."""
-    if not authorization:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token required. Please sign in."
-        )
-    parts = authorization.split(" ")
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authorization token format."
-        )
-    token = parts[1]
-    
-    # Handle demo JWT tokens
-    if token.startswith("demo_jwt_token_"):
-        if "super_admin" in token:
-            return {"userId": 1, "role": "Super Admin", "franchiseId": None, "branchId": None}
-        elif "franchise_owner" in token:
-            return {"userId": 2, "role": "Franchise Owner", "franchiseId": 1, "branchId": None}
-        elif "branch_manager" in token or "franchise_manager" in token:
-            return {"userId": 3, "role": "Branch Manager", "franchiseId": 1, "branchId": 1}
-        elif "staff" in token:
-            return {"userId": 4, "role": "Staff", "franchiseId": 1, "branchId": 1}
+    """
+    Authenticate and extract the user's current claims from the Authorization header.
 
-    payload = decode_access_token(token)
-    if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session expired or invalid token."
-        )
-    return payload
+    Delegates to the central Module 1 verifier (backend/security.py): signed JWT only,
+    revocation and account-status checks, and role/franchise/branch reloaded from the
+    database. Unsigned "demo_jwt_token_*" strings are no longer accepted.
+    """
+    return authenticate(authorization)
 
 # Helper function to query tasks with strict scoping
 def query_scoped_tasks(user_claims: dict, req_branch_id: Optional[int] = None, req_franchise_id: Optional[int] = None):

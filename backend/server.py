@@ -17,6 +17,7 @@ from database.migrate_four_roles_hierarchy import migrate_database
 from database.migrate_milestone2_customer_marketing import migrate_milestone2
 from database.migrate_milestone2_phase1_foundation import migrate_milestone2_phase1_foundation
 from database.migrate_milestone2_phase2_tour_packages import migrate_tour_packages
+from database.migrate_module1_security import migrate_module1_security
 from database.db_connection import get_connection
 
 from datetime import datetime, date
@@ -48,6 +49,7 @@ async def lifespan(app: FastAPI):
         migrate_milestone2()
         migrate_milestone2_phase1_foundation()
         migrate_tour_packages()
+        migrate_module1_security()
         print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, Milestone 2 Phase 1 & 2, and verified.")
     except Exception as e:
         print(f"Warning during DB startup migration: {e}")
@@ -68,21 +70,42 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Warning stopping reminder scheduler: {e}")
 
+_IS_PRODUCTION = os.getenv("ENVIRONMENT", "development").strip().lower() == "production"
+
 app = FastAPI(
     title="TRAVELSPHERE OPS – Smart Franchise Management & Performance Intelligence API",
     description="Enterprise REST API for TravelSphere Ops supporting four-role RBAC, franchise & branch level data isolation, customer engagement, and marketing intelligence.",
     version="2.1.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    # Interactive API docs are disabled in production deployments
+    docs_url=None if _IS_PRODUCTION else "/docs",
+    redoc_url=None if _IS_PRODUCTION else "/redoc",
+    openapi_url=None if _IS_PRODUCTION else "/openapi.json",
 )
 
-# CORS Middleware
+# CORS: only the configured front-end origins may call the API from a browser
+# (set CORS_ALLOWED_ORIGINS="https://app.example.com,https://admin.example.com" in .env).
+_DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    """Baseline hardening headers on every response (OWASP A02 - security misconfiguration)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith("/api"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 # Mount routes under both /api/v1 (recommended spec) and /api (standard fallback)
 for prefix in ["/api/v1", "/api"]:

@@ -5,16 +5,17 @@ import re
 EMAIL_REGEX = r"^[\w\.-]+@[\w\.-]+\.\w+$"
 
 class RegisterRequest(BaseModel):
-    fullName: str = Field(..., min_length=3, description="Full Name of applicant")
-    email: str = Field(..., min_length=5, description="Corporate or personal business email")
-    phone: str = Field(..., min_length=10, description="10-digit Indian mobile number")
-    accountType: str = Field(..., description="'Franchise Owner' or 'Branch Manager'")
-    orgName: Optional[str] = Field(None, description="Business legal entity or firm name")
-    branchName: Optional[str] = Field(None, description="Branch or territory name")
-    location: Optional[str] = Field(None, description="City / state location")
-    licenseType: Optional[str] = Field(None, description="License category e.g. Standard Unit Franchise")
-    authCode: Optional[str] = Field(None, description="Invitation or authorization code for managers")
-    password: str = Field(..., min_length=8, description="Account password (min 8 chars)")
+    fullName: str = Field(..., min_length=3, max_length=100, description="Full Name of applicant")
+    email: str = Field(..., min_length=5, max_length=150, description="Corporate or personal business email")
+    phone: str = Field(..., min_length=10, max_length=20, description="10-digit Indian mobile number")
+    accountType: str = Field(..., max_length=40, description="'Franchise Owner' or 'Branch Manager'")
+    orgName: Optional[str] = Field(None, max_length=150, description="Business legal entity or firm name")
+    branchName: Optional[str] = Field(None, max_length=120, description="Branch or territory name")
+    location: Optional[str] = Field(None, max_length=120, description="City / state location")
+    licenseType: Optional[str] = Field(None, max_length=80, description="License category e.g. Standard Unit Franchise")
+    authCode: Optional[str] = Field(None, max_length=60, description="Invitation or authorization code for managers")
+    # bcrypt only uses the first 72 bytes, so longer inputs are rejected rather than silently truncated.
+    password: str = Field(..., min_length=8, max_length=72, description="Account password (8-72 chars)")
 
     @field_validator("email")
     @classmethod
@@ -25,8 +26,8 @@ class RegisterRequest(BaseModel):
         return clean
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., max_length=150)
+    password: str = Field(..., min_length=1, max_length=72)
 
     @field_validator("email")
     @classmethod
@@ -37,12 +38,18 @@ class LoginRequest(BaseModel):
         return clean
 
 class ApproveRequest(BaseModel):
-    reviewed_by: Optional[str] = "Super Admin"
-    notes: Optional[str] = None
+    # `reviewed_by` is kept for backward compatibility but is IGNORED by the backend: the
+    # reviewer is always the authenticated Super Admin, so it cannot be spoofed.
+    reviewed_by: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=500)
+    # Optional explicit assignment by the approving administrator. When omitted the legacy
+    # behaviour (derive from the requested branch name) is used.
+    franchiseId: Optional[int] = Field(None, ge=1)
+    branchId: Optional[int] = Field(None, ge=1)
 
 class RejectRequest(BaseModel):
-    reason: Optional[str] = "Application does not meet franchise qualification criteria"
-    reviewed_by: Optional[str] = "Super Admin"
+    reason: Optional[str] = Field("Application does not meet franchise qualification criteria", max_length=500)
+    reviewed_by: Optional[str] = None  # ignored - see ApproveRequest
 
 class UserResponse(BaseModel):
     id: int
@@ -71,13 +78,104 @@ class RegistrationResponse(BaseModel):
     message: str
 
 class CreateStaffRequest(BaseModel):
-    fullName: str
-    email: str
-    phone: str
+    fullName: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=150)
+    phone: str = Field(..., min_length=10, max_length=20)
     role: str = "Staff"
-    title: str = "Travel Consultant"
-    branchId: int
-    password: str = "Staff@123"
+    title: str = Field("Travel Consultant", max_length=100)
+    branchId: int = Field(..., ge=1)
+    # No shared default password. If omitted, the backend generates a random temporary
+    # password and returns it once to the creating administrator.
+    password: Optional[str] = Field(None, min_length=8, max_length=72)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean):
+            raise ValueError("Invalid email format")
+        return clean
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_strength(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        if not (re.search(r"[a-z]", v) and re.search(r"[A-Z]", v) and re.search(r"\d", v)):
+            raise ValueError("Password must contain an uppercase letter, a lowercase letter and a number.")
+        return v
+
+
+# ==============================================================================
+# MODULE 1: FRANCHISE & BRANCH MANAGEMENT SCHEMAS
+# ==============================================================================
+
+FRANCHISE_STATUSES = ["Active", "Inactive", "Suspended"]
+
+class FranchiseCreate(BaseModel):
+    franchiseName: str = Field(..., min_length=3, max_length=120)
+    code: Optional[str] = Field(None, max_length=30)
+    headquarters: Optional[str] = Field(None, max_length=120)
+    status: Optional[str] = "Active"
+    ownerId: Optional[int] = Field(None, ge=1)
+
+    @field_validator("code")
+    @classmethod
+    def validate_code(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        clean = v.strip().upper()
+        if not re.match(r"^[A-Z0-9\-]{3,30}$", clean):
+            raise ValueError("Code may only contain letters, digits and hyphens (3-30 characters).")
+        return clean
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, v: Optional[str]) -> str:
+        clean = (v or "Active").strip().title()
+        if clean not in FRANCHISE_STATUSES:
+            raise ValueError(f"Status must be one of: {', '.join(FRANCHISE_STATUSES)}")
+        return clean
+
+class FranchiseUpdate(BaseModel):
+    franchiseName: Optional[str] = Field(None, min_length=3, max_length=120)
+    code: Optional[str] = Field(None, max_length=30)
+    headquarters: Optional[str] = Field(None, max_length=120)
+    status: Optional[str] = None
+    ownerId: Optional[int] = Field(None, ge=1)
+
+    @field_validator("code")
+    @classmethod
+    def validate_code(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip().upper()
+        if not re.match(r"^[A-Z0-9\-]{3,30}$", clean):
+            raise ValueError("Code may only contain letters, digits and hyphens (3-30 characters).")
+        return clean
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip().title()
+        if clean not in FRANCHISE_STATUSES:
+            raise ValueError(f"Status must be one of: {', '.join(FRANCHISE_STATUSES)}")
+        return clean
+
+class BranchCreate(BaseModel):
+    branchName: str = Field(..., min_length=2, max_length=120)
+    city: Optional[str] = Field(None, max_length=100)
+    franchiseId: int = Field(..., ge=1)
+
+class BranchUpdate(BaseModel):
+    branchName: Optional[str] = Field(None, min_length=2, max_length=120)
+    city: Optional[str] = Field(None, max_length=100)
+    isActive: Optional[bool] = None
+
+class AssignManagerRequest(BaseModel):
+    userId: int = Field(..., ge=1)
 
 class ChatRequest(BaseModel):
     message: str
