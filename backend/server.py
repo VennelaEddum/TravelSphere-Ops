@@ -4,11 +4,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
+from dotenv import load_dotenv
 
 # Ensure parent directory is on sys.path
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+
+# Load local configuration before importing auth and route modules. Existing
+# environment variables retain precedence, and secret values are never logged.
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 from database.create_tables import create_tables
 from database.seed_data import seed_data
@@ -37,6 +42,8 @@ from backend.services.travel_reminder_service import (
     stop_travel_reminder_scheduler,
     TravelReminderService
 )
+from backend.routes_data import router as data_router
+from backend.routes_finance import router as finance_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -137,6 +144,16 @@ def evaluate_travel_reminders(
         )
     ref_d = datetime.strptime(reference_date, "%Y-%m-%d").date() if reference_date else None
     return TravelReminderService.evaluate_reminders(reference_date=ref_d)
+# Mount routes under both /api/v1 (recommended spec) and /api (standard fallback)
+app.include_router(auth_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api/v1")
+app.include_router(data_router, prefix="/api/v1")
+app.include_router(finance_router, prefix="/api/v1")
+
+app.include_router(auth_router, prefix="/api")
+app.include_router(admin_router, prefix="/api")
+app.include_router(data_router, prefix="/api")
+app.include_router(finance_router, prefix="/api")
 
 @app.get("/")
 def root():

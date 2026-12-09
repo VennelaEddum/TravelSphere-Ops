@@ -178,7 +178,7 @@ export const loginUser = async (email, password) => {
 
   if (demoMatch) {
     if (demoMatch.password === password) {
-      const demoToken = `demo_jwt_token_${demoMatch.role.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`;
+      const demoToken = `demo_local_only_${demoMatch.role.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`;
       return {
         token: demoToken,
         user: { ...demoMatch },

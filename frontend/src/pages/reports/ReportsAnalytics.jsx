@@ -16,7 +16,8 @@ import {
   Package,
   Star,
   Layers,
-  ArrowUpDown
+  ArrowUpDown,
+  TrendingUp,
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -28,24 +29,9 @@ import { INITIAL_BOOKINGS } from '../../mock/bookingData';
 import { INITIAL_PACKAGES } from '../../mock/packageData';
 import { BRANCH_SATISFACTION } from '../../mock/feedbackData';
 import { formatCurrency, formatNumber, formatPercent } from '../../utils/formatters';
-
-// Branch Performance Dataset
-const REPORT_PERFORMANCE_DATA = [
-  { branch: 'Mumbai', target: 1000000, revenue: 950000, bookings: 180, cancellations: 9, cancelRate: 5.0, achievement: 95.0, status: 'On Track' },
-  { branch: 'Pune', target: 750000, revenue: 720000, bookings: 135, cancellations: 8, cancelRate: 5.93, achievement: 96.0, status: 'On Track' },
-  { branch: 'Bengaluru', target: 800000, revenue: 800000, bookings: 150, cancellations: 7, cancelRate: 4.67, achievement: 100.0, status: 'Target Met' },
-  { branch: 'Hyderabad', target: 600000, revenue: 430000, bookings: 90, cancellations: 6, cancelRate: 6.67, achievement: 71.67, status: 'Deficit Alert' },
-  { branch: 'Nagpur', target: 350000, revenue: 250000, bookings: 110, cancellations: 18, cancelRate: 16.36, achievement: 71.43, status: 'Critical Deficit' }
-];
-
-// Financial & Royalty Dataset
-const REPORT_FINANCE_DATA = [
-  { branch: 'Mumbai', revenue: 950000, expenses: 680000, netProfit: 270000, margin: 28.4, royaltyFee: 76000, paymentStatus: 'Settled' },
-  { branch: 'Pune', revenue: 720000, expenses: 510000, netProfit: 210000, margin: 29.2, royaltyFee: 57600, paymentStatus: 'Settled' },
-  { branch: 'Bengaluru', revenue: 800000, expenses: 560000, netProfit: 240000, margin: 30.0, royaltyFee: 64000, paymentStatus: 'Settled' },
-  { branch: 'Hyderabad', revenue: 430000, expenses: 320000, netProfit: 110000, margin: 25.6, royaltyFee: 34400, paymentStatus: 'Pending' },
-  { branch: 'Nagpur', revenue: 250000, expenses: 210000, netProfit: 40000, margin: 16.0, royaltyFee: 20000, paymentStatus: 'Audit Hold' }
-];
+import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
+import { FinanceRequestState } from '../../components/finance/FinanceFilters';
+import { getReportDateRange } from '../../utils/financeMetrics';
 
 export const ReportsAnalytics = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -56,7 +42,9 @@ export const ReportsAnalytics = () => {
 
   // Active Report Tab: 'performance' | 'finance' | 'bookings' | 'packages' | 'satisfaction'
   const [activeReportTab, setActiveReportTab] = useState('performance');
-  const [dateRange, setDateRange] = useState('Current Month (Nov 2026)');
+  const [dateRange, setDateRange] = useState('Current Month');
+  const financePeriod = getReportDateRange(dateRange);
+  const financeDashboard = useFinanceDashboard(financePeriod);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Schedule report modal state
@@ -71,15 +59,28 @@ export const ReportsAnalytics = () => {
     return list.filter((item) => item[branchField] === userBranch);
   };
 
-  // Performance Report Data
-  const performanceFiltered = filterByBranch(REPORT_PERFORMANCE_DATA).filter((item) =>
-    item.branch.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
-  // Finance Report Data
-  const financeFiltered = filterByBranch(REPORT_FINANCE_DATA).filter((item) =>
-    item.branch.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // Finance branches are already scoped by the backend for the authenticated role.
+  const financeFiltered = (financeDashboard.branches || [])
+    .filter((branch) => role !== ROLES.SUPER_ADMIN || selectedBranch === 'All Branches' || branch.branch_name === selectedBranch)
+    .filter((branch) => branch.branch_name.toLowerCase().includes(searchQuery.toLowerCase()));
+  const financeTotals = financeDashboard.summary || { revenue: 0, expenses: 0, target: 0, net_after_expenses: 0 };
+  const financeAchievement = financeTotals.target_achievement_percent ?? null;
+  const hasFinanceRecords = financeFiltered.some((branch) => [
+    branch.revenue,
+    branch.expenses,
+    branch.target,
+    branch.bookings,
+    branch.cancellations,
+  ].some((value) => Number(value || 0) !== 0));
+  const performanceFiltered = financeFiltered.map((branch) => ({
+    ...branch,
+    branch: branch.branch_name,
+    achievement: branch.target_achievement_percent,
+    cancelRate: branch.cancellation_rate_percent,
+    status: branch.performance_status === 'NO_TARGET' ? 'No target'
+      : branch.performance_status === 'TARGET_ACHIEVED' ? 'Target achieved'
+        : branch.performance_status === 'AT_RISK' ? 'At risk' : 'Below target',
+  }));
 
   // Bookings Report Data
   const bookingsFiltered = filterByBranch(INITIAL_BOOKINGS).filter((item) =>
@@ -108,12 +109,20 @@ export const ReportsAnalytics = () => {
     if (activeReportTab === 'performance') {
       csvHeaders = ['Branch', 'Target (INR)', 'Revenue (INR)', 'Bookings', 'Cancellations', 'Cancellation Rate (%)', 'Achievement (%)', 'Status'];
       csvRows = performanceFiltered.map((r) => [
-        r.branch, r.target, r.revenue, r.bookings, r.cancellations, `${r.cancelRate}%`, `${r.achievement}%`, r.status
+        r.branch, r.target, r.revenue, r.bookings, r.cancellations,
+        r.cancelRate === null ? '' : `${r.cancelRate}%`,
+        r.achievement === null ? '' : `${r.achievement}%`,
+        r.status,
       ]);
     } else if (activeReportTab === 'finance') {
-      csvHeaders = ['Branch', 'Revenue (INR)', 'Operating Expenses (INR)', 'Net Profit (INR)', 'Margin (%)', '8% Royalty Fee (INR)', 'Payment Status'];
+      csvHeaders = ['Branch', 'Revenue (INR)', 'Recorded Expenses (INR)', 'Net After Recorded Expenses (INR)', 'Target (INR)', 'Target Achievement (%)'];
       csvRows = financeFiltered.map((r) => [
-        r.branch, r.revenue, r.expenses, r.netProfit, `${r.margin}%`, r.royaltyFee, r.paymentStatus
+        r.branch_name,
+        r.revenue,
+        r.expenses,
+        Number(r.revenue || 0) - Number(r.expenses || 0),
+        r.target,
+        r.target_achievement_percent ?? '',
       ]);
     } else if (activeReportTab === 'bookings') {
       csvHeaders = ['Booking ID', 'Customer Name', 'Branch', 'Tour Package', 'Passengers', 'Amount (INR)', 'Payment Status', 'Travel Date'];
@@ -231,7 +240,7 @@ export const ReportsAnalytics = () => {
           }`}
         >
           <DollarSign className="w-4 h-4" />
-          Financial & 8% Royalty Ledger
+          Finance Summary
         </button>
 
         <button
@@ -295,9 +304,9 @@ export const ReportsAnalytics = () => {
             >
               <option value="Last 7 Days">Last 7 Days</option>
               <option value="Last 30 Days">Last 30 Days</option>
-              <option value="Current Month (Nov 2026)">Current Month (Nov 2026)</option>
-              <option value="Current Quarter (Q4 2026)">Current Quarter (Q4 2026)</option>
-              <option value="Year to Date (2026)">Year to Date (2026)</option>
+              <option value="Current Month">Current Month</option>
+              <option value="Current Quarter">Current Quarter</option>
+              <option value="Year to Date">Year to Date</option>
             </select>
           </div>
 
@@ -310,182 +319,98 @@ export const ReportsAnalytics = () => {
       {/* REPORT CONTENT VIEWS */}
       {activeReportTab === 'performance' && (
         <div className="space-y-4">
+          <FinanceRequestState loading={financeDashboard.loading} error={financeDashboard.error} onRetry={financeDashboard.refresh} />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <MetricCard
-              title="Reported Total Revenue"
-              value="₹31,50,000"
-              subtext="Across 5 operational outlets"
-              icon={DollarSign}
-              variant="teal"
-            />
-            <MetricCard
-              title="Overall Target"
-              value="₹35,00,000"
-              subtext="Deficit: ₹3,50,000"
-              icon={BarChart3}
-              variant="navy"
-            />
-            <MetricCard
-              title="Average Achievement"
-              value="90.0%"
-              subtext="Mumbai & Pune on track"
-              icon={CheckCircle2}
-              variant="emerald"
-            />
-            <MetricCard
-              title="Overall Cancellation Rate"
-              value="7.17%"
-              subtext="42 cancellations out of 586"
-              icon={Filter}
-              variant="amber"
-            />
+            <MetricCard title="Recorded revenue" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.revenue)} subtext="For this report period and scope" icon={DollarSign} variant="teal" loading={financeDashboard.loading} />
+            <MetricCard title="Overall target" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.target)} subtext="Sum of branch targets" icon={BarChart3} variant="navy" loading={financeDashboard.loading} />
+            <MetricCard title="Target achievement" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : (financeAchievement === null ? 'N/A' : formatPercent(financeAchievement))} subtext="Recorded revenue divided by target" icon={CheckCircle2} variant="emerald" loading={financeDashboard.loading} />
+            <MetricCard title="Cancellation rate" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : (financeTotals.cancellation_rate_percent == null ? 'N/A' : formatPercent(financeTotals.cancellation_rate_percent))} subtext={financeDashboard.error ? 'Unable to load bookings' : `${formatNumber(financeTotals.cancellations)} cancellations / ${formatNumber(financeTotals.bookings)} bookings`} icon={Filter} variant="amber" loading={financeDashboard.loading} />
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-slate-900">Branch Performance Summary Table</h3>
-              <span className="text-xs text-slate-400">{performanceFiltered.length} Outlets Reported</span>
+              <h3 className="font-bold text-sm text-slate-900">Branch performance summary</h3>
+              <span className="text-xs text-slate-400">{performanceFiltered.length} branches</span>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm text-slate-600">
-                <thead className="bg-slate-50/75 border-b border-slate-100 font-semibold text-slate-700">
-                  <tr>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4 text-right">Target</th>
-                    <th className="py-3 px-4 text-right">Revenue</th>
-                    <th className="py-3 px-4 text-center">Bookings</th>
-                    <th className="py-3 px-4 text-center">Cancellations</th>
-                    <th className="py-3 px-4 text-center">Cancel Rate</th>
-                    <th className="py-3 px-4 text-center">Achievement</th>
-                    <th className="py-3 px-4 text-center">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {performanceFiltered.map((r) => (
-                    <tr key={r.branch} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3.5 px-4 font-bold text-slate-900 flex items-center gap-1.5">
-                        <Building2 className="w-3.5 h-3.5 text-teal-600" />
-                        {r.branch}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-medium text-slate-600">{formatCurrency(r.target)}</td>
-                      <td className="py-3.5 px-4 text-right font-bold text-slate-900">{formatCurrency(r.revenue)}</td>
-                      <td className="py-3.5 px-4 text-center font-medium text-slate-800">{r.bookings}</td>
-                      <td className="py-3.5 px-4 text-center font-medium text-slate-800">{r.cancellations}</td>
-                      <td className="py-3.5 px-4 text-center">
-                        <span className={`font-semibold ${r.cancelRate > 10 ? 'text-rose-600' : 'text-slate-700'}`}>
-                          {r.cancelRate}%
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <span className={`inline-block font-bold text-xs px-2.5 py-1 rounded-full ${
-                          r.achievement >= 95
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : r.achievement >= 80
-                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                            : 'bg-rose-50 text-rose-700 border border-rose-200'
-                        }`}>
-                          {r.achievement}%
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <Badge
-                          variant={
-                            r.status === 'Target Met' || r.status === 'On Track'
-                              ? 'success'
-                              : r.status === 'Deficit Alert'
-                              ? 'warning'
-                              : 'danger'
-                          }
-                          size="sm"
-                        >
-                          {r.status}
-                        </Badge>
-                      </td>
+            {financeDashboard.error ? null : !financeDashboard.loading && !hasFinanceRecords ? (
+              <EmptyState title="No branch performance data" description="No performance records match this date range and role scope." />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[820px] text-left text-xs sm:text-sm text-slate-600">
+                  <thead className="bg-slate-50/75 border-b border-slate-100 font-semibold text-slate-700">
+                    <tr>
+                      <th className="py-3 px-4">Branch</th><th className="py-3 px-4 text-right">Target</th>
+                      <th className="py-3 px-4 text-right">Revenue</th><th className="py-3 px-4 text-center">Bookings</th>
+                      <th className="py-3 px-4 text-center">Cancellations</th><th className="py-3 px-4 text-center">Cancel rate</th>
+                      <th className="py-3 px-4 text-center">Achievement</th><th className="py-3 px-4 text-center">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {performanceFiltered.map((branch) => (
+                      <tr key={branch.branch_id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-3.5 px-4 font-bold text-slate-900"><span className="inline-flex items-center gap-1.5"><Building2 className="w-3.5 h-3.5 text-teal-600" />{branch.branch_name}</span></td>
+                        <td className="py-3.5 px-4 text-right">{formatCurrency(branch.target)}</td>
+                        <td className="py-3.5 px-4 text-right font-bold text-slate-900">{formatCurrency(branch.revenue)}</td>
+                        <td className="py-3.5 px-4 text-center">{formatNumber(branch.bookings)}</td>
+                        <td className="py-3.5 px-4 text-center">{formatNumber(branch.cancellations)}</td>
+                        <td className="py-3.5 px-4 text-center">{branch.cancelRate === null ? 'N/A' : formatPercent(branch.cancelRate)}</td>
+                        <td className="py-3.5 px-4 text-center">{branch.achievement === null ? 'N/A' : formatPercent(branch.achievement)}</td>
+                        <td className="py-3.5 px-4 text-center"><Badge variant={branch.status === 'Target achieved' ? 'success' : branch.status === 'Below target' ? 'warning' : 'default'} size="sm">{branch.status}</Badge></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {activeReportTab === 'finance' && (
         <div className="space-y-4">
+          <FinanceRequestState loading={financeDashboard.loading} error={financeDashboard.error} onRetry={financeDashboard.refresh} />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <MetricCard
-              title="Total Gross Revenue"
-              value="₹31,50,000"
-              subtext="Aggregated sales"
-              icon={DollarSign}
-              variant="teal"
-            />
-            <MetricCard
-              title="Operating Expenses"
-              value="₹22,80,000"
-              subtext="Vendor & logistics"
-              icon={Layers}
-              variant="navy"
-            />
-            <MetricCard
-              title="Franchise Royalties (8%)"
-              value="₹2,52,000"
-              subtext="Head Office receivable"
-              icon={CheckCircle2}
-              variant="emerald"
-            />
-            <MetricCard
-              title="Average Net Margin"
-              value="27.6%"
-              subtext="Healthy profitability"
-              icon={BarChart3}
-              variant="amber"
-            />
+            <MetricCard title="Recorded revenue" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.revenue)} subtext="For this report period and scope" icon={DollarSign} variant="teal" loading={financeDashboard.loading} />
+            <MetricCard title="Recorded expenses" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.expenses)} subtext="Expenses entered in the database" icon={Layers} variant="navy" loading={financeDashboard.loading} />
+            <MetricCard title="Net after recorded expenses" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.net_after_expenses)} subtext="Not a full audited profit figure" icon={TrendingUp} variant="emerald" loading={financeDashboard.loading} />
+            <MetricCard title="Target achievement" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : (financeAchievement === null ? 'N/A' : formatPercent(financeAchievement))} subtext={financeDashboard.error ? 'Unable to load target' : financeTotals.target ? `Target ${formatCurrency(financeTotals.target)}` : 'No target recorded'} icon={BarChart3} variant="amber" loading={financeDashboard.loading} />
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-slate-900">Franchise Financial & Royalty Settlement Table</h3>
-              <span className="text-xs text-slate-400">{financeFiltered.length} Branches</span>
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900">Branch financial summary</h3>
+                <p className="mt-1 text-xs text-slate-500">Net subtracts recorded expenses only; no royalty or payroll estimates are included.</p>
+              </div>
+              <span className="shrink-0 text-xs text-slate-400">{financeFiltered.length} branches</span>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm text-slate-600">
-                <thead className="bg-slate-50/75 border-b border-slate-100 font-semibold text-slate-700">
-                  <tr>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4 text-right">Revenue</th>
-                    <th className="py-3 px-4 text-right">Operating Costs</th>
-                    <th className="py-3 px-4 text-right">Net Profit</th>
-                    <th className="py-3 px-4 text-center">Margin %</th>
-                    <th className="py-3 px-4 text-right">8% Royalty Fee</th>
-                    <th className="py-3 px-4 text-center">Settlement Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {financeFiltered.map((r) => (
-                    <tr key={r.branch} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3.5 px-4 font-bold text-slate-900 flex items-center gap-1.5">
-                        <Building2 className="w-3.5 h-3.5 text-teal-600" />
-                        {r.branch}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold text-slate-900">{formatCurrency(r.revenue)}</td>
-                      <td className="py-3.5 px-4 text-right font-medium text-slate-600">{formatCurrency(r.expenses)}</td>
-                      <td className="py-3.5 px-4 text-right font-bold text-emerald-700">{formatCurrency(r.netProfit)}</td>
-                      <td className="py-3.5 px-4 text-center font-medium text-slate-700">{r.margin}%</td>
-                      <td className="py-3.5 px-4 text-right font-bold text-teal-700">{formatCurrency(r.royaltyFee)}</td>
-                      <td className="py-3.5 px-4 text-center">
-                        <Badge
-                          variant={r.paymentStatus === 'Settled' ? 'success' : r.paymentStatus === 'Pending' ? 'warning' : 'danger'}
-                          size="sm"
-                        >
-                          {r.paymentStatus}
-                        </Badge>
-                      </td>
+            {financeDashboard.error ? null : !financeDashboard.loading && !hasFinanceRecords ? (
+              <EmptyState title="No finance report data" description="No branch financial records match this date range and role scope." />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-xs sm:text-sm text-slate-600">
+                  <thead className="bg-slate-50/75 border-b border-slate-100 font-semibold text-slate-700">
+                    <tr>
+                      <th className="py-3 px-4">Branch</th><th className="py-3 px-4 text-right">Revenue</th>
+                      <th className="py-3 px-4 text-right">Target</th><th className="py-3 px-4 text-right">Recorded expenses</th>
+                      <th className="py-3 px-4 text-right">Net after expenses</th><th className="py-3 px-4 text-center">Target achievement</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {financeFiltered.map((branch) => (
+                      <tr key={branch.branch_id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-3.5 px-4 font-bold text-slate-900"><span className="inline-flex items-center gap-1.5"><Building2 className="w-3.5 h-3.5 text-teal-600" />{branch.branch_name}</span></td>
+                        <td className="py-3.5 px-4 text-right font-bold text-slate-900">{formatCurrency(branch.revenue)}</td>
+                        <td className="py-3.5 px-4 text-right">{formatCurrency(branch.target)}</td>
+                        <td className="py-3.5 px-4 text-right">{formatCurrency(branch.expenses)}</td>
+                        <td className="py-3.5 px-4 text-right font-bold text-emerald-700">{formatCurrency(branch.net_after_expenses)}</td>
+                        <td className="py-3.5 px-4 text-center">{branch.target_achievement_percent == null ? 'N/A' : formatPercent(branch.target_achievement_percent)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

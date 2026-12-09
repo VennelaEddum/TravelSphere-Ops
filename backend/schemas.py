@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Any, Dict, Union
+from pydantic import BaseModel, Field, field_validator
+from typing import Optional, List, Any, Literal
 import re
 
 EMAIL_REGEX = r"^[\w\.-]+@[\w\.-]+\.\w+$"
@@ -639,3 +641,4 @@ class TaskUpdate(BaseModel):
         if clean not in allowed:
             raise ValueError(f"Task status must be one of: {', '.join(allowed)}")
         return clean
+    agent_source: Optional[Literal["AI_GENERATED", "RULE_BASED_FALLBACK"]] = None
