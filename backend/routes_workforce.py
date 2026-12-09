@@ -643,6 +643,7 @@ def list_tasks(
         for row in rows:
             row["reassignment_requested"] = bool(row.get("reassignment_requested", 0))
             row["reassignment_reason"] = row.get("reassignment_reason")
+            row["blocked_reason"] = row.get("blocked_reason")
         if role == "super admin":
             data_scope = "Global Network (Super Admin)"
         elif role == "franchise owner":
@@ -939,7 +940,11 @@ def update_task(
                     ELSE NULL
                 END,
                 reassignment_requested = CASE WHEN ? THEN 0 ELSE reassignment_requested END,
-                reassignment_reason = CASE WHEN ? THEN NULL ELSE reassignment_reason END
+                reassignment_reason = CASE WHEN ? THEN NULL ELSE reassignment_reason END,
+                blocked_reason = CASE
+                    WHEN ? = 'Blocked' THEN COALESCE(?, blocked_reason)
+                    ELSE NULL
+                END
             WHERE task_id = ?
             """,
             (
@@ -953,6 +958,8 @@ def update_task(
                 completed_at,
                 int(clear_reassignment),
                 int(clear_reassignment),
+                new_status,
+                status_note,
                 task_id,
             ),
         )

@@ -207,6 +207,8 @@ def run_migration() -> None:
                 cur.execute("ALTER TABLE tasks ADD COLUMN reassignment_requested INTEGER DEFAULT 0")
             if "reassignment_reason" not in task_columns:
                 cur.execute("ALTER TABLE tasks ADD COLUMN reassignment_reason TEXT")
+            if "blocked_reason" not in task_columns:
+                cur.execute("ALTER TABLE tasks ADD COLUMN blocked_reason TEXT")
 
         users = cur.execute(
             "SELECT id, role FROM users WHERE LOWER(COALESCE(role, '')) != 'super_admin'"

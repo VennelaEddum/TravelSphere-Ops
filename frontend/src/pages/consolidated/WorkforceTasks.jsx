@@ -293,6 +293,10 @@ export const WorkforceTasks = () => {
   const [analysisError, setAnalysisError] = useState('');
   const [analysisResult, setAnalysisResult] = useState(null);
   const [analyticsRange, setAnalyticsRange] = useState('all');
+  const [analyticsPriorityFilter, setAnalyticsPriorityFilter] = useState('ALL');
+  const [analyticsFranchiseFilter, setAnalyticsFranchiseFilter] = useState('ALL');
+  const [analyticsBranchFilter, setAnalyticsBranchFilter] = useState('ALL');
+  const [analyticsEmployeeFilter, setAnalyticsEmployeeFilter] = useState('ALL');
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
   const lookupSequence = useRef(0);
@@ -384,17 +388,28 @@ export const WorkforceTasks = () => {
 
     try {
       const params = {};
+      const analyticsView = activeTab === 'productivity';
       if (isStaff) params.scope = activeTab === 'tasks' ? 'branch' : 'personal';
       if (isSuperAdmin) {
-        if (branchFilter !== 'ALL') params.requested_branch_id = Number(branchFilter);
-        if (franchiseFilter !== 'ALL') params.requested_franchise_id = Number(franchiseFilter);
-        if (selectedBranch && selectedBranch !== 'All Branches' && branchFilter === 'ALL') {
-          throw new Error(`Could not resolve the selected branch "${selectedBranch}".`);
+        if (analyticsView) {
+          if (selectedBranch && selectedBranch !== 'All Branches') {
+            const selected = branches.find(
+              (branch) => branch.branch_name?.trim().toLowerCase() === selectedBranch.trim().toLowerCase()
+            );
+            if (!selected) throw new Error(`Could not resolve the selected branch "${selectedBranch}".`);
+            params.requested_branch_id = Number(selected.branch_id);
+          }
+        } else {
+          if (branchFilter !== 'ALL') params.requested_branch_id = Number(branchFilter);
+          if (franchiseFilter !== 'ALL') params.requested_franchise_id = Number(franchiseFilter);
+          if (selectedBranch && selectedBranch !== 'All Branches' && branchFilter === 'ALL') {
+            throw new Error(`Could not resolve the selected branch "${selectedBranch}".`);
+          }
         }
       } else if (isFranchiseOwner) {
         if (!user?.franchiseId) throw new Error('Your account is missing its franchise scope.');
         params.requested_franchise_id = user.franchiseId;
-        if (branchFilter !== 'ALL') params.requested_branch_id = Number(branchFilter);
+        if (!analyticsView && branchFilter !== 'ALL') params.requested_branch_id = Number(branchFilter);
       } else if (isBranchManager) {
         if (!user?.branchId) throw new Error('Your account is missing its branch scope.');
         params.requested_branch_id = user.branchId;
@@ -420,15 +435,25 @@ export const WorkforceTasks = () => {
       } else if (isFranchiseOwner) {
         scopedTasks = scopedTasks.filter((task) =>
           String(task.franchise_id) === String(user.franchiseId)
-          && (branchFilter === 'ALL' || String(task.branch_id) === branchFilter)
+          && (analyticsView || branchFilter === 'ALL' || String(task.branch_id) === branchFilter)
         );
       } else if (isBranchManager) {
         scopedTasks = scopedTasks.filter((task) => String(task.branch_id) === String(user.branchId));
       } else {
-        scopedTasks = scopedTasks.filter((task) =>
-          (branchFilter === 'ALL' || String(task.branch_id) === branchFilter)
-          && (franchiseFilter === 'ALL' || String(task.franchise_id) === franchiseFilter)
-        );
+        if (analyticsView) {
+          if (selectedBranch && selectedBranch !== 'All Branches') {
+            const selected = branches.find(
+              (branch) => branch.branch_name?.trim().toLowerCase() === selectedBranch.trim().toLowerCase()
+            );
+            if (!selected) throw new Error(`Could not resolve the selected branch "${selectedBranch}".`);
+            scopedTasks = scopedTasks.filter((task) => String(task.branch_id) === String(selected.branch_id));
+          }
+        } else {
+          scopedTasks = scopedTasks.filter((task) =>
+            (branchFilter === 'ALL' || String(task.branch_id) === branchFilter)
+            && (franchiseFilter === 'ALL' || String(task.franchise_id) === franchiseFilter)
+          );
+        }
       }
 
       setTasks(scopedTasks);
@@ -450,6 +475,7 @@ export const WorkforceTasks = () => {
     isFranchiseOwner,
     isStaff,
     isSuperAdmin,
+    branches,
     activeTab,
     lookupsLoading,
     selectedBranch,
@@ -771,6 +797,37 @@ export const WorkforceTasks = () => {
     (branchFilter === 'ALL' || String(employee.branch_id) === branchFilter)
     && (franchiseFilter === 'ALL' || String(employee.franchise_id) === franchiseFilter)
   );
+  const analyticsBranchOptions = branches.filter((branch) =>
+    isRecordActive(branch)
+    && (
+      (isSuperAdmin && (
+        analyticsFranchiseFilter === 'ALL'
+        || String(branch.franchise_id) === analyticsFranchiseFilter
+      ))
+      || (isFranchiseOwner && String(branch.franchise_id) === String(user?.franchiseId))
+    )
+  );
+  const analyticsEmployeeOptions = employees.filter((employee) =>
+    isRecordActive(employee)
+    && (
+      !isBranchManager
+      || String(employee.branch_id) === String(user?.branchId)
+    )
+    && (
+      !isSuperAdmin
+      || analyticsFranchiseFilter === 'ALL'
+      || String(employee.franchise_id) === analyticsFranchiseFilter
+    )
+    && (
+      analyticsBranchFilter === 'ALL'
+      || String(employee.branch_id) === analyticsBranchFilter
+    )
+    && (
+      !isBranchManager
+      || analyticsEmployeeFilter === 'ALL'
+      || String(employee.id) === analyticsEmployeeFilter
+    )
+  );
   const formEmployees = taskForm.branchId
     ? employees.filter((employee) => String(employee.branch_id) === String(taskForm.branchId))
     : [];
@@ -825,6 +882,14 @@ export const WorkforceTasks = () => {
   const pendingReassignmentTasks = canManageTasks
     ? tasksForRole.filter((task) => Boolean(task.reassignment_requested))
     : [];
+  const blockedTasks = canManageTasks
+    ? tasksForRole.filter((task) => normalizeTaskStatus(task.status) === 'blocked')
+    : [];
+  const analyticsFiltersActive = analyticsRange !== 'all'
+    || analyticsPriorityFilter !== 'ALL'
+    || (isSuperAdmin && analyticsFranchiseFilter !== 'ALL')
+    || ((isSuperAdmin || isFranchiseOwner) && analyticsBranchFilter !== 'ALL')
+    || (isBranchManager && analyticsEmployeeFilter !== 'ALL');
 
   const completedTasks = tasksForRole.filter((task) => normalizeTaskStatus(task.status) === 'completed');
   const inProgressTasks = tasksForRole.filter((task) => normalizeTaskStatus(task.status) === 'in progress');
@@ -833,32 +898,75 @@ export const WorkforceTasks = () => {
   );
 
   const analyticsTasks = useMemo(() => {
-    if (analyticsRange === 'all') return tasksForRole;
-    const rangeDays = Number.parseInt(analyticsRange, 10);
-    const cutoff = new Date();
-    cutoff.setHours(0, 0, 0, 0);
-    cutoff.setDate(cutoff.getDate() - rangeDays + 1);
-    const cutoffKey = toLocalDateKey(cutoff);
-    const todayKey = toLocalDateKey(new Date());
+    let cutoffKey = null;
+    if (analyticsRange !== 'all') {
+      const cutoff = new Date();
+      cutoff.setHours(0, 0, 0, 0);
+      cutoff.setDate(cutoff.getDate() - Number.parseInt(analyticsRange, 10) + 1);
+      cutoffKey = toLocalDateKey(cutoff);
+    }
+    const todayDateKey = toLocalDateKey(new Date());
     return tasksForRole.filter((task) => {
       const recordDate = String(task.created_at || task.due_date || '').slice(0, 10);
-      return recordDate && recordDate >= cutoffKey && recordDate <= todayKey;
+      const dateMatches = !cutoffKey || (recordDate && recordDate >= cutoffKey && recordDate <= todayDateKey);
+      const franchiseMatches = !isSuperAdmin
+        || analyticsFranchiseFilter === 'ALL'
+        || String(task.franchise_id) === analyticsFranchiseFilter;
+      const branchMatches = !(isSuperAdmin || isFranchiseOwner)
+        || analyticsBranchFilter === 'ALL'
+        || String(task.branch_id) === analyticsBranchFilter;
+      const employeeMatches = !isBranchManager
+        || analyticsEmployeeFilter === 'ALL'
+        || String(task.assigned_to) === analyticsEmployeeFilter;
+      const priorityMatches = analyticsPriorityFilter === 'ALL'
+        || String(task.priority || '').toLowerCase() === analyticsPriorityFilter.toLowerCase();
+      return dateMatches && franchiseMatches && branchMatches && employeeMatches && priorityMatches;
     });
-  }, [analyticsRange, tasksForRole]);
+  }, [
+    analyticsBranchFilter,
+    analyticsEmployeeFilter,
+    analyticsFranchiseFilter,
+    analyticsPriorityFilter,
+    analyticsRange,
+    isBranchManager,
+    isFranchiseOwner,
+    isSuperAdmin,
+    tasksForRole
+  ]);
 
   const analyticsLeaves = useMemo(() => {
-    if (analyticsRange === 'all') return leaves;
-    const rangeDays = Number.parseInt(analyticsRange, 10);
-    const cutoff = new Date();
-    cutoff.setHours(0, 0, 0, 0);
-    cutoff.setDate(cutoff.getDate() - rangeDays + 1);
-    const cutoffKey = toLocalDateKey(cutoff);
-    const todayKey = toLocalDateKey(new Date());
+    let cutoffKey = null;
+    if (analyticsRange !== 'all') {
+      const cutoff = new Date();
+      cutoff.setHours(0, 0, 0, 0);
+      cutoff.setDate(cutoff.getDate() - Number.parseInt(analyticsRange, 10) + 1);
+      cutoffKey = toLocalDateKey(cutoff);
+    }
+    const todayDateKey = toLocalDateKey(new Date());
     return leaves.filter((leave) => {
       const recordDate = String(leave.created_at || leave.start_date || '').slice(0, 10);
-      return recordDate && recordDate >= cutoffKey && recordDate <= todayKey;
+      const dateMatches = !cutoffKey || (recordDate && recordDate >= cutoffKey && recordDate <= todayDateKey);
+      const franchiseMatches = !isSuperAdmin
+        || analyticsFranchiseFilter === 'ALL'
+        || String(leave.franchise_id) === analyticsFranchiseFilter;
+      const branchMatches = !(isSuperAdmin || isFranchiseOwner)
+        || analyticsBranchFilter === 'ALL'
+        || String(leave.branch_id) === analyticsBranchFilter;
+      const employeeMatches = !isBranchManager
+        || analyticsEmployeeFilter === 'ALL'
+        || String(leave.user_id) === analyticsEmployeeFilter;
+      return dateMatches && franchiseMatches && branchMatches && employeeMatches;
     });
-  }, [analyticsRange, leaves]);
+  }, [
+    analyticsBranchFilter,
+    analyticsEmployeeFilter,
+    analyticsFranchiseFilter,
+    analyticsRange,
+    isBranchManager,
+    isFranchiseOwner,
+    isSuperAdmin,
+    leaves
+  ]);
 
   const taskStatusChartData = [
     {
@@ -892,7 +1000,7 @@ export const WorkforceTasks = () => {
   const pendingLeaveCount = analyticsLeaves.filter(
     (leave) => normalizeLeaveStatus(leave.status) === 'pending'
   ).length;
-  const workloadChartData = employeeFilterOptions.map((employee) => {
+  const workloadChartData = analyticsEmployeeOptions.map((employee) => {
     const employeeTasks = analyticsTasks.filter(
       (task) => String(task.assigned_to) === String(employee.id)
     );
@@ -940,69 +1048,81 @@ export const WorkforceTasks = () => {
   ).length;
   const analyticsLoading = loadingTasks || loadingLeaves || loadingAttendance || lookupsLoading;
   const analyticsError = [taskError, leaveError, attendanceError, lookupError].filter(Boolean).join(' ');
-  const attendance30DayCutoff = new Date();
-  attendance30DayCutoff.setHours(0, 0, 0, 0);
-  attendance30DayCutoff.setDate(attendance30DayCutoff.getDate() - 29);
-  const attendance30DayCutoffKey = toLocalDateKey(attendance30DayCutoff);
+  const analyticsWindowDays = analyticsRange === 'all' ? 30 : Number.parseInt(analyticsRange, 10);
+  const analyticsWindowStart = new Date();
+  analyticsWindowStart.setHours(0, 0, 0, 0);
+  analyticsWindowStart.setDate(analyticsWindowStart.getDate() - analyticsWindowDays + 1);
+  const analyticsWindowStartKey = toLocalDateKey(analyticsWindowStart);
+  const analyticsAttendanceRecords = attendanceRecords.filter((record) => {
+    const workDate = String(record.work_date || '').slice(0, 10);
+    return workDate >= analyticsWindowStartKey
+      && workDate <= todayKey
+      && (!isSuperAdmin
+        || analyticsFranchiseFilter === 'ALL'
+        || String(record.franchise_id) === analyticsFranchiseFilter)
+      && (!(isSuperAdmin || isFranchiseOwner)
+        || analyticsBranchFilter === 'ALL'
+        || String(record.branch_id) === analyticsBranchFilter)
+      && (!isBranchManager
+        || analyticsEmployeeFilter === 'ALL'
+        || String(record.user_id) === analyticsEmployeeFilter)
+      && (!isStaff || currentUserId == null || String(record.user_id) === String(currentUserId));
+  });
   const personalTaskStatusData = [
-    { name: 'Pending', status: 'Pending', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'pending').length },
-    { name: 'In Progress', status: 'In Progress', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'in progress').length },
-    { name: 'Blocked', status: 'Blocked', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'blocked').length },
-    { name: 'Completed', status: 'Completed', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'completed').length }
+    { name: 'Pending', status: 'Pending', value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'pending').length },
+    { name: 'In Progress', status: 'In Progress', value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'in progress').length },
+    { name: 'Blocked', status: 'Blocked', value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'blocked').length },
+    { name: 'Completed', status: 'Completed', value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'completed').length }
   ];
   const personalPriorityData = ['Urgent', 'Critical', 'High', 'Medium', 'Low'].map((priority) => ({
     name: priority,
-    count: personalTasks.filter(
+    count: analyticsTasks.filter(
       (task) => String(task.priority || '').toLowerCase() === priority.toLowerCase()
     ).length
   }));
-  const personalCompletedCount = personalTasks.filter(
+  const personalCompletedCount = analyticsTasks.filter(
     (task) => normalizeTaskStatus(task.status) === 'completed'
   ).length;
-  const personalCompletionRate = personalTasks.length
-    ? Math.round((personalCompletedCount / personalTasks.length) * 100)
+  const personalCompletionRate = analyticsTasks.length
+    ? Math.round((personalCompletedCount / analyticsTasks.length) * 100)
     : 0;
-  const personalInProgressCount = personalTasks.filter(
+  const personalInProgressCount = analyticsTasks.filter(
     (task) => normalizeTaskStatus(task.status) === 'in progress'
   ).length;
-  const personalBlockedCount = personalTasks.filter(
+  const personalBlockedCount = analyticsTasks.filter(
     (task) => normalizeTaskStatus(task.status) === 'blocked'
   ).length;
   const personalAttendanceDays = new Set(
-    attendanceRecords
-      .filter((record) => {
-        const workDate = String(record.work_date || '').slice(0, 10);
-        return workDate >= attendance30DayCutoffKey
-          && workDate <= todayKey
-          && (currentUserId == null || String(record.user_id) === String(currentUserId));
-      })
+    analyticsAttendanceRecords
       .map((record) => String(record.work_date).slice(0, 10))
   ).size;
   const personalActivityData = useMemo(() => {
     const now = new Date();
-    return Array.from({ length: 30 }, (_, index) => {
+    return Array.from({ length: analyticsWindowDays }, (_, index) => {
       const day = new Date(now);
       day.setHours(0, 0, 0, 0);
-      day.setDate(day.getDate() - 29 + index);
+      day.setDate(day.getDate() - analyticsWindowDays + 1 + index);
       const dayKey = toLocalDateKey(day);
       return {
         day: dayKey.slice(5),
-        tasksCreated: personalTasks.filter(
+        tasksCreated: analyticsTasks.filter(
           (task) => String(task.created_at || '').slice(0, 10) === dayKey
         ).length,
-        tasksCompleted: personalTasks.filter(
+        tasksCompleted: analyticsTasks.filter(
           (task) => normalizeTaskStatus(task.status) === 'completed'
             && String(task.completed_at || '').slice(0, 10) === dayKey
         ).length,
-        attendance: attendanceRecords.filter(
+        attendance: analyticsAttendanceRecords.filter(
           (record) => String(record.work_date || '').slice(0, 10) === dayKey
-            && (currentUserId == null || String(record.user_id) === String(currentUserId))
         ).length
       };
     });
-  }, [attendanceRecords, currentUserId, personalTasks]);
-  const branchPerformanceData = branchOptions
-    .filter(isRecordActive)
+  }, [analyticsAttendanceRecords, analyticsTasks, analyticsWindowDays]);
+  const branchPerformanceData = analyticsBranchOptions
+    .filter((branch) =>
+      analyticsBranchFilter === 'ALL'
+      || String(branch.branch_id) === analyticsBranchFilter
+    )
     .map((branch) => {
       const branchTasks = analyticsTasks.filter(
         (task) => String(task.branch_id) === String(branch.branch_id)
@@ -1021,26 +1141,26 @@ export const WorkforceTasks = () => {
     });
   const branchTaskAttendanceTrendData = useMemo(() => {
     const now = new Date();
-    return Array.from({ length: 30 }, (_, index) => {
+    return Array.from({ length: analyticsWindowDays }, (_, index) => {
       const day = new Date(now);
       day.setHours(0, 0, 0, 0);
-      day.setDate(day.getDate() - 29 + index);
+      day.setDate(day.getDate() - analyticsWindowDays + 1 + index);
       const dayKey = toLocalDateKey(day);
       return {
         day: dayKey.slice(5),
-        tasksCreated: tasks.filter(
+        tasksCreated: analyticsTasks.filter(
           (task) => String(task.created_at || '').slice(0, 10) === dayKey
         ).length,
-        tasksCompleted: tasks.filter(
+        tasksCompleted: analyticsTasks.filter(
           (task) => normalizeTaskStatus(task.status) === 'completed'
             && String(task.completed_at || '').slice(0, 10) === dayKey
         ).length,
-        attendance: attendanceRecords.filter(
+        attendance: analyticsAttendanceRecords.filter(
           (record) => String(record.work_date || '').slice(0, 10) === dayKey
         ).length
       };
     });
-  }, [attendanceRecords, tasks]);
+  }, [analyticsAttendanceRecords, analyticsTasks, analyticsWindowDays]);
 
   const clearTaskFilters = () => {
     setAssignmentFilter('ALL');
@@ -1067,6 +1187,25 @@ export const WorkforceTasks = () => {
       normalizeTaskStatus(task.status) === 'completed' ? 'In Progress' : 'Completed'
     );
     return persistTaskUpdate(task.task_id, { status: nextStatus }, `Task marked ${nextStatus.toLowerCase()}.`);
+  };
+
+  const resetAnalyticsFilters = () => {
+    setAnalyticsRange('all');
+    setAnalyticsPriorityFilter('ALL');
+    setAnalyticsFranchiseFilter('ALL');
+    setAnalyticsBranchFilter('ALL');
+    setAnalyticsEmployeeFilter('ALL');
+  };
+
+  const handleViewBlockedTask = (task) => {
+    setAssignmentFilter('ALL');
+    setStatusFilter('Blocked');
+    setPriorityFilter('ALL');
+    setAssigneeFilter('ALL');
+    setDueFromFilter('');
+    setDueToFilter('');
+    setTaskSearch(task.title);
+    handleTabChange('tasks');
   };
 
   const openBlockTaskModal = (task) => {
@@ -1751,7 +1890,7 @@ export const WorkforceTasks = () => {
           </div>
 
           {pendingReassignmentTasks.length > 0 && (
-            <section className="space-y-3 rounded-xl border border-amber-300 bg-gradient-to-r from-amber-50 to-rose-50 p-4 shadow-sm">
+            <section className="space-y-3 rounded-xl border border-amber-300 border-l-4 border-l-amber-500 bg-amber-50/70 p-4 shadow-sm">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                 <div>
@@ -1786,6 +1925,58 @@ export const WorkforceTasks = () => {
                     >
                       Reassign Now
                     </Button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {blockedTasks.length > 0 && (
+            <section className="space-y-3 rounded-xl border border-rose-300 border-l-4 border-l-rose-500 bg-rose-50/70 p-4 shadow-sm">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                <div>
+                  <h3 className="text-sm font-bold text-rose-950">Blocked / Waiting Tasks</h3>
+                  <p className="mt-0.5 text-xs text-rose-800">
+                    {blockedTasks.length} task{blockedTasks.length === 1 ? '' : 's'} are waiting on a dependency.
+                  </p>
+                </div>
+              </div>
+              <div className="grid gap-2">
+                {blockedTasks.map((task) => (
+                  <div
+                    key={`blocked-${task.task_id}`}
+                    className="flex flex-col justify-between gap-3 rounded-lg border border-rose-200 bg-white/90 p-3 sm:flex-row sm:items-center"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-slate-900">{task.title}</p>
+                      <p className="mt-1 text-[11px] text-slate-600">
+                        Branch: {task.branch_name || scopeLabel}
+                        {' · '}Assignee: {task.assignee_name || 'Unassigned'}
+                      </p>
+                      <p className="mt-1 text-xs text-rose-800">
+                        Blocker: {task.blocked_reason || 'No blocker reason recorded.'}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => openReassignModal(task)}
+                        disabled={employees.length === 0 || taskDataSource !== 'live'}
+                      >
+                        Reassign
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleViewBlockedTask(task)}
+                      >
+                        View / Unblock
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1833,6 +2024,7 @@ export const WorkforceTasks = () => {
                     const statusKey = normalizeTaskStatus(task.status);
                     const isOwnTask = currentUserId != null && String(task.assigned_to) === String(currentUserId);
                     const hasReassignmentRequest = Boolean(task.reassignment_requested);
+                    const isBlockedTask = statusKey === 'blocked';
                     const assigneeName = isStaff && activeTab === 'personal'
                       ? 'You'
                       : task.assignee_name
@@ -1842,15 +2034,19 @@ export const WorkforceTasks = () => {
                       ? 'success'
                       : statusKey === 'in progress'
                       ? 'info'
-                      : statusKey === 'blocked'
-                      ? 'warning'
+                      : isBlockedTask
+                      ? 'danger'
                       : 'warning';
                     const isUpdating = updatingTaskIds.has(task.task_id);
                     return (
                       <tr
                         key={task.task_id}
                         className={`align-top transition-colors hover:bg-slate-50/70 ${
-                          hasReassignmentRequest ? 'border-l-4 border-l-amber-500 bg-amber-50/60' : ''
+                          isBlockedTask
+                            ? 'border-l-4 border-l-rose-500 bg-rose-50/70'
+                            : hasReassignmentRequest
+                            ? 'border-l-4 border-l-amber-500 bg-amber-50/70'
+                            : ''
                         }`}
                       >
                         <td className="max-w-sm px-4 py-3">
@@ -1891,9 +2087,28 @@ export const WorkforceTasks = () => {
                           </span>
                           {isTaskOverdue(task) && <span className="mt-1 block"><Badge variant="danger" size="sm">Overdue</Badge></span>}
                         </td>
-                        <td className="px-4 py-3"><Badge variant={statusVariant} size="sm">{status}</Badge></td>
+                        <td className="px-4 py-3">
+                          <Badge variant={statusVariant} size="sm">{status}</Badge>
+                          {isBlockedTask && task.blocked_reason && (
+                            <p className="mt-1 max-w-xs text-[11px] leading-relaxed text-rose-700">
+                              Blocker: {task.blocked_reason}
+                            </p>
+                          )}
+                        </td>
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap justify-end gap-2">
+                            {canManageTasks && isBlockedTask && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleTaskStatusUpdate(task, 'In Progress')}
+                                loading={isUpdating}
+                                disabled={taskDataSource !== 'live'}
+                              >
+                                Unblock
+                              </Button>
+                            )}
                             {isStaff && activeTab === 'tasks' && !isTaskAssigned(task) && (
                               <Button
                                 type="button"
@@ -2679,22 +2894,97 @@ export const WorkforceTasks = () => {
               <h2 className="text-lg font-bold text-slate-900">Employee productivity</h2>
               <p className="mt-1 text-xs text-slate-500">Live workforce metrics for {scopeLabel}.</p>
             </div>
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-sm" aria-label="Analytics date range">
-              {ANALYTICS_RANGES.map((range) => (
-                <button
-                  key={range.value}
-                  type="button"
-                  aria-pressed={analyticsRange === range.value}
-                  onClick={() => setAnalyticsRange(range.value)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    analyticsRange === range.value
-                      ? 'bg-teal-600 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
+            <div className="flex flex-wrap items-end justify-end gap-2" aria-label="Role-scoped analytics filters">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-sm" aria-label="Analytics date range">
+                {ANALYTICS_RANGES.map((range) => (
+                  <button
+                    key={range.value}
+                    type="button"
+                    aria-pressed={analyticsRange === range.value}
+                    onClick={() => setAnalyticsRange(range.value)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      analyticsRange === range.value
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {range.label}
+                  </button>
+                ))}
+              </div>
+
+              {isSuperAdmin && (
+                <label className="space-y-1 text-[10px] font-semibold text-slate-600">
+                  Franchise
+                  <select
+                    value={analyticsFranchiseFilter}
+                    onChange={(event) => {
+                      setAnalyticsFranchiseFilter(event.target.value);
+                      setAnalyticsBranchFilter('ALL');
+                    }}
+                    className="block min-w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="ALL">All franchises</option>
+                    {franchiseOptions.map((franchise) => (
+                      <option key={franchise.franchise_id} value={franchise.franchise_id}>
+                        {franchise.franchise_name || `Franchise ${franchise.franchise_id}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {(isSuperAdmin || isFranchiseOwner) && (
+                <label className="space-y-1 text-[10px] font-semibold text-slate-600">
+                  Branch
+                  <select
+                    value={analyticsBranchFilter}
+                    onChange={(event) => setAnalyticsBranchFilter(event.target.value)}
+                    className="block min-w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="ALL">All branches</option>
+                    {analyticsBranchOptions.map((branch) => (
+                      <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {isBranchManager && (
+                <label className="space-y-1 text-[10px] font-semibold text-slate-600">
+                  Employee
+                  <select
+                    value={analyticsEmployeeFilter}
+                    onChange={(event) => setAnalyticsEmployeeFilter(event.target.value)}
+                    className="block min-w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="ALL">All employees</option>
+                    {analyticsEmployeeOptions.map((employee) => (
+                      <option key={employee.id} value={employee.id}>{employee.full_name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label className="space-y-1 text-[10px] font-semibold text-slate-600">
+                Priority
+                <select
+                  value={analyticsPriorityFilter}
+                  onChange={(event) => setAnalyticsPriorityFilter(event.target.value)}
+                  className="block min-w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal text-slate-700"
                 >
-                  {range.label}
-                </button>
-              ))}
+                  <option value="ALL">All priorities</option>
+                  {['Urgent', 'High', 'Medium', 'Low'].map((priority) => (
+                    <option key={priority} value={priority}>{priority}</option>
+                  ))}
+                </select>
+              </label>
+
+              {analyticsFiltersActive && (
+                <Button type="button" variant="ghost" size="sm" onClick={resetAnalyticsFilters}>
+                  Reset Filters
+                </Button>
+              )}
             </div>
           </div>
 
@@ -2932,8 +3222,8 @@ export const WorkforceTasks = () => {
             {isBranchManager && (
               <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
                 <div className="mb-3">
-                  <h3 className="text-sm font-bold text-slate-900">30-Day Branch Task &amp; Attendance Trend</h3>
-                  <p className="mt-1 text-xs text-slate-500">Daily tasks created, completed, and attendance records in your branch.</p>
+                  <h3 className="text-sm font-bold text-slate-900">{analyticsWindowDays}-Day Branch Task &amp; Attendance Trend</h3>
+                  <p className="mt-1 text-xs text-slate-500">Daily tasks created, completed, and attendance records in the selected range.</p>
                 </div>
                 {analyticsLoading ? (
                   <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Loading branch activity…</p>
@@ -3092,9 +3382,48 @@ export const WorkforceTasks = () => {
 
       {activeTab === 'staff_productivity' && isStaff && (
         <section data-tour-id="tour-staff-analytics" className="space-y-6">
-          <div>
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+            <div>
             <h2 className="text-lg font-bold text-slate-900">My Productivity</h2>
             <p className="mt-1 text-xs text-slate-500">A personal view of your tasks and attendance activity from live records.</p>
+            </div>
+            <div className="flex flex-wrap items-end gap-2" aria-label="Personal analytics filters">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-sm" aria-label="Personal analytics date range">
+                {ANALYTICS_RANGES.map((range) => (
+                  <button
+                    key={range.value}
+                    type="button"
+                    aria-pressed={analyticsRange === range.value}
+                    onClick={() => setAnalyticsRange(range.value)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      analyticsRange === range.value
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {range.label}
+                  </button>
+                ))}
+              </div>
+              <label className="space-y-1 text-[10px] font-semibold text-slate-600">
+                Priority
+                <select
+                  value={analyticsPriorityFilter}
+                  onChange={(event) => setAnalyticsPriorityFilter(event.target.value)}
+                  className="block min-w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal text-slate-700"
+                >
+                  <option value="ALL">All priorities</option>
+                  {['Urgent', 'High', 'Medium', 'Low'].map((priority) => (
+                    <option key={priority} value={priority}>{priority}</option>
+                  ))}
+                </select>
+              </label>
+              {analyticsFiltersActive && (
+                <Button type="button" variant="ghost" size="sm" onClick={resetAnalyticsFilters}>
+                  Reset Filters
+                </Button>
+              )}
+            </div>
           </div>
 
           {taskDataSource === 'unavailable' && (
@@ -3111,8 +3440,8 @@ export const WorkforceTasks = () => {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard
               title="My Total Tasks"
-              value={taskMetricsUnavailable ? '—' : personalTasks.length}
-              subtext="Assigned to you"
+              value={taskMetricsUnavailable ? '—' : analyticsTasks.length}
+              subtext="Matching selected filters"
               icon={CheckSquare}
               variant="navy"
               loading={loadingTasks}
@@ -3134,9 +3463,9 @@ export const WorkforceTasks = () => {
               loading={loadingTasks}
             />
             <MetricCard
-              title="My Attendance Days (30D)"
+              title={analyticsRange === 'all' ? 'My Attendance Days (available)' : `My Attendance Days (${analyticsRange}D)`}
               value={attendanceError ? '—' : personalAttendanceDays}
-              subtext="Recorded attendance days"
+              subtext="Recorded attendance in selected range"
               icon={Calendar}
               variant="teal"
               loading={loadingAttendance}
@@ -3153,7 +3482,7 @@ export const WorkforceTasks = () => {
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading your tasks…</p>
               ) : taskMetricsUnavailable ? (
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Your task data is unavailable.</p>
-              ) : personalTasks.length === 0 ? (
+              ) : analyticsTasks.length === 0 ? (
                 <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No personal task records yet.</p>
               ) : (
                 <ResponsiveContainer width="100%" height={280}>
@@ -3195,7 +3524,7 @@ export const WorkforceTasks = () => {
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading your priorities…</p>
               ) : taskMetricsUnavailable ? (
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Your task data is unavailable.</p>
-              ) : personalTasks.length === 0 ? (
+              ) : analyticsTasks.length === 0 ? (
                 <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No personal task records yet.</p>
               ) : (
                 <ResponsiveContainer width="100%" height={280}>
@@ -3219,7 +3548,9 @@ export const WorkforceTasks = () => {
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
               <div className="mb-3">
                 <h3 className="text-sm font-bold text-slate-900">My Task &amp; Attendance Activity</h3>
-                <p className="mt-1 text-xs text-slate-500">Daily tasks created, tasks completed, and attendance records over the last 30 days.</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Daily tasks created, tasks completed, and attendance over the selected {analyticsWindowDays}-day window.
+                </p>
               </div>
               {loadingTasks || loadingAttendance ? (
                 <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Loading your recent activity…</p>

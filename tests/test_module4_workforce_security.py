@@ -416,6 +416,7 @@ def test_staff_task_status_transitions_and_blocker_audit(isolated_client):
     )
     assert blocked.status_code == 200, blocked.text
     assert blocked.json()["status"] == "Blocked"
+    assert blocked.json()["blocked_reason"] == "Waiting on client passport"
 
     resumed = client.put(
         f"/api/v1/workforce/tasks/{task_id}",
@@ -423,12 +424,14 @@ def test_staff_task_status_transitions_and_blocker_audit(isolated_client):
         json={"status": "In Progress"},
     )
     assert resumed.status_code == 200
+    assert resumed.json()["blocked_reason"] is None
     completed = client.put(
         f"/api/v1/workforce/tasks/{task_id}",
         headers=staff_mum,
         json={"status": "Completed"},
     )
     assert completed.status_code == 200
+    assert completed.json()["blocked_reason"] is None
     assert completed.json()["completed_at"]
     reopened = client.put(
         f"/api/v1/workforce/tasks/{task_id}",
