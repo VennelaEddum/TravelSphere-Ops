@@ -558,6 +558,186 @@ def test_staff_reassignment_request_is_scoped_and_never_reassigns(isolated_clien
     assert owner_notice is not None
 
 
+def test_reassignment_request_is_persisted_exposed_and_cleared(isolated_client):
+    client, get_conn = isolated_client
+    mgr_mum = _login(client, "mgr_mum@test.demo")
+    staff_mum = _login(client, "staff_mum@test.demo")
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO users
+            (id, email, password_hash, full_name, phone, role, title, franchise_id, branch_id, branch_name, city, is_active)
+        SELECT 107, 'staff_reassign@test.demo', password_hash, 'Reassign Staff', '9000000107',
+               'Staff', 'Consultant', 1, 1, 'Mumbai', 'Mumbai', 1
+        FROM users WHERE id = 104
+        """
+    )
+    conn.commit()
+    conn.close()
+    staff_peer = _login(client, "staff_reassign@test.demo")
+
+    created = client.post(
+        "/api/v1/workforce/tasks",
+        headers=mgr_mum,
+        json={
+            "title": "Persist reassignment request",
+            "assigned_to": 104,
+            "branch_id": 1,
+            "franchise_id": 1,
+            "due_date": date.today().isoformat(),
+        },
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["task_id"]
+
+    request_result = client.post(
+        f"/api/v1/workforce/tasks/{task_id}/request-reassignment",
+        headers=staff_mum,
+        json={"reason": "Need help with this workload"},
+    )
+    assert request_result.status_code == 200, request_result.text
+
+    task_response = client.get("/api/v1/workforce/tasks", headers=mgr_mum)
+    persisted_task = next(
+        task for task in task_response.json()["tasks"] if task["task_id"] == task_id
+    )
+    assert persisted_task["reassignment_requested"] is True
+    assert persisted_task["reassignment_reason"] == "Need help with this workload"
+
+    reassigned = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=mgr_mum,
+        json={"assigned_to": 107},
+    )
+    assert reassigned.status_code == 200, reassigned.text
+    task_response = client.get("/api/v1/workforce/tasks", headers=mgr_mum)
+    reassigned_task = next(
+        task for task in task_response.json()["tasks"] if task["task_id"] == task_id
+    )
+    assert reassigned_task["reassignment_requested"] is False
+    assert reassigned_task["reassignment_reason"] is None
+
+    new_request = client.post(
+        f"/api/v1/workforce/tasks/{task_id}/request-reassignment",
+        headers=staff_peer,
+        json={"reason": "This request should clear on completion"},
+    )
+    assert new_request.status_code == 200, new_request.text
+    completed = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=mgr_mum,
+        json={"status": "Completed"},
+    )
+    assert completed.status_code == 200, completed.text
+    task_response = client.get("/api/v1/workforce/tasks", headers=mgr_mum)
+    completed_task = next(
+        task for task in task_response.json()["tasks"] if task["task_id"] == task_id
+    )
+    assert completed_task["reassignment_requested"] is False
+    assert completed_task["reassignment_reason"] is None
+
+
+def test_attendance_history_ranges_preserve_role_scoping(isolated_client):
+    client, get_conn = isolated_client
+    today = date.today()
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO users
+            (id, email, password_hash, full_name, phone, role, title, franchise_id, branch_id, branch_name, city, is_active)
+        SELECT 107, 'superadmin@test.demo', password_hash, 'Test Super Admin', '9000000107',
+               'Super Admin', 'Administrator', NULL, NULL, NULL, 'Global', 1
+        FROM users WHERE id = 104
+        """
+    )
+    attendance_rows = []
+    for user_id, branch_id in ((104, 1), (105, 2)):
+        for days_ago in (0, 6, 7, 29, 30):
+            attendance_rows.append(
+                (user_id, 1, branch_id, (today - timedelta(days=days_ago)).isoformat())
+            )
+    conn.executemany(
+        """
+        INSERT INTO attendance_logs (user_id, franchise_id, branch_id, work_date)
+        VALUES (?, ?, ?, ?)
+        """,
+        attendance_rows,
+    )
+    conn.commit()
+    conn.close()
+
+    staff = _login(client, "staff_mum@test.demo")
+    manager = _login(client, "mgr_mum@test.demo")
+    owner = _login(client, "owner1@test.demo")
+    super_admin = _login(client, "superadmin@test.demo")
+    target = today.isoformat()
+
+    default_today = client.get("/api/v1/workforce/attendance", headers=owner)
+    explicit_today = client.get(
+        f"/api/v1/workforce/attendance?range_mode=today&work_date={target}",
+        headers=owner,
+    )
+    assert default_today.status_code == explicit_today.status_code == 200
+    assert default_today.json()["attendance"] == explicit_today.json()["attendance"]
+    assert {row["branch_id"] for row in default_today.json()["attendance"]} == {1, 2}
+
+    weekly_staff = client.get(
+        "/api/v1/workforce/attendance?range_mode=weekly",
+        headers=staff,
+    )
+    assert weekly_staff.status_code == 200
+    staff_rows = weekly_staff.json()["attendance"]
+    assert len(staff_rows) == 2
+    assert {row["user_id"] for row in staff_rows} == {104}
+    assert {row["work_date"] for row in staff_rows} == {
+        target,
+        (today - timedelta(days=6)).isoformat(),
+    }
+
+    weekly_manager = client.get(
+        "/api/v1/workforce/attendance?range_mode=weekly",
+        headers=manager,
+    )
+    assert weekly_manager.status_code == 200
+    assert {row["branch_id"] for row in weekly_manager.json()["attendance"]} == {1}
+    assert len(weekly_manager.json()["attendance"]) == 2
+
+    monthly_owner = client.get(
+        "/api/v1/workforce/attendance?range_mode=monthly",
+        headers=owner,
+    )
+    assert monthly_owner.status_code == 200
+    monthly_owner_rows = monthly_owner.json()["attendance"]
+    assert len(monthly_owner_rows) == 8
+    assert {row["franchise_id"] for row in monthly_owner_rows} == {1}
+    assert (today - timedelta(days=29)).isoformat() in {
+        row["work_date"] for row in monthly_owner_rows
+    }
+    assert (today - timedelta(days=30)).isoformat() not in {
+        row["work_date"] for row in monthly_owner_rows
+    }
+    assert [
+        (row["work_date"], row["attendance_id"]) for row in monthly_owner_rows
+    ] == sorted(
+        ((row["work_date"], row["attendance_id"]) for row in monthly_owner_rows),
+        reverse=True,
+    )
+
+    monthly_global = client.get(
+        "/api/v1/workforce/attendance?range_mode=monthly",
+        headers=super_admin,
+    )
+    assert monthly_global.status_code == 200
+    assert len(monthly_global.json()["attendance"]) == 8
+    assert {row["branch_id"] for row in monthly_global.json()["attendance"]} == {1, 2}
+
+    invalid_range = client.get(
+        "/api/v1/workforce/attendance?range_mode=annual",
+        headers=manager,
+    )
+    assert invalid_range.status_code == 422
+
+
 def test_task_migration_rebuild_preserves_rows_indexes_and_triggers(tmp_path):
     test_db = tmp_path / "task_migration.db"
     conn = sqlite3.connect(str(test_db))

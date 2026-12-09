@@ -640,6 +640,9 @@ def list_tasks(
 
         sql += " ORDER BY t.task_id DESC"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        for row in rows:
+            row["reassignment_requested"] = bool(row.get("reassignment_requested", 0))
+            row["reassignment_reason"] = row.get("reassignment_reason")
         if role == "super admin":
             data_scope = "Global Network (Super Admin)"
         elif role == "franchise owner":
@@ -920,6 +923,10 @@ def update_task(
 
         if new_assigned_to != task["assigned_to"]:
             _validate_assignee_scope(conn, new_assigned_to, b_fran, task["branch_id"])
+        clear_reassignment = (
+            (is_manager_in_scope and new_assigned_to != task["assigned_to"])
+            or new_status == "Completed"
+        )
         completed_at = datetime.utcnow().isoformat() if new_status == "Completed" else None
 
         conn.execute(
@@ -930,7 +937,9 @@ def update_task(
                 completed_at = CASE
                     WHEN ? = 'Completed' THEN COALESCE(completed_at, ?)
                     ELSE NULL
-                END
+                END,
+                reassignment_requested = CASE WHEN ? THEN 0 ELSE reassignment_requested END,
+                reassignment_reason = CASE WHEN ? THEN NULL ELSE reassignment_reason END
             WHERE task_id = ?
             """,
             (
@@ -942,6 +951,8 @@ def update_task(
                 new_status,
                 new_status,
                 completed_at,
+                int(clear_reassignment),
+                int(clear_reassignment),
                 task_id,
             ),
         )
@@ -1076,6 +1087,18 @@ def request_task_reassignment(
         if task["assigned_to"] != user.get("userId"):
             deny(user, "Only the current task assignee can request reassignment", "task", task_id)
 
+        conn.execute(
+            """
+            UPDATE tasks
+            SET reassignment_requested = 1,
+                reassignment_reason = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ?
+            """,
+            (reason, task_id),
+        )
+        conn.commit()
+
         branch_manager = conn.execute(
             """
             SELECT id FROM users
@@ -1126,7 +1149,12 @@ def request_task_reassignment(
             details=f"reason={reason}",
             ip=client_ip(request),
         )
-        return {"message": "Reassignment request sent.", "task_id": task_id}
+        return {
+            "message": "Reassignment request sent.",
+            "task_id": task_id,
+            "reassignment_requested": True,
+            "reassignment_reason": reason,
+        }
     finally:
         conn.close()
 
@@ -1210,8 +1238,16 @@ def send_task_deadline_reminders(
 @router.get("/attendance")
 def list_attendance(
     work_date: Optional[str] = Query(default=None),
+    range_mode: Optional[str] = Query(default="today"),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
+    range_key = (range_mode or "today").strip().lower()
+    if range_key not in {"today", "weekly", "monthly"}:
+        raise HTTPException(
+            status_code=422,
+            detail="range_mode must be one of: today, weekly, monthly.",
+        )
+
     target_date = work_date or date.today().isoformat()
     role = _role_key(user.get("role"))
     conn = get_connection()
@@ -1225,9 +1261,16 @@ def list_attendance(
             FROM attendance_logs al
             JOIN users u ON al.user_id = u.id
             LEFT JOIN branches b ON al.branch_id = b.branch_id
-            WHERE al.work_date = ?
         """
-        params: List[Any] = [target_date]
+        if range_key == "today":
+            sql += " WHERE al.work_date = ?"
+            params: List[Any] = [target_date]
+        elif range_key == "weekly":
+            sql += " WHERE al.work_date >= date(?, '-6 days') AND al.work_date <= ?"
+            params = [target_date, target_date]
+        else:
+            sql += " WHERE al.work_date >= date(?, '-29 days') AND al.work_date <= ?"
+            params = [target_date, target_date]
 
         if role == "super admin":
             pass
@@ -1241,7 +1284,10 @@ def list_attendance(
             sql += " AND al.user_id = ?"
             params.append(user.get("userId"))
 
-        sql += " ORDER BY u.full_name ASC"
+        if range_key == "today":
+            sql += " ORDER BY u.full_name ASC"
+        else:
+            sql += " ORDER BY al.work_date DESC, al.attendance_id DESC"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
         return {"attendance": rows, "date": target_date, "count": len(rows)}
     finally:

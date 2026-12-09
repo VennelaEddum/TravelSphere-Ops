@@ -202,6 +202,11 @@ def run_migration() -> None:
             if "completed_at" not in cols:
                 cur.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT")
             _make_task_assignee_nullable(conn)
+            task_columns = _existing_columns(conn, "tasks")
+            if "reassignment_requested" not in task_columns:
+                cur.execute("ALTER TABLE tasks ADD COLUMN reassignment_requested INTEGER DEFAULT 0")
+            if "reassignment_reason" not in task_columns:
+                cur.execute("ALTER TABLE tasks ADD COLUMN reassignment_reason TEXT")
 
         users = cur.execute(
             "SELECT id, role FROM users WHERE LOWER(COALESCE(role, '')) != 'super_admin'"

@@ -26,9 +26,14 @@ import {
 import {
   Bar,
   BarChart,
+  Area,
+  AreaChart,
   CartesianGrid,
   Cell,
+  ComposedChart,
   Legend,
+  LabelList,
+  Line,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -103,7 +108,19 @@ const ANALYTICS_RANGES = [
   { value: '30d', label: '30D' },
   { value: '90d', label: '90D' }
 ];
-const TASK_CHART_COLORS = ['#d97706', '#0d9488', '#059669', '#e11d48'];
+const ATTENDANCE_RANGES = [
+  { value: 'today', label: 'Today' },
+  { value: 'weekly', label: 'Weekly', title: 'Weekly (7D)' },
+  { value: 'monthly', label: 'Monthly', title: 'Monthly (30D)' }
+];
+const TASK_CHART_COLORS = ['#d97706', '#0d9488', '#f97316', '#059669'];
+const PRIORITY_CHART_COLORS = {
+  Urgent: '#dc2626',
+  Critical: '#be123c',
+  High: '#ea580c',
+  Medium: '#d97706',
+  Low: '#0d9488'
+};
 const TOUR_HIGHLIGHT_CLASSES = [
   'ring-4',
   'ring-teal-500/60',
@@ -146,43 +163,45 @@ const getLeaveDayCount = (leave) => {
   return Math.floor((end - start) / 86400000) + 1;
 };
 
+const MANAGER_TOUR_STEPS = (directoryDescription) => [
+  { title: 'Workforce Navigation', description: 'Use these role-scoped tabs to switch between Staff Directory, Task Board, Attendance & Shifts, and Employee Productivity.', tab: 'current', targetId: 'tour-tabs' },
+  { title: 'Staff Directory Tab', description: 'Open the Staff Directory tab to view and manage workforce profiles.', tab: 'directory', targetId: 'tour-tab-directory' },
+  { title: 'Staff Directory', description: directoryDescription, tab: 'directory', targetId: 'tour-staff-section' },
+  { title: 'Task Board & Assignments Tab', description: 'Open the Task Board & Assignments tab to manage work in your authorized scope.', tab: 'tasks', targetId: 'tour-tab-tasks' },
+  { title: 'Create Tasks & Deadline Reminders', description: 'Use + Add Task to assign work or publish unassigned tasks to the branch pool, send deadline reminders, and review reassignment requests.', tab: 'tasks', targetId: 'tour-task-header' },
+  { title: 'Filter & Manage Assignments', description: 'Narrow tasks by assignment, status, priority, employee, or due date, and reassign work as needed.', tab: 'tasks', targetId: 'tour-task-filters' },
+  { title: 'Attendance & Shifts Tab', description: 'Open Attendance & Shifts to record punches, review history, and manage leave.', tab: 'attendance', targetId: 'tour-tab-attendance' },
+  { title: 'Attendance History', description: 'Record your daily punch and switch between Today, Weekly, and Monthly attendance logs.', tab: 'attendance', targetId: 'tour-attendance-section' },
+  { title: 'Leave Reviews', description: 'Review scoped leave requests and approve or reject them with reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
+  { title: 'Employee Productivity Tab', description: 'Open Employee Productivity to compare workload, risk, and branch performance.', tab: 'productivity', targetId: 'tour-tab-productivity' },
+  { title: 'Productivity Charts & AI Analyst', description: 'Explore interactive workforce charts and ask the AI Workforce Analyst about understaffing risks.', tab: 'productivity', targetId: 'tour-analytics-charts' }
+];
+
 const WORKFORCE_TOUR_STEPS = {
-  'Super Admin': [
-    { title: 'Global Staff Overview', description: 'Review workforce records across the network and focus on the branch or franchise you need.', tab: 'staff', targetId: 'tour-staff-section' },
-    { title: 'Cross-Branch Task Filters', description: 'Combine branch, assignment, status, employee, priority, and due-date filters.', tab: 'tasks', targetId: 'tour-task-filters' },
-    { title: 'Task Assignments', description: 'Review real task records, assignees, priorities, deadlines, and status actions.', tab: 'tasks', targetId: 'tour-task-table' },
-    { title: 'Attendance Oversight', description: 'Inspect today’s attendance records across the authorized network scope.', tab: 'attendance', targetId: 'tour-attendance-section' },
-    { title: 'Leave Oversight', description: 'Filter requests and approve or reject pending leave within the selected scope.', tab: 'attendance', targetId: 'tour-leave-section' },
-    { title: 'Workforce KPIs', description: 'Track live task totals, completion rate, overdue work, and pending leave requests.', tab: 'productivity', targetId: 'tour-analytics-kpis' },
-    { title: 'Interactive Analytics', description: 'Explore task status, staff workload, priority, and leave breakdown charts.', tab: 'productivity', targetId: 'tour-analytics-charts' }
-  ],
-  'Franchise Owner': [
-    { title: 'Franchise Staff Scope', description: 'Review the staff directory limited to your franchise and its branches.', tab: 'staff', targetId: 'tour-staff-section' },
-    { title: 'Franchise Task Filters', description: 'Filter assignments, employees, priorities, statuses, and due dates within your franchise.', tab: 'tasks', targetId: 'tour-task-filters' },
-    { title: 'Franchise Task Monitoring', description: 'Review task assignments and progress across authorized franchise branches.', tab: 'tasks', targetId: 'tour-task-table' },
-    { title: 'Franchise Attendance', description: 'Inspect live attendance records available in your franchise scope.', tab: 'attendance', targetId: 'tour-attendance-section' },
-    { title: 'Leave Approvals', description: 'Review franchise leave requests and act on pending approvals.', tab: 'attendance', targetId: 'tour-leave-section' },
-    { title: 'Franchise Performance KPIs', description: 'Track live task completion, overdue tasks, and pending leave requests.', tab: 'productivity', targetId: 'tour-analytics-kpis' },
-    { title: 'Branch Performance Charts', description: 'Compare real staff workload and task/leave breakdowns for your franchise.', tab: 'productivity', targetId: 'tour-analytics-charts' }
-  ],
-  'Branch Manager': [
-    { title: 'Branch Staff Directory', description: 'Find staff and review employee information for your authorized branch.', tab: 'staff', targetId: 'tour-staff-section' },
-    { title: 'Creating & Reassigning Tasks', description: 'Filter work and create or reassign tasks to staff in this branch.', tab: 'tasks', targetId: 'tour-task-filters' },
-    { title: 'Branch Task Board', description: 'Monitor assigned tasks, status, priority, and deadlines for your team.', tab: 'tasks', targetId: 'tour-task-table' },
-    { title: 'Branch Attendance', description: 'Review actual attendance records for your branch.', tab: 'attendance', targetId: 'tour-attendance-section' },
-    { title: 'Reviewing Branch Leave', description: 'Approve or reject pending requests and include a reviewer note.', tab: 'attendance', targetId: 'tour-leave-section' },
-    { title: 'Team Workload KPIs', description: 'Track task totals, completion rate, overdue work, and pending leave.', tab: 'productivity', targetId: 'tour-analytics-kpis' },
-    { title: 'Team Analytics', description: 'Compare employee workload and explore task-priority or leave-status charts.', tab: 'productivity', targetId: 'tour-analytics-charts' }
-  ],
+  'Super Admin': MANAGER_TOUR_STEPS('View workforce profiles and task performance across global branches.'),
+  'Franchise Owner': MANAGER_TOUR_STEPS('View and manage staff profiles, designations, and active status across your franchise branches.'),
+  'Branch Manager': MANAGER_TOUR_STEPS('View your branch staff, manage their designations, and review active status.'),
   Staff: [
-    { title: 'My Personal Tasks', description: 'Your task list contains only tasks assigned to your account.', tab: 'personal', targetId: 'tour-task-table' },
-    { title: 'Find My Tasks', description: 'Search and filter your tasks by status, priority, or due date.', tab: 'personal', targetId: 'tour-task-filters' },
-    { title: 'Task Status & Deadlines', description: 'Review task details and update status using the available actions.', tab: 'tasks', targetId: 'tour-task-table' },
-    { title: 'Workforce Navigation', description: 'Use these tabs to switch between your tasks and attendance/leave information.', tab: 'personal', targetId: 'tour-tabs' },
-    { title: 'Daily Attendance', description: 'Review attendance records returned for your account and today’s date.', tab: 'attendance', targetId: 'tour-attendance-section' },
-    { title: 'Apply for Leave', description: 'Submit a request and follow its status and reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
-    { title: 'Track Leave History', description: 'Check the dates, day count, status, and reviewer notes for your requests.', tab: 'attendance', targetId: 'tour-leave-section' }
+    { title: 'Workforce Navigation', description: 'Use these tabs to switch between Branch Task Board, Attendance & Shifts, My Personal Tasks, and My Productivity.', tab: 'current', targetId: 'tour-tabs' },
+    { title: 'Task Board & Assignments Tab', description: 'Open the branch-wide Task Board & Assignments tab.', tab: 'tasks', targetId: 'tour-tab-tasks' },
+    { title: 'Branch Task Board & Claiming', description: 'See who owns each branch task and click Claim Task on open unassigned tasks.', tab: 'tasks', targetId: 'tour-task-table' },
+    { title: 'Attendance & Shifts Tab', description: 'Open Attendance & Shifts to record your punches and review history and leave.', tab: 'attendance', targetId: 'tour-tab-attendance' },
+    { title: 'Daily Attendance & History', description: 'Record your shift Punch In/Out and toggle between Today, Weekly, and Monthly attendance history.', tab: 'attendance', targetId: 'tour-attendance-section' },
+    { title: 'Apply & Track Leave Requests', description: 'Submit a leave request and track dates, day count, approval status, and reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
+    { title: 'My Personal Tasks Tab', description: 'Open My Personal Tasks to focus on work assigned specifically to you.', tab: 'personal', targetId: 'tour-tab-personal' },
+    { title: 'My Personal Tasks', description: 'Start, pause or block with a reason, complete, or request reassignment from your manager.', tab: 'personal', targetId: 'tour-task-table' },
+    { title: 'My Productivity Tab', description: 'Open your personal productivity view.', tab: 'staff_productivity', targetId: 'tour-tab-staff_productivity' },
+    { title: 'My Productivity', description: 'Track your personal completion rate, task priority mix, and recent activity with interactive charts.', tab: 'staff_productivity', targetId: 'tour-staff-analytics' }
   ]
+};
+
+const TOUR_TAB_LABELS = {
+  directory: 'Staff Directory',
+  tasks: 'Task Board & Assignments',
+  attendance: 'Attendance & Shifts',
+  productivity: 'Employee Productivity',
+  personal: 'My Personal Tasks',
+  staff_productivity: 'My Productivity'
 };
 
 export const WorkforceTasks = () => {
@@ -262,6 +281,7 @@ export const WorkforceTasks = () => {
   const [reviewingLeaveId, setReviewingLeaveId] = useState(null);
   const [attendanceRecords, setAttendanceRecords] = useState([]);
   const [attendanceDate, setAttendanceDate] = useState('');
+  const [attendanceRangeMode, setAttendanceRangeMode] = useState('today');
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceError, setAttendanceError] = useState('');
   const [punchLoading, setPunchLoading] = useState(false);
@@ -273,7 +293,6 @@ export const WorkforceTasks = () => {
   const [analysisError, setAnalysisError] = useState('');
   const [analysisResult, setAnalysisResult] = useState(null);
   const [analyticsRange, setAnalyticsRange] = useState('all');
-  const [analyticsBreakdown, setAnalyticsBreakdown] = useState('priority');
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
   const lookupSequence = useRef(0);
@@ -284,6 +303,7 @@ export const WorkforceTasks = () => {
   const tourStorageKey = role ? `travelsphere_workforce_tour_seen_${role}` : '';
   const tourRole = role === 'Franchise Manager' ? 'Branch Manager' : role;
   const tourSteps = WORKFORCE_TOUR_STEPS[tourRole] || [];
+  const activeTourStep = tourSteps[tourStepIndex];
 
   const loadWorkforceLookups = useCallback(async () => {
     const requestSequence = ++lookupSequence.current;
@@ -489,12 +509,14 @@ export const WorkforceTasks = () => {
     user?.userId
   ]);
 
-  const loadAttendance = useCallback(async () => {
+  const loadAttendance = useCallback(async (requestedRange = attendanceRangeMode) => {
     const requestSequence = ++attendanceLoadSequence.current;
     setLoadingAttendance(true);
     setAttendanceError('');
     try {
-      const response = await api.get('/workforce/attendance');
+      const response = await api.get('/workforce/attendance', {
+        params: { range_mode: requestedRange }
+      });
       if (!Array.isArray(response.data?.attendance)) {
         throw new Error('The attendance service returned an unexpected response.');
       }
@@ -537,6 +559,7 @@ export const WorkforceTasks = () => {
     isFranchiseOwner,
     isStaff,
     isSuperAdmin,
+    attendanceRangeMode,
     selectedBranch,
     user?.branchId,
     user?.franchiseId,
@@ -545,10 +568,16 @@ export const WorkforceTasks = () => {
   ]);
 
   useEffect(() => {
-    if (activeTab !== 'attendance' && activeTab !== 'productivity') return;
-    loadLeaves();
-    loadAttendance();
-  }, [activeTab, loadAttendance, loadLeaves]);
+    if (activeTab === 'attendance') {
+      loadLeaves();
+      loadAttendance(attendanceRangeMode);
+    } else if (activeTab === 'productivity') {
+      loadLeaves();
+      loadAttendance('monthly');
+    } else if (activeTab === 'staff_productivity') {
+      loadAttendance('monthly');
+    }
+  }, [activeTab, attendanceRangeMode, loadAttendance, loadLeaves]);
 
   useEffect(() => {
     if (!tourStorageKey) return;
@@ -577,7 +606,7 @@ export const WorkforceTasks = () => {
     ) {
       if (activeTab !== 'personal') setActiveTab('personal');
       if (currentTab !== 'personal') setSearchParams({ tab: 'personal' });
-    } else if (!isStaff && activeTab === 'personal') {
+    } else if (!isStaff && (activeTab === 'personal' || activeTab === 'staff_productivity')) {
       setActiveTab('directory');
       setSearchParams({ tab: 'directory' });
     }
@@ -681,13 +710,17 @@ export const WorkforceTasks = () => {
     }
 
     const targetTab = step.tab === 'staff' ? 'directory' : step.tab;
-    if (activeTab !== targetTab) handleTabChange(step.tab);
+    if (step.tab !== 'current' && activeTab !== targetTab) handleTabChange(step.tab);
     removeHighlight();
 
     const timeoutId = window.setTimeout(() => {
       const target = document.querySelector(`[data-tour-id="${step.targetId}"]`);
       if (!target) return;
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (step.targetId.startsWith('tour-tab-')) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
       const addedClasses = TOUR_HIGHLIGHT_CLASSES.filter(
         (className) => !target.classList.contains(className)
       );
@@ -702,11 +735,15 @@ export const WorkforceTasks = () => {
   }, [activeTab, handleTabChange, isTourOpen, tourStepIndex, tourSteps]);
 
   const currentUserId = user?.id ?? user?.userId;
-  const todayAttendanceRecord = (
-    currentUserId == null
-      ? null
-      : attendanceRecords.find((record) => String(record.user_id) === String(currentUserId))
-  ) || (isStaff && attendanceRecords.length === 1 ? attendanceRecords[0] : null);
+  const todayKey = toLocalDateKey(new Date());
+  const todayAttendanceRecord = currentUserId == null
+    ? null
+    : attendanceRecords.find((record) =>
+      String(record.user_id) === String(currentUserId)
+      && String(record.work_date || '').slice(0, 10) === todayKey
+    ) || (isStaff
+      ? attendanceRecords.find((record) => String(record.work_date || '').slice(0, 10) === todayKey)
+      : null);
   const ownPunchInRecorded = Boolean(todayAttendanceRecord?.punch_in);
   const ownPunchOutRecorded = Boolean(todayAttendanceRecord?.punch_out);
   const personalTasks = currentUserId == null
@@ -746,7 +783,8 @@ export const WorkforceTasks = () => {
     const status = normalizeTaskStatus(task.status);
     const assignmentMatches = assignmentFilter === 'ALL'
       || (assignmentFilter === 'ASSIGNED' && isTaskAssigned(task))
-      || (assignmentFilter === 'UNASSIGNED' && !isTaskAssigned(task));
+      || (assignmentFilter === 'UNASSIGNED' && !isTaskAssigned(task))
+      || (assignmentFilter === 'REASSIGNMENT_REQUESTED' && Boolean(task.reassignment_requested));
     const statusMatches = statusFilter === 'ALL'
       || (statusFilter === 'OVERDUE' && isTaskOverdue(task))
       || (statusFilter !== 'OVERDUE' && status === normalizeTaskStatus(statusFilter));
@@ -760,7 +798,8 @@ export const WorkforceTasks = () => {
       task.title,
       task.description,
       task.assignee_name,
-      task.branch_name
+      task.branch_name,
+      task.reassignment_reason
     ].join(' ').toLowerCase();
     const searchMatches = !taskSearch || searchText.includes(taskSearch.trim().toLowerCase());
     return assignmentMatches && statusMatches && priorityMatches && assigneeMatches
@@ -783,6 +822,9 @@ export const WorkforceTasks = () => {
     }
     return String(first.title || '').localeCompare(String(second.title || ''));
   });
+  const pendingReassignmentTasks = canManageTasks
+    ? tasksForRole.filter((task) => Boolean(task.reassignment_requested))
+    : [];
 
   const completedTasks = tasksForRole.filter((task) => normalizeTaskStatus(task.status) === 'completed');
   const inProgressTasks = tasksForRole.filter((task) => normalizeTaskStatus(task.status) === 'in progress');
@@ -822,26 +864,22 @@ export const WorkforceTasks = () => {
     {
       name: 'Pending',
       status: 'Pending',
-      value: analyticsTasks.filter((task) =>
-        normalizeTaskStatus(task.status) === 'pending' && !isTaskOverdue(task)
-      ).length
+      value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'pending').length
     },
     {
       name: 'In Progress',
       status: 'In Progress',
-      value: analyticsTasks.filter((task) =>
-        normalizeTaskStatus(task.status) === 'in progress' && !isTaskOverdue(task)
-      ).length
+      value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'in progress').length
+    },
+    {
+      name: 'Blocked',
+      status: 'Blocked',
+      value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'blocked').length
     },
     {
       name: 'Completed',
       status: 'Completed',
       value: analyticsTasks.filter((task) => normalizeTaskStatus(task.status) === 'completed').length
-    },
-    {
-      name: 'Overdue',
-      status: 'OVERDUE',
-      value: analyticsTasks.filter(isTaskOverdue).length
     }
   ];
   const analyticsCompletedCount = analyticsTasks.filter(
@@ -866,6 +904,9 @@ export const WorkforceTasks = () => {
       'In Progress': employeeTasks.filter((task) =>
         normalizeTaskStatus(task.status) === 'in progress'
       ).length,
+      Blocked: employeeTasks.filter((task) =>
+        normalizeTaskStatus(task.status) === 'blocked'
+      ).length,
       Pending: employeeTasks.filter((task) =>
         normalizeTaskStatus(task.status) === 'pending'
       ).length
@@ -875,6 +916,10 @@ export const WorkforceTasks = () => {
     name: priority,
     count: analyticsTasks.filter(
       (task) => String(task.priority || '').toLowerCase() === priority.toLowerCase()
+    ).length,
+    overdueRisk: analyticsTasks.filter(
+      (task) => String(task.priority || '').toLowerCase() === priority.toLowerCase()
+        && isTaskOverdue(task)
     ).length
   }));
   const leaveBreakdownData = ['Pending', 'Approved', 'Rejected'].map((status) => ({
@@ -886,12 +931,116 @@ export const WorkforceTasks = () => {
   const visibleLeaves = leaves.filter((leave) =>
     leaveStatusFilter === 'All' || normalizeLeaveStatus(leave.status) === leaveStatusFilter.toLowerCase()
   );
-  const attendanceCheckedInCount = attendanceRecords.filter((record) =>
+  const todayAttendanceRecords = attendanceRecords.filter(
+    (record) => String(record.work_date || '').slice(0, 10) === todayKey
+  );
+  const attendanceCheckedInCount = todayAttendanceRecords.filter((record) =>
     !record.punch_out
     && (Boolean(record.punch_in) || String(record.status || '').toLowerCase() === 'checked in')
   ).length;
   const analyticsLoading = loadingTasks || loadingLeaves || loadingAttendance || lookupsLoading;
   const analyticsError = [taskError, leaveError, attendanceError, lookupError].filter(Boolean).join(' ');
+  const attendance30DayCutoff = new Date();
+  attendance30DayCutoff.setHours(0, 0, 0, 0);
+  attendance30DayCutoff.setDate(attendance30DayCutoff.getDate() - 29);
+  const attendance30DayCutoffKey = toLocalDateKey(attendance30DayCutoff);
+  const personalTaskStatusData = [
+    { name: 'Pending', status: 'Pending', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'pending').length },
+    { name: 'In Progress', status: 'In Progress', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'in progress').length },
+    { name: 'Blocked', status: 'Blocked', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'blocked').length },
+    { name: 'Completed', status: 'Completed', value: personalTasks.filter((task) => normalizeTaskStatus(task.status) === 'completed').length }
+  ];
+  const personalPriorityData = ['Urgent', 'Critical', 'High', 'Medium', 'Low'].map((priority) => ({
+    name: priority,
+    count: personalTasks.filter(
+      (task) => String(task.priority || '').toLowerCase() === priority.toLowerCase()
+    ).length
+  }));
+  const personalCompletedCount = personalTasks.filter(
+    (task) => normalizeTaskStatus(task.status) === 'completed'
+  ).length;
+  const personalCompletionRate = personalTasks.length
+    ? Math.round((personalCompletedCount / personalTasks.length) * 100)
+    : 0;
+  const personalInProgressCount = personalTasks.filter(
+    (task) => normalizeTaskStatus(task.status) === 'in progress'
+  ).length;
+  const personalBlockedCount = personalTasks.filter(
+    (task) => normalizeTaskStatus(task.status) === 'blocked'
+  ).length;
+  const personalAttendanceDays = new Set(
+    attendanceRecords
+      .filter((record) => {
+        const workDate = String(record.work_date || '').slice(0, 10);
+        return workDate >= attendance30DayCutoffKey
+          && workDate <= todayKey
+          && (currentUserId == null || String(record.user_id) === String(currentUserId));
+      })
+      .map((record) => String(record.work_date).slice(0, 10))
+  ).size;
+  const personalActivityData = useMemo(() => {
+    const now = new Date();
+    return Array.from({ length: 30 }, (_, index) => {
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - 29 + index);
+      const dayKey = toLocalDateKey(day);
+      return {
+        day: dayKey.slice(5),
+        tasksCreated: personalTasks.filter(
+          (task) => String(task.created_at || '').slice(0, 10) === dayKey
+        ).length,
+        tasksCompleted: personalTasks.filter(
+          (task) => normalizeTaskStatus(task.status) === 'completed'
+            && String(task.completed_at || '').slice(0, 10) === dayKey
+        ).length,
+        attendance: attendanceRecords.filter(
+          (record) => String(record.work_date || '').slice(0, 10) === dayKey
+            && (currentUserId == null || String(record.user_id) === String(currentUserId))
+        ).length
+      };
+    });
+  }, [attendanceRecords, currentUserId, personalTasks]);
+  const branchPerformanceData = branchOptions
+    .filter(isRecordActive)
+    .map((branch) => {
+      const branchTasks = analyticsTasks.filter(
+        (task) => String(task.branch_id) === String(branch.branch_id)
+      );
+      const completed = branchTasks.filter(
+        (task) => normalizeTaskStatus(task.status) === 'completed'
+      ).length;
+      return {
+        name: branch.branch_name || `Branch ${branch.branch_id}`,
+        completed,
+        open: branchTasks.length - completed,
+        completionRate: branchTasks.length
+          ? Math.round((completed / branchTasks.length) * 100)
+          : 0
+      };
+    });
+  const branchTaskAttendanceTrendData = useMemo(() => {
+    const now = new Date();
+    return Array.from({ length: 30 }, (_, index) => {
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - 29 + index);
+      const dayKey = toLocalDateKey(day);
+      return {
+        day: dayKey.slice(5),
+        tasksCreated: tasks.filter(
+          (task) => String(task.created_at || '').slice(0, 10) === dayKey
+        ).length,
+        tasksCompleted: tasks.filter(
+          (task) => normalizeTaskStatus(task.status) === 'completed'
+            && String(task.completed_at || '').slice(0, 10) === dayKey
+        ).length,
+        attendance: attendanceRecords.filter(
+          (record) => String(record.work_date || '').slice(0, 10) === dayKey
+        ).length
+      };
+    });
+  }, [attendanceRecords, tasks]);
 
   const clearTaskFilters = () => {
     setAssignmentFilter('ALL');
@@ -1237,6 +1386,7 @@ export const WorkforceTasks = () => {
       <div data-tour-id="tour-tabs" className="flex border-b border-slate-200 gap-2 overflow-x-auto">
         {!isStaff && (
           <button
+            data-tour-id="tour-tab-directory"
             onClick={() => handleTabChange('directory')}
             className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
               activeTab === 'directory'
@@ -1250,6 +1400,7 @@ export const WorkforceTasks = () => {
         )}
 
         <button
+          data-tour-id="tour-tab-tasks"
           onClick={() => handleTabChange('tasks')}
           className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'tasks'
@@ -1262,6 +1413,7 @@ export const WorkforceTasks = () => {
         </button>
 
         <button
+          data-tour-id="tour-tab-attendance"
           onClick={() => handleTabChange('attendance')}
           className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'attendance'
@@ -1275,6 +1427,7 @@ export const WorkforceTasks = () => {
 
         {isStaff && (
           <button
+            data-tour-id="tour-tab-personal"
             onClick={() => handleTabChange('personal')}
             className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
               activeTab === 'personal'
@@ -1287,8 +1440,24 @@ export const WorkforceTasks = () => {
           </button>
         )}
 
+        {isStaff && (
+          <button
+            data-tour-id="tour-tab-staff_productivity"
+            onClick={() => handleTabChange('staff_productivity')}
+            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+              activeTab === 'staff_productivity'
+                ? 'border-teal-600 text-teal-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <TrendingUp className="w-4 h-4" />
+            <span>My Productivity</span>
+          </button>
+        )}
+
         {!isStaff && (
           <button
+            data-tour-id="tour-tab-productivity"
             onClick={() => handleTabChange('productivity')}
             className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
               activeTab === 'productivity'
@@ -1367,7 +1536,7 @@ export const WorkforceTasks = () => {
             </div>
           )}
 
-          <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <div data-tour-id="tour-task-header" className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
               <h2 className="text-base font-bold text-slate-900 sm:text-lg">
                 {isStaff && activeTab === 'tasks' ? 'Branch Task Board' : isStaff ? 'My Personal Tasks' : 'Task Board & Assignments'}
@@ -1471,6 +1640,7 @@ export const WorkforceTasks = () => {
                   <option value="ALL">All tasks</option>
                   <option value="ASSIGNED">Assigned</option>
                   <option value="UNASSIGNED">Unassigned</option>
+                  <option value="REASSIGNMENT_REQUESTED">Reassignment Requested</option>
                 </select>
               </label>
             )}
@@ -1580,6 +1750,48 @@ export const WorkforceTasks = () => {
             {' '}Pending (Not started) • In Progress (Active) • Blocked (Waiting on dependency) • Completed
           </div>
 
+          {pendingReassignmentTasks.length > 0 && (
+            <section className="space-y-3 rounded-xl border border-amber-300 bg-gradient-to-r from-amber-50 to-rose-50 p-4 shadow-sm">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div>
+                  <h3 className="text-sm font-bold text-amber-950">Reassignment Requests Pending Review</h3>
+                  <p className="mt-0.5 text-xs text-amber-800">
+                    {pendingReassignmentTasks.length} task{pendingReassignmentTasks.length === 1 ? '' : 's'} need review in your authorized scope.
+                  </p>
+                </div>
+              </div>
+              <div className="grid gap-2">
+                {pendingReassignmentTasks.map((task) => (
+                  <div
+                    key={`reassignment-${task.task_id}`}
+                    className="flex flex-col justify-between gap-3 rounded-lg border border-amber-200 bg-white/80 p-3 sm:flex-row sm:items-center"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-slate-900">{task.title}</p>
+                      <p className="mt-1 text-[11px] text-slate-600">
+                        Branch: {task.branch_name || scopeLabel}
+                        {' · '}Current assignee: {task.assignee_name || 'Unassigned'}
+                      </p>
+                      <p className="mt-1 text-xs text-amber-900">
+                        Reason: {task.reassignment_reason || 'No reason provided.'}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => openReassignModal(task)}
+                      disabled={employees.length === 0 || taskDataSource !== 'live'}
+                    >
+                      Reassign Now
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <div data-tour-id="tour-task-table">
             {loadingTasks || lookupsLoading ? (
               <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
@@ -1620,6 +1832,7 @@ export const WorkforceTasks = () => {
                     const status = displayTaskStatus(task.status);
                     const statusKey = normalizeTaskStatus(task.status);
                     const isOwnTask = currentUserId != null && String(task.assigned_to) === String(currentUserId);
+                    const hasReassignmentRequest = Boolean(task.reassignment_requested);
                     const assigneeName = isStaff && activeTab === 'personal'
                       ? 'You'
                       : task.assignee_name
@@ -1634,10 +1847,23 @@ export const WorkforceTasks = () => {
                       : 'warning';
                     const isUpdating = updatingTaskIds.has(task.task_id);
                     return (
-                      <tr key={task.task_id} className="align-top transition-colors hover:bg-slate-50/70">
+                      <tr
+                        key={task.task_id}
+                        className={`align-top transition-colors hover:bg-slate-50/70 ${
+                          hasReassignmentRequest ? 'border-l-4 border-l-amber-500 bg-amber-50/60' : ''
+                        }`}
+                      >
                         <td className="max-w-sm px-4 py-3">
                           <p className="font-semibold text-slate-900">{task.title}</p>
                           <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">{task.description || 'No description'}</p>
+                          {hasReassignmentRequest && (
+                            <div className="mt-2 space-y-1">
+                              <Badge variant="warning" size="sm">Reassignment Requested</Badge>
+                              <p className="text-[11px] text-amber-900">
+                                {task.reassignment_reason || 'No reason provided.'}
+                              </p>
+                            </div>
+                          )}
                           <span className="mt-1 block text-[10px] text-slate-400">Task #{task.task_id}</span>
                         </td>
                         {(!isStaff || activeTab === 'tasks') && (
@@ -2136,13 +2362,41 @@ export const WorkforceTasks = () => {
                   Attendance records
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Live records for {attendanceDate ? formatDate(attendanceDate) : 'today'} within {scopeLabel}.
+                  Live {ATTENDANCE_RANGES.find((range) => range.value === attendanceRangeMode)?.title || 'Today'} records
+                  {attendanceDate ? ` through ${formatDate(attendanceDate)}` : ''} within {scopeLabel}.
                 </p>
               </div>
-              <Button type="button" variant="secondary" size="sm" onClick={loadAttendance} loading={loadingAttendance}>
-                <RefreshCw className="mr-1.5 h-4 w-4" />
-                Refresh
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1" aria-label="Attendance history range">
+                  {ATTENDANCE_RANGES.map((range) => (
+                    <button
+                      key={range.value}
+                      type="button"
+                      title={range.title || range.label}
+                      aria-label={range.title || range.label}
+                      aria-pressed={attendanceRangeMode === range.value}
+                      onClick={() => setAttendanceRangeMode(range.value)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        attendanceRangeMode === range.value
+                          ? 'bg-teal-600 text-white shadow-sm'
+                          : 'text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      {range.label}
+                    </button>
+                  ))}
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => loadAttendance(attendanceRangeMode)}
+                  loading={loadingAttendance}
+                >
+                  <RefreshCw className="mr-1.5 h-4 w-4" />
+                  Refresh
+                </Button>
+              </div>
             </div>
             {attendanceError && (
               <p role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
@@ -2156,7 +2410,7 @@ export const WorkforceTasks = () => {
             ) : attendanceRecords.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center">
                 <Calendar className="mx-auto mb-2 h-6 w-6 text-slate-400" />
-                <p className="text-sm font-medium text-slate-700">No attendance records for this date</p>
+                <p className="text-sm font-medium text-slate-700">No attendance records for this period</p>
                 <p className="mt-1 text-xs text-slate-500">Records will appear here when the backend has attendance data for this scope.</p>
               </div>
             ) : (
@@ -2508,6 +2762,8 @@ export const WorkforceTasks = () => {
                       innerRadius={62}
                       outerRadius={92}
                       paddingAngle={3}
+                      label={({ name, percent }) => `${name} ${Math.round((percent || 0) * 100)}%`}
+                      labelLine={false}
                       onClick={(entry) => {
                         const chartStatus = entry?.payload?.status || entry?.status;
                         if (!chartStatus) return;
@@ -2533,7 +2789,7 @@ export const WorkforceTasks = () => {
                   <Users className="h-4 w-4 text-teal-600" />
                   Employee Workload Comparison
                 </h3>
-                <p className="mt-1 text-xs text-slate-500">Completed, in progress, and pending tasks per active staff member.</p>
+                <p className="mt-1 text-xs text-slate-500">Completed, in progress, blocked, and pending tasks per active staff member.</p>
               </div>
               {analyticsLoading ? (
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading staff workload…</p>
@@ -2552,6 +2808,7 @@ export const WorkforceTasks = () => {
                       <Legend />
                       <Bar dataKey="Completed" stackId="workload" fill="#059669" />
                       <Bar dataKey="In Progress" stackId="workload" fill="#0d9488" />
+                      <Bar dataKey="Blocked" stackId="workload" fill="#f97316" />
                       <Bar dataKey="Pending" stackId="workload" fill="#d97706" />
                     </BarChart>
                   </ResponsiveContainer>
@@ -2560,65 +2817,154 @@ export const WorkforceTasks = () => {
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Leave & Priority Breakdown</h3>
-                  <p className="mt-1 text-xs text-slate-500">Explore task priorities or leave request statuses in the selected date range.</p>
-                </div>
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
-                  <button
-                    type="button"
-                    aria-pressed={analyticsBreakdown === 'priority'}
-                    onClick={() => setAnalyticsBreakdown('priority')}
-                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
-                      analyticsBreakdown === 'priority' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500'
-                    }`}
-                  >
-                    Task Priority
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={analyticsBreakdown === 'leave'}
-                    onClick={() => setAnalyticsBreakdown('leave')}
-                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
-                      analyticsBreakdown === 'leave' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500'
-                    }`}
-                  >
-                    Leave Status
-                  </button>
-                </div>
+              <div className="mb-3">
+                <h3 className="text-sm font-bold text-slate-900">Task Priority &amp; Risk Breakdown</h3>
+                <p className="mt-1 text-xs text-slate-500">Task counts with overdue open-risk counts by priority.</p>
               </div>
               {analyticsLoading ? (
-                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading breakdown…</p>
-              ) : analyticsBreakdown === 'priority' && taskMetricsUnavailable ? (
+                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading priority and risk data…</p>
+              ) : taskMetricsUnavailable ? (
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Task priority data is unavailable.</p>
-              ) : analyticsBreakdown === 'leave' && leaveError ? (
-                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Leave status data is unavailable.</p>
-              ) : analyticsBreakdown === 'priority' && analyticsTasks.length === 0 ? (
+              ) : analyticsTasks.length === 0 ? (
                 <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No task priority records in this date range.</p>
-              ) : analyticsBreakdown === 'leave' && analyticsLeaves.length === 0 ? (
+              ) : (
+                <ResponsiveContainer width="100%" height={280}>
+                  <ComposedChart data={priorityBreakdownData} margin={{ top: 14, right: 16, bottom: 8, left: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                    <YAxis yAxisId="count" allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar yAxisId="count" dataKey="count" name="Tasks" radius={[5, 5, 0, 0]}>
+                      {priorityBreakdownData.map((entry) => (
+                        <Cell key={entry.name} fill={PRIORITY_CHART_COLORS[entry.name]} />
+                      ))}
+                      <LabelList dataKey="count" position="top" fill="#475569" fontSize={10} />
+                    </Bar>
+                    <Line
+                      yAxisId="count"
+                      type="monotone"
+                      dataKey="overdueRisk"
+                      name="Overdue / Open Risk"
+                      stroke="#e11d48"
+                      strokeWidth={2}
+                      activeDot={{ r: 5 }}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-3">
+                <h3 className="text-sm font-bold text-slate-900">Leave Requests by Status</h3>
+                <p className="mt-1 text-xs text-slate-500">Leave requests in the selected date range and authorized scope.</p>
+              </div>
+              {analyticsLoading ? (
+                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading leave status data…</p>
+              ) : leaveError ? (
+                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Leave status data is unavailable.</p>
+              ) : analyticsLeaves.length === 0 ? (
                 <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No leave requests in this date range.</p>
               ) : (
                 <ResponsiveContainer width="100%" height={280}>
-                  <BarChart
-                    data={analyticsBreakdown === 'priority' ? priorityBreakdownData : leaveBreakdownData}
-                    margin={{ top: 8, right: 16, bottom: 8, left: 8 }}
-                  >
+                  <BarChart data={leaveBreakdownData} margin={{ top: 16, right: 16, bottom: 8, left: 8 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                     <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                     <Tooltip />
                     <Legend />
-                    <Bar
-                      dataKey="count"
-                      name={analyticsBreakdown === 'priority' ? 'Tasks' : 'Leave requests'}
-                      fill={analyticsBreakdown === 'priority' ? '#0d9488' : '#6366f1'}
-                      radius={[5, 5, 0, 0]}
-                    />
+                    <Bar dataKey="count" name="Leave requests" radius={[6, 6, 0, 0]}>
+                      {leaveBreakdownData.map((entry, index) => (
+                        <Cell key={entry.name} fill={['#d97706', '#059669', '#e11d48'][index]} />
+                      ))}
+                      <LabelList dataKey="count" position="top" fill="#475569" fontSize={11} />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               )}
             </section>
+
+            {(isSuperAdmin || isFranchiseOwner) && (
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+                <div className="mb-3">
+                  <h3 className="text-sm font-bold text-slate-900">Branch Performance Comparison</h3>
+                  <p className="mt-1 text-xs text-slate-500">Compare completed and open task volume with completion rate across authorized branches.</p>
+                </div>
+                {analyticsLoading ? (
+                  <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Loading branch performance…</p>
+                ) : taskMetricsUnavailable ? (
+                  <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Branch task performance is unavailable.</p>
+                ) : branchPerformanceData.length === 0 ? (
+                  <p className="flex h-[300px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No branches are available in this scope.</p>
+                ) : (
+                  <ResponsiveContainer width="100%" height={300}>
+                    <ComposedChart data={branchPerformanceData} margin={{ top: 16, right: 20, bottom: 8, left: 8 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                      <YAxis yAxisId="tasks" allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <YAxis
+                        yAxisId="rate"
+                        orientation="right"
+                        domain={[0, 100]}
+                        tickFormatter={(value) => `${value}%`}
+                        tick={{ fontSize: 11 }}
+                      />
+                      <Tooltip formatter={(value, name) => (name === 'Completion Rate' ? `${value}%` : value)} />
+                      <Legend />
+                      <Bar yAxisId="tasks" dataKey="completed" name="Completed" stackId="branch-tasks" fill="#059669" />
+                      <Bar yAxisId="tasks" dataKey="open" name="Open" stackId="branch-tasks" fill="#0d9488" />
+                      <Line
+                        yAxisId="rate"
+                        type="monotone"
+                        dataKey="completionRate"
+                        name="Completion Rate"
+                        stroke="#7c3aed"
+                        strokeWidth={2}
+                        activeDot={{ r: 5 }}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                )}
+              </section>
+            )}
+
+            {isBranchManager && (
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+                <div className="mb-3">
+                  <h3 className="text-sm font-bold text-slate-900">30-Day Branch Task &amp; Attendance Trend</h3>
+                  <p className="mt-1 text-xs text-slate-500">Daily tasks created, completed, and attendance records in your branch.</p>
+                </div>
+                {analyticsLoading ? (
+                  <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Loading branch activity…</p>
+                ) : taskMetricsUnavailable || attendanceError ? (
+                  <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Branch activity data is unavailable.</p>
+                ) : (
+                  <ResponsiveContainer width="100%" height={300}>
+                    <AreaChart data={branchTaskAttendanceTrendData} margin={{ top: 12, right: 16, bottom: 4, left: 0 }}>
+                      <defs>
+                        <linearGradient id="branchTaskActivityGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#0d9488" stopOpacity={0.32} />
+                          <stop offset="95%" stopColor="#0d9488" stopOpacity={0.02} />
+                        </linearGradient>
+                        <linearGradient id="branchAttendanceGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#0284c7" stopOpacity={0.25} />
+                          <stop offset="95%" stopColor="#0284c7" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="day" tick={{ fontSize: 10 }} minTickGap={18} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Legend />
+                      <Area type="monotone" dataKey="tasksCreated" name="Tasks Created" stroke="#0d9488" fill="url(#branchTaskActivityGradient)" strokeWidth={2} />
+                      <Area type="monotone" dataKey="tasksCompleted" name="Tasks Completed" stroke="#059669" fill="#059669" fillOpacity={0.12} strokeWidth={2} />
+                      <Area type="monotone" dataKey="attendance" name="Attendance" stroke="#0284c7" fill="url(#branchAttendanceGradient)" strokeWidth={2} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </section>
+            )}
           </div>
 
           {canManageTasks && (
@@ -2738,10 +3084,196 @@ export const WorkforceTasks = () => {
             <p className="text-xs text-slate-500">
               {attendanceError
                 ? 'Attendance count unavailable'
-                : `${attendanceDate ? formatDate(attendanceDate) : 'Current date'} · ${attendanceRecords.length} real attendance record${attendanceRecords.length === 1 ? '' : 's'} in scope`}
+                : `${attendanceDate ? formatDate(attendanceDate) : 'Current date'} · ${todayAttendanceRecords.length} real attendance record${todayAttendanceRecords.length === 1 ? '' : 's'} in scope`}
             </p>
           </div>
         </div>
+      )}
+
+      {activeTab === 'staff_productivity' && isStaff && (
+        <section data-tour-id="tour-staff-analytics" className="space-y-6">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">My Productivity</h2>
+            <p className="mt-1 text-xs text-slate-500">A personal view of your tasks and attendance activity from live records.</p>
+          </div>
+
+          {taskDataSource === 'unavailable' && (
+            <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+              {taskError || 'Your task analytics are unavailable.'}
+            </p>
+          )}
+          {attendanceError && (
+            <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+              {attendanceError}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <MetricCard
+              title="My Total Tasks"
+              value={taskMetricsUnavailable ? '—' : personalTasks.length}
+              subtext="Assigned to you"
+              icon={CheckSquare}
+              variant="navy"
+              loading={loadingTasks}
+            />
+            <MetricCard
+              title="Completion Rate"
+              value={taskMetricsUnavailable ? '—' : `${personalCompletionRate}%`}
+              subtext="Completed personal tasks"
+              icon={TrendingUp}
+              variant="emerald"
+              loading={loadingTasks}
+            />
+            <MetricCard
+              title="In Progress / Blocked"
+              value={taskMetricsUnavailable ? '—' : `${personalInProgressCount} / ${personalBlockedCount}`}
+              subtext="Active / waiting on dependency"
+              icon={Clock}
+              variant="amber"
+              loading={loadingTasks}
+            />
+            <MetricCard
+              title="My Attendance Days (30D)"
+              value={attendanceError ? '—' : personalAttendanceDays}
+              subtext="Recorded attendance days"
+              icon={Calendar}
+              variant="teal"
+              loading={loadingAttendance}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-3">
+                <h3 className="text-sm font-bold text-slate-900">My Task Status Distribution</h3>
+                <p className="mt-1 text-xs text-slate-500">Click a slice to open that status in My Personal Tasks.</p>
+              </div>
+              {loadingTasks ? (
+                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading your tasks…</p>
+              ) : taskMetricsUnavailable ? (
+                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Your task data is unavailable.</p>
+              ) : personalTasks.length === 0 ? (
+                <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No personal task records yet.</p>
+              ) : (
+                <ResponsiveContainer width="100%" height={280}>
+                  <PieChart>
+                    <Pie
+                      data={personalTaskStatusData}
+                      dataKey="value"
+                      nameKey="name"
+                      innerRadius={62}
+                      outerRadius={92}
+                      paddingAngle={3}
+                      label={({ name, percent }) => `${name} ${Math.round((percent || 0) * 100)}%`}
+                      labelLine={false}
+                      onClick={(entry) => {
+                        const chartStatus = entry?.payload?.status || entry?.status;
+                        if (!chartStatus) return;
+                        setStatusFilter(chartStatus);
+                        handleTabChange('personal');
+                      }}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      {personalTaskStatusData.map((entry, index) => (
+                        <Cell key={entry.status} fill={TASK_CHART_COLORS[index]} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                    <Legend />
+                  </PieChart>
+                </ResponsiveContainer>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-3">
+                <h3 className="text-sm font-bold text-slate-900">My Tasks by Priority</h3>
+                <p className="mt-1 text-xs text-slate-500">Priority mix for tasks assigned to your account.</p>
+              </div>
+              {loadingTasks ? (
+                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading your priorities…</p>
+              ) : taskMetricsUnavailable ? (
+                <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Your task data is unavailable.</p>
+              ) : personalTasks.length === 0 ? (
+                <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No personal task records yet.</p>
+              ) : (
+                <ResponsiveContainer width="100%" height={280}>
+                  <BarChart data={personalPriorityData} margin={{ top: 16, right: 12, bottom: 8, left: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar dataKey="count" name="Tasks" radius={[5, 5, 0, 0]}>
+                      {personalPriorityData.map((entry) => (
+                        <Cell key={entry.name} fill={PRIORITY_CHART_COLORS[entry.name]} />
+                      ))}
+                      <LabelList dataKey="count" position="top" fill="#475569" fontSize={10} />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+              <div className="mb-3">
+                <h3 className="text-sm font-bold text-slate-900">My Task &amp; Attendance Activity</h3>
+                <p className="mt-1 text-xs text-slate-500">Daily tasks created, tasks completed, and attendance records over the last 30 days.</p>
+              </div>
+              {loadingTasks || loadingAttendance ? (
+                <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Loading your recent activity…</p>
+              ) : taskMetricsUnavailable || attendanceError ? (
+                <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Recent activity is unavailable.</p>
+              ) : (
+                <ResponsiveContainer width="100%" height={300}>
+                  <AreaChart data={personalActivityData} margin={{ top: 12, right: 16, bottom: 4, left: 0 }}>
+                    <defs>
+                      <linearGradient id="myTaskActivityGradient" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#0d9488" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#0d9488" stopOpacity={0.02} />
+                      </linearGradient>
+                      <linearGradient id="myAttendanceActivityGradient" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.25} />
+                        <stop offset="95%" stopColor="#38bdf8" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="day" tick={{ fontSize: 10 }} minTickGap={18} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Legend />
+                    <Area
+                      type="monotone"
+                      dataKey="tasksCreated"
+                      name="Tasks Created"
+                      stroke="#0d9488"
+                      fill="url(#myTaskActivityGradient)"
+                      strokeWidth={2}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="tasksCompleted"
+                      name="Tasks Completed"
+                      stroke="#059669"
+                      fill="#059669"
+                      fillOpacity={0.12}
+                      strokeWidth={2}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="attendance"
+                      name="Attendance"
+                      stroke="#0284c7"
+                      fill="url(#myAttendanceActivityGradient)"
+                      strokeWidth={2}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              )}
+            </section>
+          </div>
+        </section>
       )}
 
       {isTourOpen && tourSteps[tourStepIndex] && (
@@ -2764,6 +3296,9 @@ export const WorkforceTasks = () => {
               </span>
               <Badge variant="primary" size="sm">{roleLabel}</Badge>
             </div>
+            <Badge variant="default" size="sm">
+              Tab: {TOUR_TAB_LABELS[activeTourStep.tab] || TOUR_TAB_LABELS[activeTab] || 'Workforce Navigation'}
+            </Badge>
             <div>
               <h2 id="workforce-tour-title" className="text-base font-bold text-slate-900">
                 {tourSteps[tourStepIndex].title}
