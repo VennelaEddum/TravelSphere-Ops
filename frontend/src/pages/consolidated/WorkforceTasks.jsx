@@ -132,6 +132,37 @@ const TOUR_HIGHLIGHT_CLASSES = [
 
 const normalizeLeaveStatus = (status) => String(status || 'Pending').trim().toLowerCase();
 
+const normalizeRole = (role) => String(role || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+
+const displayRole = (role) => {
+  const normalized = normalizeRole(role);
+  if (normalized === 'super admin') return 'Super Admin';
+  if (normalized === 'franchise owner') return 'Franchise Owner';
+  if (normalized === 'branch manager' || normalized === 'franchise manager') return 'Branch Manager';
+  if (normalized === 'staff') return 'Staff';
+  return String(role || 'Unknown Role');
+};
+
+const getRoleFilterOptions = (records) => {
+  const roles = new Map();
+  records.forEach((record) => {
+    const rawRole = record.role || record.user_role || record.staff_role;
+    const key = normalizeRole(rawRole);
+    if (key && !roles.has(key)) roles.set(key, displayRole(rawRole));
+  });
+  return Array.from(roles, ([value, label]) => ({ value, label }))
+    .sort((first, second) => first.label.localeCompare(second.label));
+};
+
+const compareText = (first, second) =>
+  String(first || '').localeCompare(String(second || ''), undefined, { sensitivity: 'base' });
+
+const getAttendanceFilterStatus = (record) => {
+  const normalized = normalizeLeaveStatus(record.status);
+  if (['checked in', 'checked out', 'recorded', 'present'].includes(normalized)) return 'present';
+  return normalized;
+};
+
 const leaveStatusVariant = (status) => {
   const normalized = normalizeLeaveStatus(status);
   if (normalized === 'approved') return 'success';
@@ -275,6 +306,10 @@ export const WorkforceTasks = () => {
   const [leaveError, setLeaveError] = useState('');
   const [leaveNotice, setLeaveNotice] = useState('');
   const [leaveStatusFilter, setLeaveStatusFilter] = useState('All');
+  const [leaveBranchFilter, setLeaveBranchFilter] = useState('ALL');
+  const [leaveRoleFilter, setLeaveRoleFilter] = useState('ALL');
+  const [leaveSearch, setLeaveSearch] = useState('');
+  const [leaveSort, setLeaveSort] = useState('newest');
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [isSavingLeave, setIsSavingLeave] = useState(false);
   const [leaveFormError, setLeaveFormError] = useState('');
@@ -289,6 +324,11 @@ export const WorkforceTasks = () => {
   const [attendanceRecords, setAttendanceRecords] = useState([]);
   const [attendanceDate, setAttendanceDate] = useState('');
   const [attendanceRangeMode, setAttendanceRangeMode] = useState('today');
+  const [attendanceBranchFilter, setAttendanceBranchFilter] = useState('ALL');
+  const [attendanceRoleFilter, setAttendanceRoleFilter] = useState('ALL');
+  const [attendanceStatusFilter, setAttendanceStatusFilter] = useState('ALL');
+  const [attendanceSearch, setAttendanceSearch] = useState('');
+  const [attendanceSort, setAttendanceSort] = useState('date_desc');
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceError, setAttendanceError] = useState('');
   const [punchLoading, setPunchLoading] = useState(false);
@@ -805,6 +845,14 @@ export const WorkforceTasks = () => {
     (branch) => franchiseFilter === 'ALL' || String(branch.franchise_id) === franchiseFilter
   );
   const activeBranchOptions = branchOptions.filter(isRecordActive);
+  const attendanceBranchOptions = branches.filter((branch) => {
+    if (isFranchiseOwner) return String(branch.franchise_id) === String(user?.franchiseId);
+    if (isBranchManager) return String(branch.branch_id) === String(user?.branchId);
+    if (isSuperAdmin && selectedBranch && selectedBranch !== 'All Branches') {
+      return branch.branch_name?.trim().toLowerCase() === selectedBranch.trim().toLowerCase();
+    }
+    return true;
+  });
   const employeeFilterOptions = employees.filter((employee) =>
     (branchFilter === 'ALL' || String(employee.branch_id) === branchFilter)
     && (franchiseFilter === 'ALL' || String(employee.franchise_id) === franchiseFilter)
@@ -1048,9 +1096,86 @@ export const WorkforceTasks = () => {
       (leave) => normalizeLeaveStatus(leave.status) === status.toLowerCase()
     ).length
   }));
-  const visibleLeaves = leaves.filter((leave) =>
-    leaveStatusFilter === 'All' || normalizeLeaveStatus(leave.status) === leaveStatusFilter.toLowerCase()
-  );
+  const attendanceRoleOptions = getRoleFilterOptions(attendanceRecords);
+  const leaveRoleOptions = getRoleFilterOptions(leaves);
+  const attendanceFiltersActive = attendanceBranchFilter !== 'ALL'
+    || attendanceRoleFilter !== 'ALL'
+    || attendanceStatusFilter !== 'ALL'
+    || Boolean(attendanceSearch.trim())
+    || attendanceSort !== 'date_desc';
+  const clearAttendanceFilters = () => {
+    setAttendanceBranchFilter('ALL');
+    setAttendanceRoleFilter('ALL');
+    setAttendanceStatusFilter('ALL');
+    setAttendanceSearch('');
+    setAttendanceSort('date_desc');
+  };
+  const visibleAttendanceRecords = attendanceRecords.filter((record) => {
+    const roleKey = normalizeRole(record.role || record.user_role || record.staff_role);
+    const query = attendanceSearch.trim().toLowerCase();
+    const matchesBranch = attendanceBranchFilter === 'ALL'
+      || String(record.branch_id) === attendanceBranchFilter;
+    const matchesRole = attendanceRoleFilter === 'ALL' || roleKey === attendanceRoleFilter;
+    const matchesStatus = attendanceStatusFilter === 'ALL'
+      || getAttendanceFilterStatus(record) === attendanceStatusFilter.toLowerCase();
+    const matchesSearch = !query
+      || [record.staff_name, record.branch_name]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+    return matchesBranch && matchesRole && matchesStatus && matchesSearch;
+  }).sort((first, second) => {
+    const firstDate = String(first.work_date || '').slice(0, 10);
+    const secondDate = String(second.work_date || '').slice(0, 10);
+    if (attendanceSort === 'date_asc') {
+      return firstDate.localeCompare(secondDate)
+        || Number(first.attendance_id || 0) - Number(second.attendance_id || 0);
+    }
+    if (attendanceSort === 'employee') return compareText(first.staff_name, second.staff_name);
+    if (attendanceSort === 'branch') return compareText(first.branch_name, second.branch_name);
+    if (attendanceSort === 'role') {
+      return compareText(
+        displayRole(first.role || first.user_role || first.staff_role),
+        displayRole(second.role || second.user_role || second.staff_role)
+      );
+    }
+    return secondDate.localeCompare(firstDate)
+      || Number(second.attendance_id || 0) - Number(first.attendance_id || 0);
+  });
+  const leaveFiltersActive = leaveBranchFilter !== 'ALL'
+    || leaveRoleFilter !== 'ALL'
+    || leaveStatusFilter !== 'All'
+    || Boolean(leaveSearch.trim())
+    || leaveSort !== 'newest';
+  const clearLeaveFilters = () => {
+    setLeaveBranchFilter('ALL');
+    setLeaveRoleFilter('ALL');
+    setLeaveStatusFilter('All');
+    setLeaveSearch('');
+    setLeaveSort('newest');
+  };
+  const visibleLeaves = leaves.filter((leave) => {
+    const roleKey = normalizeRole(leave.role || leave.user_role || leave.staff_role);
+    const query = leaveSearch.trim().toLowerCase();
+    const matchesBranch = leaveBranchFilter === 'ALL'
+      || String(leave.branch_id) === leaveBranchFilter;
+    const matchesRole = leaveRoleFilter === 'ALL' || roleKey === leaveRoleFilter;
+    const matchesStatus = leaveStatusFilter === 'All'
+      || normalizeLeaveStatus(leave.status) === leaveStatusFilter.toLowerCase();
+    const matchesSearch = !query
+      || [leave.staff_name, leave.reason, leave.branch_name]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+    return matchesBranch && matchesRole && matchesStatus && matchesSearch;
+  }).sort((first, second) => {
+    if (leaveSort === 'start_date') {
+      return String(first.start_date || '').localeCompare(String(second.start_date || ''))
+        || Number(first.leave_id || 0) - Number(second.leave_id || 0);
+    }
+    if (leaveSort === 'employee') return compareText(first.staff_name, second.staff_name);
+    if (leaveSort === 'branch') return compareText(first.branch_name, second.branch_name);
+    if (leaveSort === 'status') return compareText(first.status, second.status);
+    return String(second.created_at || second.start_date || '')
+      .localeCompare(String(first.created_at || first.start_date || ''))
+      || Number(second.leave_id || 0) - Number(first.leave_id || 0);
+  });
   const todayAttendanceRecords = attendanceRecords.filter(
     (record) => String(record.work_date || '').slice(0, 10) === todayKey
   );
@@ -2626,6 +2751,82 @@ export const WorkforceTasks = () => {
                 </Button>
               </div>
             </div>
+            {!isStaff && (
+              <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 xl:grid-cols-6" aria-label="Attendance record filters">
+                {(isSuperAdmin || isFranchiseOwner) && (
+                  <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                    Branch
+                    <select
+                      value={attendanceBranchFilter}
+                      onChange={(event) => setAttendanceBranchFilter(event.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                    >
+                      <option value="ALL">All Branches</option>
+                      {attendanceBranchOptions.map((branch) => (
+                        <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                  Role
+                  <select
+                    value={attendanceRoleFilter}
+                    onChange={(event) => setAttendanceRoleFilter(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="ALL">All Roles</option>
+                    {attendanceRoleOptions.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                  Status
+                  <select
+                    value={attendanceStatusFilter}
+                    onChange={(event) => setAttendanceStatusFilter(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="ALL">All Statuses</option>
+                    {['Present', 'Late', 'Half Day', 'Absent', 'On Leave'].map((status) => (
+                      <option key={status} value={status}>{status}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                  Search
+                  <input
+                    type="search"
+                    value={attendanceSearch}
+                    onChange={(event) => setAttendanceSearch(event.target.value)}
+                    placeholder="Employee or branch"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                  Sort by
+                  <select
+                    value={attendanceSort}
+                    onChange={(event) => setAttendanceSort(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="date_desc">Date: Newest</option>
+                    <option value="date_asc">Date: Oldest</option>
+                    <option value="employee">Employee (A–Z)</option>
+                    <option value="branch">Branch (A–Z)</option>
+                    <option value="role">Role</option>
+                  </select>
+                </label>
+                {attendanceFiltersActive && (
+                  <div className="flex items-end">
+                    <Button type="button" variant="ghost" size="sm" onClick={clearAttendanceFilters}>
+                      Clear filters
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
             {attendanceError && (
               <p role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                 {attendanceError}
@@ -2635,10 +2836,12 @@ export const WorkforceTasks = () => {
               <p className="rounded-lg bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Loading attendance records…</p>
             ) : attendanceError ? (
               <p className="rounded-lg border border-dashed border-rose-200 bg-rose-50 px-4 py-8 text-center text-sm text-rose-700">Attendance records are unavailable.</p>
-            ) : attendanceRecords.length === 0 ? (
+            ) : visibleAttendanceRecords.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center">
                 <Calendar className="mx-auto mb-2 h-6 w-6 text-slate-400" />
-                <p className="text-sm font-medium text-slate-700">No attendance records for this period</p>
+                <p className="text-sm font-medium text-slate-700">
+                  {attendanceFiltersActive ? 'No attendance records match these filters' : 'No attendance records for this period'}
+                </p>
                 <p className="mt-1 text-xs text-slate-500">Records will appear here when the backend has attendance data for this scope.</p>
               </div>
             ) : (
@@ -2655,11 +2858,19 @@ export const WorkforceTasks = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
-                    {attendanceRecords.map((record) => {
+                    {visibleAttendanceRecords.map((record) => {
                       const checkedOut = String(record.status || '').toLowerCase() === 'checked out';
+                      const recordRole = record.role || record.user_role || record.staff_role;
                       return (
                         <tr key={record.attendance_id}>
-                          <td className="px-3 py-3 font-medium text-slate-900">{record.staff_name || '—'}</td>
+                          <td className="px-3 py-3 font-medium text-slate-900">
+                            <span className="block">{record.staff_name || '—'}</span>
+                            {!isStaff && recordRole && (
+                              <span className="mt-1 inline-block">
+                                <Badge variant="default" size="sm">{displayRole(recordRole)}</Badge>
+                              </span>
+                            )}
+                          </td>
                           {!isStaff && <td className="px-3 py-3">{record.branch_name || '—'}</td>}
                           <td className="px-3 py-3">{formatDate(record.work_date)}</td>
                           <td className="px-3 py-3">{record.punch_in || '—'}</td>
@@ -2691,7 +2902,7 @@ export const WorkforceTasks = () => {
                   {isStaff ? 'Submit a request and track its review status.' : `Review leave requests within ${scopeLabel}.`}
                 </p>
               </div>
-              {isStaff ? (
+              {isStaff && (
                 <Button type="button" size="sm" onClick={() => {
                   setLeaveFormError('');
                   setIsLeaveModalOpen(true);
@@ -2699,19 +2910,6 @@ export const WorkforceTasks = () => {
                   <Plus className="mr-1.5 h-4 w-4" />
                   Apply for Leave
                 </Button>
-              ) : (
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-600">
-                  Status
-                  <select
-                    value={leaveStatusFilter}
-                    onChange={(event) => setLeaveStatusFilter(event.target.value)}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700"
-                  >
-                    {['All', 'Pending', 'Approved', 'Rejected'].map((status) => (
-                      <option key={status} value={status}>{status}</option>
-                    ))}
-                  </select>
-                </label>
               )}
             </div>
 
@@ -2725,13 +2923,99 @@ export const WorkforceTasks = () => {
                 {leaveError}
               </div>
             )}
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 xl:grid-cols-6" aria-label="Leave request filters">
+              {!isStaff && (isSuperAdmin || isFranchiseOwner) && (
+                <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                  Branch
+                  <select
+                    value={leaveBranchFilter}
+                    onChange={(event) => setLeaveBranchFilter(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="ALL">All Branches</option>
+                    {attendanceBranchOptions.map((branch) => (
+                      <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {!isStaff && (
+                <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                  Role
+                  <select
+                    value={leaveRoleFilter}
+                    onChange={(event) => setLeaveRoleFilter(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                  >
+                    <option value="ALL">All Roles</option>
+                    {leaveRoleOptions.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                Status
+                <select
+                  value={leaveStatusFilter}
+                  onChange={(event) => setLeaveStatusFilter(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                >
+                  <option value="All">{isStaff ? 'All' : 'All Statuses'}</option>
+                  {['Pending', 'Approved', 'Rejected'].map((status) => (
+                    <option key={status} value={status}>{status}</option>
+                  ))}
+                </select>
+              </label>
+              {!isStaff && (
+                <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                  Search
+                  <input
+                    type="search"
+                    value={leaveSearch}
+                    onChange={(event) => setLeaveSearch(event.target.value)}
+                    placeholder="Employee, reason, or branch"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                  />
+                </label>
+              )}
+              <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                Sort by
+                <select
+                  value={leaveSort}
+                  onChange={(event) => setLeaveSort(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                >
+                  <option value="newest">Newest First</option>
+                  <option value="start_date">Start Date</option>
+                  {!isStaff && (
+                    <>
+                      <option value="employee">Employee (A–Z)</option>
+                      <option value="branch">Branch (A–Z)</option>
+                      <option value="status">Status</option>
+                    </>
+                  )}
+                </select>
+              </label>
+              {leaveFiltersActive && (
+                <div className="flex items-end">
+                  <Button type="button" variant="ghost" size="sm" onClick={clearLeaveFilters}>
+                    Clear filters
+                  </Button>
+                </div>
+              )}
+            </div>
             {loadingLeaves ? (
               <p className="rounded-lg bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Loading leave requests…</p>
             ) : visibleLeaves.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center">
                 <Calendar className="mx-auto mb-2 h-6 w-6 text-slate-400" />
                 <p className="text-sm font-medium text-slate-700">
-                  {leaveError ? 'Leave requests are unavailable' : leaveStatusFilter === 'All' ? 'No leave requests in this scope' : `No ${leaveStatusFilter.toLowerCase()} requests`}
+                  {leaveError
+                    ? 'Leave requests are unavailable'
+                    : leaveFiltersActive
+                    ? 'No leave requests match these filters'
+                    : 'No leave requests in this scope'}
                 </p>
                 {!leaveError && <p className="mt-1 text-xs text-slate-500">Requests will appear here when they are submitted.</p>}
               </div>
@@ -2756,7 +3040,14 @@ export const WorkforceTasks = () => {
                           {!isStaff && (
                             <td className="px-3 py-3">
                               <p className="font-semibold text-slate-900">{leave.staff_name || '—'}</p>
-                              <p className="mt-1 text-[11px] text-slate-500">{leave.branch_name || '—'}</p>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                <Badge variant="default" size="sm">
+                                  {displayRole(leave.role || leave.user_role || leave.staff_role)}
+                                </Badge>
+                                <span className="text-[11px] text-slate-500">
+                                  Branch: {leave.branch_name || '—'}
+                                </span>
+                              </div>
                             </td>
                           )}
                           <td className="px-3 py-3 font-medium">{leave.leave_type || '—'}</td>

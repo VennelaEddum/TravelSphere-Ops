@@ -427,6 +427,7 @@ def list_leaves(
                 u.full_name AS staff_name,
                 u.email AS staff_email,
                 u.role AS staff_role,
+                u.role AS role,
                 COALESCE(b.branch_name, u.branch_name) AS branch_name,
                 rev.full_name AS reviewer_name
             FROM leave_requests lr
@@ -1299,6 +1300,7 @@ def list_attendance(
                 al.*,
                 u.full_name AS staff_name,
                 u.role AS staff_role,
+                u.role AS role,
                 COALESCE(b.branch_name, u.branch_name) AS branch_name
             FROM attendance_logs al
             JOIN users u ON al.user_id = u.id

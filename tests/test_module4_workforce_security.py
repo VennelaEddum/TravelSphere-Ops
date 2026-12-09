@@ -287,6 +287,12 @@ def test_2_staff_self_isolation_and_leave_approval_blocked(isolated_client):
     assert create_res.status_code == 200
     leave_id = create_res.json()["leave_id"]
 
+    own_leave_rows = client.get("/api/v1/workforce/leaves", headers=staff_mum).json()["leaves"]
+    own_leave = next(leave for leave in own_leave_rows if leave["leave_id"] == leave_id)
+    assert own_leave["role"] == "Staff"
+    assert own_leave["branch_id"] == 1
+    assert own_leave["branch_name"] == "Mumbai"
+
     pun_leaves = client.get("/api/v1/workforce/leaves", headers=staff_pun).json()["leaves"]
     assert all(lv["leave_id"] != leave_id for lv in pun_leaves)
 
@@ -776,6 +782,13 @@ def test_attendance_history_ranges_preserve_role_scoping(isolated_client):
     assert default_today.status_code == explicit_today.status_code == 200
     assert default_today.json()["attendance"] == explicit_today.json()["attendance"]
     assert {row["branch_id"] for row in default_today.json()["attendance"]} == {1, 2}
+    attendance_metadata = {"role", "branch_id", "branch_name"}
+    assert all(
+        attendance_metadata.issubset(row)
+        and row["role"]
+        and row["branch_name"]
+        for row in default_today.json()["attendance"]
+    )
 
     weekly_staff = client.get(
         "/api/v1/workforce/attendance?range_mode=weekly",
