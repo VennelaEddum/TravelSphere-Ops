@@ -7,7 +7,7 @@ def insert_task_record(
     *,
     title: str,
     description: Optional[str],
-    assigned_to: int,
+    assigned_to: Optional[int],
     assigned_by: Optional[int],
     branch_id: Optional[int],
     franchise_id: Optional[int],

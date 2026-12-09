@@ -560,12 +560,19 @@ def review_leave(
 
 @router.get("/tasks")
 def list_tasks(
+    scope: Optional[str] = Query(default=None),
     status: Optional[str] = Query(default=None),
     requested_branch_id: Optional[int] = Query(default=None),
     requested_franchise_id: Optional[int] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     role = _role_key(user.get("role"))
+    scope_key = (scope or "").strip().lower()
+    if scope_key not in {"", "branch", "personal"}:
+        raise HTTPException(status_code=422, detail="scope must be 'branch' or 'personal'.")
+    if scope_key == "personal" and role != "staff":
+        raise HTTPException(status_code=400, detail="Personal task scope is only available to Staff.")
+
     conn = get_connection()
     try:
         sql = """
@@ -610,6 +617,14 @@ def list_tasks(
                 deny(user, "Cannot access tasks outside your franchise", "franchise", requested_franchise_id)
             sql += " AND t.branch_id = ?"
             params.append(user.get("branchId"))
+        elif role == "staff" and scope_key == "branch":
+            branch_id = user.get("branchId")
+            if branch_id is None:
+                deny(user, "Your account is missing its branch scope", "branch")
+            if requested_branch_id is not None and requested_branch_id != branch_id:
+                deny(user, "Cannot access tasks outside your branch", "branch", requested_branch_id)
+            sql += " AND t.branch_id = ?"
+            params.append(branch_id)
         else:
             sql += " AND t.assigned_to = ?"
             params.append(user.get("userId"))
@@ -626,6 +641,8 @@ def list_tasks(
             data_scope = f"Franchise Level (Franchise #{user.get('franchiseId')})"
         elif role == "branch manager":
             data_scope = f"Branch Level (Branch #{user.get('branchId')})"
+        elif role == "staff" and scope_key == "branch":
+            data_scope = f"Branch Task Pool (Branch #{user.get('branchId')})"
         else:
             data_scope = "Personal (Staff Level)"
         return {
@@ -645,6 +662,8 @@ def _validate_assignee_scope(conn, assignee_id: int, franchise_id: int | None, b
     ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Assigned user not found")
+    if _role_key(row["role"]) != "staff":
+        raise HTTPException(status_code=400, detail="Tasks can only be assigned to Staff accounts.")
     if row["is_active"] is not None and int(row["is_active"]) == 0:
         raise HTTPException(status_code=400, detail="Cannot assign tasks to an inactive user")
     if franchise_id is not None and row["franchise_id"] != franchise_id:
@@ -671,8 +690,6 @@ def create_task(
         assignee_id = payload.assigned_to if payload.assigned_to is not None else payload.assignedTo
         due_dt = payload.due_date or payload.dueDate
 
-        if assignee_id is None:
-            raise HTTPException(status_code=422, detail="An assignee is required until unassigned tasks are supported.")
         if due_dt is None:
             raise HTTPException(status_code=422, detail="A task due date is required.")
         try:
@@ -680,14 +697,16 @@ def create_task(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="due date must use YYYY-MM-DD format") from exc
 
-        assignee = conn.execute(
-            "SELECT id, branch_id, franchise_id FROM users WHERE id = ?",
-            (assignee_id,),
-        ).fetchone()
-        if not assignee:
-            raise HTTPException(status_code=404, detail="Assigned user not found")
+        assignee = None
+        if assignee_id is not None:
+            assignee = conn.execute(
+                "SELECT id, branch_id, franchise_id FROM users WHERE id = ?",
+                (assignee_id,),
+            ).fetchone()
+            if not assignee:
+                raise HTTPException(status_code=404, detail="Assigned user not found")
         if target_branch_id is None:
-            target_branch_id = assignee["branch_id"]
+            target_branch_id = assignee["branch_id"] if assignee else None
         if target_branch_id is None:
             raise HTTPException(status_code=400, detail="A branch is required to create a task.")
 
@@ -703,7 +722,8 @@ def create_task(
         if role != "super admin" and not can_access_branch(user, target_branch_id, b_fran):
             deny(user, "Cannot assign tasks outside your authorized branch/franchise", "task", target_branch_id)
 
-        _validate_assignee_scope(conn, assignee_id, b_fran, target_branch_id)
+        if assignee_id is not None:
+            _validate_assignee_scope(conn, assignee_id, b_fran, target_branch_id)
 
         norm_prio = _normalize_priority(payload.priority)
         if norm_prio not in {"Low", "Medium", "High", "Critical", "Urgent"}:
@@ -727,17 +747,18 @@ def create_task(
         )
         conn.commit()
 
-        NotificationService.send_to_user(
-            user_id=assignee_id,
-            title=f"New Task Assigned: {payload.title.strip()}",
-            message=f"You have been assigned task '{payload.title.strip()}' (Priority: {norm_prio}). Due: {due_dt}.",
-            category="Operations",
-            priority=norm_prio,
-            action_route="/workforce",
-            related_record_type="TASK",
-            related_record_id=task_id,
-            idempotency_key=f"task_assigned_{task_id}_{assignee_id}",
-        )
+        if assignee_id is not None:
+            NotificationService.send_to_user(
+                user_id=assignee_id,
+                title=f"New Task Assigned: {payload.title.strip()}",
+                message=f"You have been assigned task '{payload.title.strip()}' (Priority: {norm_prio}). Due: {due_dt}.",
+                category="Operations",
+                priority=norm_prio,
+                action_route="/workforce",
+                related_record_type="TASK",
+                related_record_id=task_id,
+                idempotency_key=f"task_assigned_{task_id}_{assignee_id}",
+            )
 
         log_activity(
             "WORKFORCE_TASK_CREATED",
@@ -759,6 +780,84 @@ def create_task(
             (task_id,),
         ).fetchone())
         return {**row, "task": row, "task_id": task_id}
+    finally:
+        conn.close()
+
+
+@router.post("/tasks/{task_id}/claim")
+def claim_task(
+    task_id: int,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_roles("Staff")),
+):
+    branch_id = user.get("branchId")
+    if branch_id is None:
+        deny(user, "Your account is missing its branch scope", "branch")
+
+    conn = get_connection()
+    try:
+        task = conn.execute(
+            "SELECT task_id, title, branch_id FROM tasks WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found.")
+
+        branch_franchise_id = _get_branch_franchise_id(conn, task["branch_id"])
+        if task["branch_id"] != branch_id or not can_access_branch(
+            user, task["branch_id"], branch_franchise_id
+        ):
+            deny(user, "Cannot claim a task outside your authorized branch", "task", task_id)
+
+        cursor = conn.execute(
+            """
+            UPDATE tasks
+            SET assigned_to = ?, status = 'In Progress',
+                claimed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ? AND branch_id = ? AND assigned_to IS NULL
+            """,
+            (user.get("userId"), task_id, branch_id),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(
+                status_code=409,
+                detail="Task has already been claimed by another employee.",
+            )
+        conn.commit()
+
+        claimer_name = user.get("name") or user.get("email") or "A staff member"
+        NotificationService.send_to_branch(
+            branch_id=branch_id,
+            target_role="Branch Manager",
+            title=f"Task Claimed: {task['title']}",
+            message=f"{claimer_name} claimed task '{task['title']}'.",
+            category="Operations",
+            priority="Medium",
+            action_route="/workforce",
+            related_record_type="TASK",
+            related_record_id=task_id,
+            idempotency_key=f"task_claimed_{task_id}_{user.get('userId')}",
+        )
+        log_activity(
+            "WORKFORCE_TASK_CLAIMED",
+            user=user,
+            resource_type="task",
+            resource_id=task_id,
+            ip=client_ip(request),
+        )
+        updated = dict(conn.execute(
+            """
+            SELECT t.*, u.full_name AS assignee_name, u.role AS assignee_role,
+                   b.branch_name, f.franchise_name
+            FROM tasks t
+            LEFT JOIN users u ON t.assigned_to = u.id
+            LEFT JOIN branches b ON t.branch_id = b.branch_id
+            LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
+            WHERE t.task_id = ?
+            """,
+            (task_id,),
+        ).fetchone())
+        return {**updated, "task": updated}
     finally:
         conn.close()
 

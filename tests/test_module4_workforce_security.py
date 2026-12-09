@@ -13,7 +13,10 @@ from backend.workforce_agent import analyze_branch_workload
 from database.create_auth_tables import create_auth_tables
 from database.create_tables import create_tables
 from database.migrate_four_roles_hierarchy import migrate_database as run_hierarchy_migration
-from database.migrate_module4_workforce import run_migration as run_module4_migration
+from database.migrate_module4_workforce import (
+    _make_task_assignee_nullable,
+    run_migration as run_module4_migration,
+)
 
 
 @pytest.fixture()
@@ -264,6 +267,193 @@ def test_4_input_validation_sql_injection_and_audit_trail(isolated_client):
     actions = {r["action"] for r in conn.execute("SELECT action FROM activity_logs").fetchall()}
     conn.close()
     assert "WORKFORCE_LEAVE_REQUESTED" in actions
+
+
+def test_task_pool_scope_claim_and_conflict(isolated_client):
+    client, get_conn = isolated_client
+    mgr_mum = _login(client, "mgr_mum@test.demo")
+    mgr_pun = _login(client, "mgr_pun@test.demo")
+    staff_mum = _login(client, "staff_mum@test.demo")
+    staff_pun = _login(client, "staff_pun@test.demo")
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO users
+            (id, email, password_hash, full_name, phone, role, title, franchise_id, branch_id, branch_name, city, is_active)
+        SELECT 107, 'staff_peer@test.demo', password_hash, 'Mumbai Peer', '9000000107',
+               'Staff', 'Consultant', 1, 1, 'Mumbai', 'Mumbai', 1
+        FROM users WHERE id = 104
+        """
+    )
+    conn.commit()
+    conn.close()
+    staff_peer = _login(client, "staff_peer@test.demo")
+
+    created = client.post(
+        "/api/v1/workforce/tasks",
+        headers=mgr_mum,
+        json={
+            "title": "Unassigned branch task",
+            "description": "Available for claiming",
+            "assigned_to": None,
+            "branch_id": 1,
+            "franchise_id": 1,
+            "due_date": date.today().isoformat(),
+            "priority": "Medium",
+        },
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["task_id"]
+    assert created.json()["assigned_to"] is None
+
+    peer_task = client.post(
+        "/api/v1/workforce/tasks",
+        headers=mgr_mum,
+        json={
+            "title": "Task assigned to branch teammate",
+            "assigned_to": 107,
+            "branch_id": 1,
+            "franchise_id": 1,
+            "due_date": date.today().isoformat(),
+        },
+    )
+    assert peer_task.status_code == 201, peer_task.text
+    peer_task_id = peer_task.json()["task_id"]
+
+    branch_tasks = client.get(
+        "/api/v1/workforce/tasks?scope=branch",
+        headers=staff_mum,
+    )
+    assert branch_tasks.status_code == 200
+    branch_task_ids = {task["task_id"] for task in branch_tasks.json()["tasks"]}
+    assert {task_id, peer_task_id}.issubset(branch_task_ids)
+    branch_task = next(task for task in branch_tasks.json()["tasks"] if task["task_id"] == task_id)
+    assert branch_task["assigned_to"] is None
+    assert branch_task["assignee_name"] is None
+    peer_task_row = next(task for task in branch_tasks.json()["tasks"] if task["task_id"] == peer_task_id)
+    assert peer_task_row["assignee_name"] == "Mumbai Peer"
+
+    personal_tasks = client.get(
+        "/api/v1/workforce/tasks?scope=personal",
+        headers=staff_mum,
+    )
+    assert personal_tasks.status_code == 200
+    assert all(task["assigned_to"] == 104 for task in personal_tasks.json()["tasks"])
+    assert all(task["task_id"] not in {task_id, peer_task_id} for task in personal_tasks.json()["tasks"])
+
+    claimed = client.post(f"/api/v1/workforce/tasks/{task_id}/claim", headers=staff_mum)
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["assigned_to"] == 104
+    assert claimed.json()["status"] == "In Progress"
+    assert claimed.json()["claimed_at"]
+
+    conflict = client.post(f"/api/v1/workforce/tasks/{task_id}/claim", headers=staff_peer)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "Task has already been claimed by another employee."
+
+    out_of_branch = client.post(
+        "/api/v1/workforce/tasks",
+        headers=mgr_pun,
+        json={
+            "title": "Pune pool task",
+            "assigned_to": None,
+            "branch_id": 2,
+            "franchise_id": 1,
+            "due_date": date.today().isoformat(),
+        },
+    )
+    assert out_of_branch.status_code == 201, out_of_branch.text
+    denied = client.post(
+        f"/api/v1/workforce/tasks/{out_of_branch.json()['task_id']}/claim",
+        headers=staff_mum,
+    )
+    assert denied.status_code == 403
+
+    conn = get_conn()
+    claim_logs = conn.execute(
+        "SELECT COUNT(*) AS count FROM activity_logs WHERE action = 'WORKFORCE_TASK_CLAIMED' AND resource_id = ?",
+        (str(task_id),),
+    ).fetchone()["count"]
+    claim_notifications = conn.execute(
+        "SELECT COUNT(*) AS count FROM notifications WHERE related_record_id = ? AND target_role = 'Branch Manager'",
+        (task_id,),
+    ).fetchone()["count"]
+    conn.close()
+    assert claim_logs == 1
+    assert claim_notifications == 1
+
+
+def test_task_migration_rebuild_preserves_rows_indexes_and_triggers(tmp_path):
+    test_db = tmp_path / "task_migration.db"
+    conn = sqlite3.connect(str(test_db))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE branches (branch_id INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE franchises (franchise_id INTEGER PRIMARY KEY)")
+    conn.executemany("INSERT INTO users (id) VALUES (?)", [(42,), (43,)])
+    conn.execute("INSERT INTO branches (branch_id) VALUES (3)")
+    conn.execute("INSERT INTO franchises (franchise_id) VALUES (7)")
+    conn.execute(
+        """
+        CREATE TABLE tasks (
+            task_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            assigned_to INTEGER NOT NULL REFERENCES users(id),
+            assigned_by INTEGER REFERENCES users(id),
+            branch_id INTEGER REFERENCES branches(branch_id),
+            franchise_id INTEGER REFERENCES franchises(franchise_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX idx_tasks_branch_test ON tasks(branch_id)")
+    conn.execute(
+        "CREATE TRIGGER trg_tasks_title_test AFTER UPDATE OF title ON tasks "
+        "BEGIN SELECT 1; END"
+    )
+    conn.execute(
+        "INSERT INTO tasks (title, assigned_to, assigned_by, branch_id, franchise_id) "
+        "VALUES ('Keep this task', 42, 43, 3, 7)"
+    )
+    conn.execute(
+        "INSERT INTO tasks (task_id, title, assigned_to, branch_id) VALUES (80, 'Sequence marker', 42, 3)"
+    )
+    conn.execute("DELETE FROM tasks WHERE task_id = 80")
+    conn.commit()
+
+    _make_task_assignee_nullable(conn)
+
+    columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(tasks)")}
+    assert columns["assigned_to"]["notnull"] == 0
+    assert "claimed_at" in columns
+    assert dict(conn.execute("SELECT * FROM tasks").fetchone()) == {
+        "task_id": 1,
+        "title": "Keep this task",
+        "assigned_to": 42,
+        "assigned_by": 43,
+        "branch_id": 3,
+        "franchise_id": 7,
+        "claimed_at": None,
+    }
+    assert {row["table"] for row in conn.execute("PRAGMA foreign_key_list(tasks)")} == {
+        "users",
+        "branches",
+        "franchises",
+    }
+    assert conn.execute("PRAGMA foreign_key_check(tasks)").fetchone() is None
+    objects = {
+        (row["type"], row["name"])
+        for row in conn.execute("SELECT type, name FROM sqlite_master WHERE tbl_name = 'tasks'")
+    }
+    assert ("index", "idx_tasks_branch_test") in objects
+    assert ("trigger", "trg_tasks_title_test") in objects
+    conn.execute(
+        "INSERT INTO tasks (title, assigned_to, branch_id, franchise_id) "
+        "VALUES ('New unassigned task', NULL, 3, 7)"
+    )
+    assert conn.execute("SELECT task_id FROM tasks WHERE title = 'New unassigned task'").fetchone()["task_id"] == 81
+    _make_task_assignee_nullable(conn)
+    conn.close()
 
 
 def test_5_workforce_agent_numerical_accuracy_and_pii_minimization(isolated_client, monkeypatch):

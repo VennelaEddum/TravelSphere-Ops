@@ -227,6 +227,7 @@ export const WorkforceTasks = () => {
   const [isSavingReassignment, setIsSavingReassignment] = useState(false);
   const [reassignError, setReassignError] = useState('');
   const [updatingTaskIds, setUpdatingTaskIds] = useState(new Set());
+  const [claimingTaskIds, setClaimingTaskIds] = useState(new Set());
   const [taskFormError, setTaskFormError] = useState('');
   const [taskForm, setTaskForm] = useState({
     title: '',
@@ -356,6 +357,7 @@ export const WorkforceTasks = () => {
 
     try {
       const params = {};
+      if (isStaff) params.scope = activeTab === 'tasks' ? 'branch' : 'personal';
       if (isSuperAdmin) {
         if (branchFilter !== 'ALL') params.requested_branch_id = Number(branchFilter);
         if (franchiseFilter !== 'ALL') params.requested_franchise_id = Number(franchiseFilter);
@@ -383,7 +385,11 @@ export const WorkforceTasks = () => {
       const currentUserId = user?.id ?? user?.userId;
       if (isStaff) {
         if (currentUserId == null) throw new Error('Your account is missing a user ID.');
-        scopedTasks = scopedTasks.filter((task) => String(task.assigned_to) === String(currentUserId));
+        if (activeTab === 'tasks') {
+          scopedTasks = scopedTasks.filter((task) => String(task.branch_id) === String(user.branchId));
+        } else {
+          scopedTasks = scopedTasks.filter((task) => String(task.assigned_to) === String(currentUserId));
+        }
       } else if (isFranchiseOwner) {
         scopedTasks = scopedTasks.filter((task) =>
           String(task.franchise_id) === String(user.franchiseId)
@@ -417,6 +423,7 @@ export const WorkforceTasks = () => {
     isFranchiseOwner,
     isStaff,
     isSuperAdmin,
+    activeTab,
     lookupsLoading,
     selectedBranch,
     user?.branchId,
@@ -698,7 +705,11 @@ export const WorkforceTasks = () => {
   const personalTasks = currentUserId == null
     ? []
     : tasks.filter((task) => String(task.assigned_to) === String(currentUserId));
-  const tasksForRole = isStaff ? personalTasks : tasks;
+  const tasksForRole = isStaff
+    ? activeTab === 'tasks'
+      ? tasks
+      : personalTasks
+    : tasks;
   const canManageTasks = isSuperAdmin || isFranchiseOwner || isBranchManager;
   const taskMetricsUnavailable = taskDataSource === 'unavailable';
   const franchiseOptions = Array.from(
@@ -900,6 +911,27 @@ export const WorkforceTasks = () => {
     await persistTaskUpdate(task.task_id, { status: nextStatus }, `Task marked ${nextStatus.toLowerCase()}.`);
   };
 
+  const handleClaimTask = async (task) => {
+    setTaskError('');
+    setTaskNotice('');
+    setClaimingTaskIds((current) => new Set(current).add(task.task_id));
+    try {
+      await api.post(`/workforce/tasks/${task.task_id}/claim`);
+      const refreshed = await loadTasks();
+      setTaskNotice(refreshed
+        ? 'Task claimed and added to your personal tasks.'
+        : 'Task claimed, but the task list could not be refreshed.');
+    } catch (error) {
+      setTaskError(getApiErrorMessage(error, 'Could not claim this task.'));
+    } finally {
+      setClaimingTaskIds((current) => {
+        const next = new Set(current);
+        next.delete(task.task_id);
+        return next;
+      });
+    }
+  };
+
   const persistTaskUpdate = async (taskId, payload, successMessage) => {
     setTaskError('');
     setTaskNotice('');
@@ -1018,7 +1050,9 @@ export const WorkforceTasks = () => {
     event.preventDefault();
     setTaskFormError('');
     const branch = activeBranchOptions.find((item) => String(item.branch_id) === String(taskForm.branchId));
-    const employee = formEmployees.find((item) => String(item.id) === String(taskForm.assignedTo));
+    const employee = taskForm.assignedTo
+      ? formEmployees.find((item) => String(item.id) === String(taskForm.assignedTo))
+      : null;
 
     if (!branch) {
       setTaskFormError('Choose a valid branch within your authorized scope.');
@@ -1028,7 +1062,7 @@ export const WorkforceTasks = () => {
       setTaskFormError('The selected branch has no franchise scope and cannot be used to create a task.');
       return;
     }
-    if (!employee) {
+    if (taskForm.assignedTo && !employee) {
       setTaskFormError('Choose an active Staff account from the selected branch.');
       return;
     }
@@ -1046,7 +1080,7 @@ export const WorkforceTasks = () => {
       await api.post('/workforce/tasks', {
         title: taskForm.title.trim(),
         description: taskForm.description.trim(),
-        assignedTo: Number(employee.id),
+        assignedTo: employee ? Number(employee.id) : null,
         branchId: Number(branch.branch_id),
         franchiseId: Number(branch.franchise_id),
         dueDate: taskForm.dueDate,
@@ -1262,23 +1296,16 @@ export const WorkforceTasks = () => {
             </div>
           )}
 
-          {canManageTasks && (
-            <div className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
-              <p>
-                Unassigned task creation is not supported by the current database/API. New tasks must have an active Staff assignee and due date.
-              </p>
-            </div>
-          )}
-
           <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
               <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                {isStaff ? 'My Personal Tasks' : 'Task Board & Assignments'}
+                {isStaff && activeTab === 'tasks' ? 'Branch Task Board' : isStaff ? 'My Personal Tasks' : 'Task Board & Assignments'}
               </h2>
               <p className="mt-1 text-xs text-slate-500">
                 {isStaff
-                  ? `Tasks assigned to you for ${scopeLabel}.`
+                  ? activeTab === 'tasks'
+                    ? `All tasks in your branch, including available tasks to claim.`
+                    : `Tasks assigned only to you for ${scopeLabel}.`
                   : `All tasks in your authorized scope: ${scopeLabel}.`}
               </p>
             </div>
@@ -1302,7 +1329,7 @@ export const WorkforceTasks = () => {
                   size="sm"
                   icon={Plus}
                   onClick={openTaskModal}
-                  disabled={taskDataSource !== 'live' || lookupsLoading || employees.length === 0 || activeBranchOptions.length === 0}
+                  disabled={taskDataSource !== 'live' || lookupsLoading || activeBranchOptions.length === 0}
                 >
                   Add Task
                 </Button>
@@ -1494,7 +1521,7 @@ export const WorkforceTasks = () => {
                 <h3 className="text-base font-semibold text-slate-800">No tasks match these filters</h3>
                 <p className="mx-auto mt-1 max-w-2xl text-xs text-slate-500">
                   {assignmentFilter === 'UNASSIGNED'
-                    ? 'The current database requires an assignee, so unassigned task records cannot currently be created.'
+                    ? 'There are no unassigned tasks available in this scope.'
                     : 'Adjust or clear the filters to see other tasks within your authorized scope.'}
                 </p>
               </div>
@@ -1504,7 +1531,7 @@ export const WorkforceTasks = () => {
                 <thead className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                   <tr>
                     <th className="px-4 py-3 font-semibold">Task</th>
-                    {!isStaff && <th className="px-4 py-3 font-semibold">Assignment</th>}
+                    {(!isStaff || activeTab === 'tasks') && <th className="px-4 py-3 font-semibold">Assignment</th>}
                     <th className="px-4 py-3 font-semibold">Branch</th>
                     <th className="px-4 py-3 font-semibold">Priority</th>
                     <th className="px-4 py-3 font-semibold">Due date</th>
@@ -1516,7 +1543,12 @@ export const WorkforceTasks = () => {
                   {displayedTasks.map((task) => {
                     const status = displayTaskStatus(task.status);
                     const statusKey = normalizeTaskStatus(task.status);
-                    const assigneeName = isStaff ? 'You' : task.assignee_name || 'Unassigned';
+                    const isOwnTask = currentUserId != null && String(task.assigned_to) === String(currentUserId);
+                    const assigneeName = isStaff && activeTab === 'personal'
+                      ? 'You'
+                      : task.assignee_name
+                      ? `${task.assignee_name}${isStaff && isOwnTask ? ' (You)' : ''}`
+                      : 'Unassigned';
                     const statusVariant = statusKey === 'completed'
                       ? 'success'
                       : statusKey === 'in progress'
@@ -1532,7 +1564,7 @@ export const WorkforceTasks = () => {
                           <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">{task.description || 'No description'}</p>
                           <span className="mt-1 block text-[10px] text-slate-400">Task #{task.task_id}</span>
                         </td>
-                        {!isStaff && (
+                        {(!isStaff || activeTab === 'tasks') && (
                           <td className="px-4 py-3">
                             <div className="flex flex-col items-start gap-1">
                               <Badge variant={isTaskAssigned(task) ? 'primary' : 'default'} size="sm">
@@ -1560,6 +1592,18 @@ export const WorkforceTasks = () => {
                         <td className="px-4 py-3"><Badge variant={statusVariant} size="sm">{status}</Badge></td>
                         <td className="px-4 py-3">
                           <div className="flex justify-end gap-2">
+                            {isStaff && activeTab === 'tasks' && !isTaskAssigned(task) && (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                onClick={() => handleClaimTask(task)}
+                                loading={claimingTaskIds.has(task.task_id)}
+                                disabled={taskDataSource !== 'live' || claimingTaskIds.has(task.task_id)}
+                              >
+                                Claim Task
+                              </Button>
+                            )}
                             {canManageTasks && (
                               <Button
                                 type="button"
@@ -1571,7 +1615,7 @@ export const WorkforceTasks = () => {
                                 {isTaskAssigned(task) ? 'Reassign' : 'Assign'}
                               </Button>
                             )}
-                            <Button
+                            {(!isStaff || activeTab === 'personal') && <Button
                               type="button"
                               variant={statusKey === 'completed' ? 'secondary' : 'primary'}
                               size="sm"
@@ -1581,7 +1625,7 @@ export const WorkforceTasks = () => {
                               disabled={taskDataSource !== 'live'}
                             >
                               {statusKey === 'completed' ? 'Reopen' : 'Complete'}
-                            </Button>
+                            </Button>}
                           </div>
                         </td>
                       </tr>
@@ -1597,7 +1641,7 @@ export const WorkforceTasks = () => {
             isOpen={isTaskModalOpen}
             onClose={() => setIsTaskModalOpen(false)}
             title="Add Task"
-            subtitle="Create a task that will be saved to the authorized branch and assigned employee."
+            subtitle="Create a task for an authorized branch and optionally assign it to a Staff member."
             maxWidth="max-w-2xl"
             footer={
               <>
@@ -1609,7 +1653,7 @@ export const WorkforceTasks = () => {
                   form="workforce-create-task-form"
                   size="sm"
                   loading={isSavingTask}
-                  disabled={!formEmployees.length || taskDataSource !== 'live'}
+                  disabled={taskDataSource !== 'live'}
                 >
                   Save Task
                 </Button>
@@ -1686,22 +1730,21 @@ export const WorkforceTasks = () => {
                   )}
                 </div>
                 <div>
-                  <label htmlFor="workforce-task-assignee" className="mb-1 block text-xs font-semibold text-slate-700">Assigned employee *</label>
+                  <label htmlFor="workforce-task-assignee" className="mb-1 block text-xs font-semibold text-slate-700">Assigned employee (optional)</label>
                   <select
                     id="workforce-task-assignee"
-                    required
                     value={taskForm.assignedTo}
                     onChange={(event) => setTaskForm((form) => ({ ...form, assignedTo: event.target.value }))}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
                   >
-                    <option value="">Select a staff member</option>
+                    <option value="">Unassigned (Available in Branch Pool)</option>
                     {formEmployees.map((employee) => (
                       <option key={employee.id} value={employee.id}>{employee.full_name}{employee.title ? ` — ${employee.title}` : ''}</option>
                     ))}
                   </select>
                 </div>
               </div>
-              {!formEmployees.length && <p className="text-xs text-amber-700">No active Staff accounts are available in this branch.</p>}
+              {!formEmployees.length && <p className="text-xs text-slate-500">No active Staff accounts are available in this branch. The task will be created unassigned.</p>}
               <div>
                 <label htmlFor="workforce-task-due-date" className="mb-1 block text-xs font-semibold text-slate-700">Due date *</label>
                 <input
@@ -1713,9 +1756,6 @@ export const WorkforceTasks = () => {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700"
                 />
               </div>
-              <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
-                Current database/API requires an assignee and due date. Unassigned tasks and claiming are not available.
-              </p>
             </form>
           </Modal>
 

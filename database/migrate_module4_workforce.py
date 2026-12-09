@@ -1,4 +1,11 @@
-﻿import sqlite3
+import os
+import re
+import sqlite3
+import sys
+
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from database.db_connection import get_connection
 
 
@@ -7,9 +14,127 @@ def _existing_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row["name"] for row in rows}
 
 
+def _quote_identifier(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _make_task_assignee_nullable(conn: sqlite3.Connection) -> None:
+    table_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+    ).fetchone()
+    if not table_exists:
+        return
+
+    columns = conn.execute("PRAGMA table_info(tasks)").fetchall()
+    assignee_column = next((column for column in columns if column["name"] == "assigned_to"), None)
+    if assignee_column is None:
+        raise RuntimeError("The tasks table does not contain assigned_to.")
+
+    has_claimed_at = any(column["name"] == "claimed_at" for column in columns)
+    if not assignee_column["notnull"]:
+        if not has_claimed_at:
+            conn.execute("ALTER TABLE tasks ADD COLUMN claimed_at TEXT")
+        return
+
+    original_schema = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+    ).fetchone()["sql"]
+    table_pattern = re.compile(
+        r'(?is)^(\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?:"tasks"|`tasks`|\[tasks\]|tasks)(?=\s*\()'
+    )
+    nullable_schema, renamed_count = table_pattern.subn(
+        r'\1"tasks__module4_rebuild"',
+        original_schema,
+        count=1,
+    )
+    if not renamed_count:
+        raise RuntimeError("Could not safely prepare the tasks table for rebuilding.")
+
+    assignee_pattern = re.compile(
+        r'(?i)(?P<column>(?:"assigned_to"|`assigned_to`|\[assigned_to\]|assigned_to)\s+[A-Za-z0-9_]+)\s+NOT\s+NULL\b'
+    )
+    nullable_schema, relaxed_count = assignee_pattern.subn(
+        r'\g<column>',
+        nullable_schema,
+        count=1,
+    )
+    if not relaxed_count:
+        raise RuntimeError("Could not safely make tasks.assigned_to nullable.")
+
+    rebuild_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks__module4_rebuild'"
+    ).fetchone()
+    if rebuild_table:
+        raise RuntimeError("A previous tasks table rebuild appears incomplete.")
+
+    indexes = [
+        row["sql"]
+        for row in conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tasks' AND sql IS NOT NULL"
+        ).fetchall()
+    ]
+    triggers = [
+        row["sql"]
+        for row in conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'tasks' AND sql IS NOT NULL"
+        ).fetchall()
+    ]
+    old_column_names = [column["name"] for column in columns]
+    quoted_columns = ", ".join(_quote_identifier(name) for name in old_column_names)
+    old_count = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+
+    sequence_row = None
+    has_sequence_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+    ).fetchone()
+    if has_sequence_table:
+        sequence_row = conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'tasks'"
+        ).fetchone()
+
+    conn.execute(nullable_schema)
+    if not has_claimed_at:
+        conn.execute('ALTER TABLE "tasks__module4_rebuild" ADD COLUMN claimed_at TEXT')
+    conn.execute(
+        f'INSERT INTO "tasks__module4_rebuild" ({quoted_columns}) '
+        f'SELECT {quoted_columns} FROM "tasks"'
+    )
+
+    new_count = conn.execute('SELECT COUNT(*) FROM "tasks__module4_rebuild"').fetchone()[0]
+    if new_count != old_count:
+        raise sqlite3.IntegrityError("Task rows were not fully copied during the schema migration.")
+
+    conn.execute('DROP TABLE "tasks"')
+    conn.execute('ALTER TABLE "tasks__module4_rebuild" RENAME TO "tasks"')
+    for index_sql in indexes:
+        conn.execute(index_sql)
+    for trigger_sql in triggers:
+        conn.execute(trigger_sql)
+
+    if sequence_row:
+        current_sequence = conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'tasks'"
+        ).fetchone()
+        if current_sequence:
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'tasks'",
+                (sequence_row["seq"],),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('tasks', ?)",
+                (sequence_row["seq"],),
+            )
+
+    if conn.execute("PRAGMA foreign_key_check(tasks)").fetchone():
+        raise sqlite3.IntegrityError("Foreign key validation failed after rebuilding the tasks table.")
+
+
 def run_migration() -> None:
     conn = get_connection()
     try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("BEGIN IMMEDIATE")
         cur = conn.cursor()
 
         cur.execute(
@@ -76,6 +201,7 @@ def run_migration() -> None:
                 cur.execute("ALTER TABLE tasks ADD COLUMN updated_at TEXT")
             if "completed_at" not in cols:
                 cur.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+            _make_task_assignee_nullable(conn)
 
         users = cur.execute(
             "SELECT id, role FROM users WHERE LOWER(COALESCE(role, '')) != 'super_admin'"
@@ -98,6 +224,11 @@ def run_migration() -> None:
             )
 
         conn.commit()
+        conn.execute("PRAGMA foreign_keys = ON")
+    except Exception:
+        conn.rollback()
+        conn.execute("PRAGMA foreign_keys = ON")
+        raise
     finally:
         conn.close()
 
