@@ -24,9 +24,11 @@ def _matching_routes(path, method):
 
 def test_module4_task_routes_are_registered_once():
     expected = {
+        ("POST", "/api/v1/workforce/staff"): "create_staff_profile",
         ("GET", "/api/v1/workforce/tasks"): "list_tasks",
         ("POST", "/api/v1/workforce/tasks"): "create_task",
         ("PUT", "/api/v1/workforce/tasks/{task_id}"): "update_task",
+        ("POST", "/api/v1/workforce/tasks/send-reminders"): "send_task_deadline_reminders",
     }
 
     for (method, path), handler_name in expected.items():

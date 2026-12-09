@@ -1,8 +1,11 @@
-﻿from datetime import date, datetime
+import re
+import secrets
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from backend.auth_utils import hash_password
 from backend.security import (
     can_access_branch,
     can_access_franchise,
@@ -24,8 +27,21 @@ router = APIRouter(prefix="/api/v1/workforce", tags=["Module 4 - Workforce & Tas
 class StaffProfileUpdate(BaseModel):
     full_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     phone: Optional[str] = Field(default=None, max_length=30)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=100)
     department: Optional[str] = Field(default=None, max_length=80)
     shift_timing: Optional[str] = Field(default=None, max_length=80)
+    is_active: Optional[bool] = None
+
+
+class StaffCreateRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=150)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    title: str = Field(default="Travel Consultant", min_length=1, max_length=100)
+    branch_id: int = Field(ge=1)
+    department: Optional[str] = Field(default="Operations", max_length=80)
+    shift_timing: Optional[str] = Field(default="09:30 AM - 06:30 PM", max_length=80)
+    password: Optional[str] = Field(default=None, min_length=8, max_length=72)
 
 
 class LeaveCreateRequest(BaseModel):
@@ -174,6 +190,111 @@ def list_staff(
         conn.close()
 
 
+@router.post("/staff", status_code=201)
+def create_staff_profile(
+    payload: StaffCreateRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(
+        require_roles("Super Admin", "Franchise Owner", "Branch Manager")
+    ),
+):
+    email = payload.email.strip().lower()
+    full_name = payload.full_name.strip()
+    title = payload.title.strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=422, detail="A valid email address is required.")
+    if not full_name:
+        raise HTTPException(status_code=422, detail="A staff member name is required.")
+    if not title:
+        raise HTTPException(status_code=422, detail="A job designation is required.")
+
+    role = _role_key(user.get("role"))
+    conn = get_connection()
+    try:
+        branch = conn.execute(
+            """
+            SELECT branch_id, branch_name, franchise_id, city, is_active
+            FROM branches WHERE branch_id = ?
+            """,
+            (payload.branch_id,),
+        ).fetchone()
+        if not branch or not branch["is_active"] or branch["franchise_id"] is None:
+            raise HTTPException(status_code=400, detail="Branch must be active and linked to a franchise.")
+        if role != "super admin" and not can_access_branch(
+            user, branch["branch_id"], branch["franchise_id"]
+        ):
+            deny(user, "Cannot create staff outside your authorized branch/franchise", "branch", payload.branch_id)
+
+        if conn.execute(
+            "SELECT 1 FROM users WHERE LOWER(email) = ?", (email,)
+        ).fetchone():
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
+
+        temporary_password = None
+        password = payload.password
+        if not password:
+            temporary_password = secrets.token_urlsafe(9) + "Aa1"
+            password = temporary_password
+
+        cursor = conn.execute(
+            """
+            INSERT INTO users
+                (email, password_hash, full_name, phone, role, title, branch_id,
+                 branch_name, franchise_id, city, is_active)
+            VALUES (?, ?, ?, ?, 'Staff', ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                email,
+                hash_password(password),
+                full_name,
+                (payload.phone or "").strip() or None,
+                title,
+                branch["branch_id"],
+                branch["branch_name"],
+                branch["franchise_id"],
+                branch["city"],
+            ),
+        )
+        user_id = cursor.lastrowid
+        conn.execute(
+            """
+            INSERT INTO staff_profiles
+                (user_id, employee_code, department, shift_timing, leave_balance, updated_at)
+            VALUES (?, ?, ?, ?, 15, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+                employee_code = excluded.employee_code,
+                department = excluded.department,
+                shift_timing = excluded.shift_timing,
+                leave_balance = 15,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                user_id,
+                f"EMP-{user_id:03d}",
+                (payload.department or "").strip() or "Operations",
+                (payload.shift_timing or "").strip() or "09:30 AM - 06:30 PM",
+            ),
+        )
+        conn.commit()
+        log_activity(
+            "WORKFORCE_STAFF_CREATED",
+            user=user,
+            resource_type="user",
+            resource_id=user_id,
+            details=f"Branch #{branch['branch_id']}",
+            ip=client_ip(request),
+        )
+        response = {
+            "message": f"Staff account created successfully for {full_name}.",
+            "user_id": user_id,
+        }
+        if temporary_password:
+            response["temporaryPassword"] = temporary_password
+        return response
+    finally:
+        conn.close()
+
+
 @router.put("/staff/{target_user_id}")
 def update_staff_profile(
     target_user_id: int,
@@ -185,29 +306,42 @@ def update_staff_profile(
     conn = get_connection()
     try:
         target = conn.execute(
-            "SELECT id, full_name, phone, franchise_id, branch_id FROM users WHERE id = ?",
+            "SELECT id, full_name, phone, title, is_active, franchise_id, branch_id FROM users WHERE id = ?",
             (target_user_id,),
         ).fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="Staff member not found")
+        if payload.full_name is not None and not payload.full_name.strip():
+            raise HTTPException(status_code=422, detail="A staff member name is required.")
+        if payload.title is not None and not payload.title.strip():
+            raise HTTPException(status_code=422, detail="A job designation is required.")
 
         is_self = target["id"] == user.get("userId")
         b_fran = _get_branch_franchise_id(conn, target["branch_id"]) or target["franchise_id"]
-        allowed = (
+        manager_allowed = (
             role == "super admin"
             or (role == "franchise owner" and can_access_franchise(user, b_fran))
             or (role == "branch manager" and can_access_branch(user, target["branch_id"], b_fran))
-            or (is_self and payload.department is None and payload.shift_timing is None)
         )
+        self_profile_only = (
+            is_self
+            and payload.title is None
+            and payload.department is None
+            and payload.shift_timing is None
+            and payload.is_active is None
+        )
+        allowed = manager_allowed or self_profile_only
         if not allowed:
             deny(user, "Not authorized to update this staff profile", "user", target_user_id)
 
         new_name = payload.full_name.strip() if payload.full_name else target["full_name"]
         new_phone = payload.phone.strip() if payload.phone is not None else target["phone"]
+        new_title = payload.title.strip() if payload.title is not None else target["title"]
+        new_is_active = int(payload.is_active) if payload.is_active is not None else target["is_active"]
 
         conn.execute(
-            "UPDATE users SET full_name = ?, phone = ? WHERE id = ?",
-            (new_name, new_phone, target_user_id),
+            "UPDATE users SET full_name = ?, phone = ?, title = ?, is_active = ? WHERE id = ?",
+            (new_name, new_phone, new_title, new_is_active, target_user_id),
         )
         conn.execute(
             """
@@ -761,6 +895,82 @@ def update_task(
             (task_id,),
         ).fetchone())
         return {**updated, "task": updated}
+    finally:
+        conn.close()
+
+
+@router.post("/tasks/send-reminders")
+def send_task_deadline_reminders(
+    request: Request,
+    user: Dict[str, Any] = Depends(
+        require_roles("Super Admin", "Franchise Owner", "Branch Manager")
+    ),
+):
+    role = _role_key(user.get("role"))
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+    conn = get_connection()
+    try:
+        sql = """
+            SELECT t.task_id, t.title, t.due_date, t.assigned_to, t.branch_id, t.franchise_id
+            FROM tasks t
+            JOIN users assignee ON assignee.id = t.assigned_to AND assignee.is_active = 1
+            WHERE date(t.due_date) <= date(?)
+              AND LOWER(TRIM(COALESCE(t.status, ''))) NOT IN ('completed', 'done')
+        """
+        params: List[Any] = [tomorrow.isoformat()]
+        if role == "franchise owner":
+            franchise_id = user.get("franchiseId")
+            if franchise_id is None:
+                deny(user, "Your account is missing its franchise scope", "franchise")
+            sql += """
+                AND t.franchise_id = ?
+                AND t.branch_id IN (SELECT branch_id FROM branches WHERE franchise_id = ?)
+                AND assignee.franchise_id = ?
+                AND assignee.branch_id = t.branch_id
+            """
+            params.extend([franchise_id, franchise_id, franchise_id])
+        elif role == "branch manager":
+            branch_id = user.get("branchId")
+            if branch_id is None:
+                deny(user, "Your account is missing its branch scope", "branch")
+            sql += " AND t.branch_id = ? AND assignee.branch_id = ?"
+            params.extend([branch_id, branch_id])
+
+        eligible_tasks = conn.execute(sql, params).fetchall()
+        sent_count = 0
+        duplicate_count = 0
+        for task in eligible_tasks:
+            if task["assigned_to"] is None:
+                continue
+            result = NotificationService.send_to_user(
+                user_id=task["assigned_to"],
+                title=f"Task deadline reminder: {task['title']}",
+                message=f"This task is due {task['due_date']}. Please review its status.",
+                category="Operations",
+                priority="High",
+                action_route="/workforce",
+                related_record_type="TASK",
+                related_record_id=task["task_id"],
+                idempotency_key=f"task_deadline_reminder_{task['task_id']}_{today.isoformat()}",
+            )
+            if result.get("is_duplicate"):
+                duplicate_count += 1
+            else:
+                sent_count += 1
+
+        log_activity(
+            "WORKFORCE_TASK_DEADLINE_REMINDERS_SENT",
+            user=user,
+            resource_type="task",
+            details=f"Sent {sent_count}; duplicate reminders skipped {duplicate_count}",
+            ip=client_ip(request),
+        )
+        return {
+            "reminders_sent": sent_count,
+            "already_notified": duplicate_count,
+            "eligible_tasks": len(eligible_tasks),
+        }
     finally:
         conn.close()
 

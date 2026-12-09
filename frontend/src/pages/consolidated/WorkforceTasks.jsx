@@ -16,7 +16,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Play,
-  FileText
+  FileText,
+  BellRing,
+  LogIn,
+  LogOut,
+  Send,
+  Sparkles
 } from 'lucide-react';
 import {
   Bar,
@@ -251,6 +256,14 @@ export const WorkforceTasks = () => {
   const [attendanceDate, setAttendanceDate] = useState('');
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceError, setAttendanceError] = useState('');
+  const [punchLoading, setPunchLoading] = useState(false);
+  const [punchError, setPunchError] = useState('');
+  const [punchNotice, setPunchNotice] = useState('');
+  const [remindersLoading, setRemindersLoading] = useState(false);
+  const [analysisQuestion, setAnalysisQuestion] = useState('');
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState('');
+  const [analysisResult, setAnalysisResult] = useState(null);
   const [analyticsRange, setAnalyticsRange] = useState('all');
   const [analyticsBreakdown, setAnalyticsBreakdown] = useState('priority');
   const [isTourOpen, setIsTourOpen] = useState(false);
@@ -675,6 +688,11 @@ export const WorkforceTasks = () => {
   }, [activeTab, handleTabChange, isTourOpen, tourStepIndex, tourSteps]);
 
   const currentUserId = user?.id ?? user?.userId;
+  const ownAttendanceRecord = currentUserId == null
+    ? null
+    : attendanceRecords.find((record) => String(record.user_id) === String(currentUserId));
+  const ownPunchInRecorded = Boolean(ownAttendanceRecord?.punch_in);
+  const ownPunchOutRecorded = Boolean(ownAttendanceRecord?.punch_out);
   const personalTasks = currentUserId == null
     ? []
     : tasks.filter((task) => String(task.assigned_to) === String(currentUserId));
@@ -896,6 +914,83 @@ export const WorkforceTasks = () => {
         next.delete(taskId);
         return next;
       });
+    }
+  };
+
+  const handleSendDeadlineReminders = async () => {
+    setTaskError('');
+    setTaskNotice('');
+    setRemindersLoading(true);
+    try {
+      const response = await api.post('/workforce/tasks/send-reminders');
+      const sentCount = Number(response.data?.reminders_sent);
+      if (!Number.isFinite(sentCount)) {
+        throw new Error('The reminder service returned an unexpected response.');
+      }
+      const duplicateCount = Number(response.data?.already_notified) || 0;
+      setTaskNotice(
+        `${sentCount} deadline reminder${sentCount === 1 ? '' : 's'} sent.`
+        + (duplicateCount ? ` ${duplicateCount} duplicate reminder${duplicateCount === 1 ? '' : 's'} skipped.` : '')
+      );
+    } catch (error) {
+      setTaskError(getApiErrorMessage(error, 'Could not send deadline reminders.'));
+    } finally {
+      setRemindersLoading(false);
+    }
+  };
+
+  const handleWorkforceAnalysis = async (question = analysisQuestion) => {
+    const trimmedQuestion = question.trim();
+    if (!trimmedQuestion) {
+      setAnalysisError('Enter a question or choose a quick prompt.');
+      return;
+    }
+
+    setAnalysisQuestion(trimmedQuestion);
+    setAnalysisError('');
+    setAnalysisLoading(true);
+    try {
+      const params = { question: trimmedQuestion };
+      let analysisBranchId = branchFilter !== 'ALL' ? Number(branchFilter) : null;
+      if (isSuperAdmin && selectedBranch && selectedBranch !== 'All Branches') {
+        const selected = branches.find(
+          (branch) => branch.branch_name?.trim().toLowerCase() === selectedBranch.trim().toLowerCase()
+        );
+        if (!selected) throw new Error(`Could not resolve the selected branch "${selectedBranch}".`);
+        analysisBranchId = selected.branch_id;
+      }
+      if (analysisBranchId != null) params.branch_id = analysisBranchId;
+
+      const response = await api.post('/workforce/agent/analyze', null, { params });
+      if (!response.data?.metrics || !response.data?.recommendation) {
+        throw new Error('The workforce analyst returned an unexpected response.');
+      }
+      setAnalysisResult(response.data);
+    } catch (error) {
+      setAnalysisResult(null);
+      setAnalysisError(getApiErrorMessage(error, 'Could not analyze workforce workload.'));
+    } finally {
+      setAnalysisLoading(false);
+    }
+  };
+
+  const handleAttendancePunch = async (action) => {
+    setPunchError('');
+    setPunchNotice('');
+    setPunchLoading(true);
+    try {
+      await api.post('/workforce/attendance/punch', { action });
+      const refreshed = await loadAttendance();
+      const successMessage = action === 'punch_in'
+        ? 'Punch-in recorded and attendance refreshed.'
+        : 'Punch-out recorded and attendance refreshed.';
+      setPunchNotice(refreshed
+        ? successMessage
+        : 'Attendance was recorded, but the attendance list could not be refreshed.');
+    } catch (error) {
+      setPunchError(getApiErrorMessage(error, 'Could not record attendance.'));
+    } finally {
+      setPunchLoading(false);
     }
   };
 
@@ -1187,6 +1282,18 @@ export const WorkforceTasks = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {canManageTasks && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  icon={BellRing}
+                  onClick={handleSendDeadlineReminders}
+                  loading={remindersLoading}
+                >
+                  Send Deadline Reminders
+                </Button>
+              )}
               {canManageTasks && (
                 <Button
                   type="button"
@@ -1656,6 +1763,60 @@ export const WorkforceTasks = () => {
       {/* Tab: Attendance & Shifts */}
       {activeTab === 'attendance' && (
         <div className="space-y-6">
+          <section className="rounded-xl border border-teal-200 bg-gradient-to-br from-white to-teal-50/70 p-5 shadow-sm sm:p-6">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                  <Clock className="h-5 w-5 text-teal-600" />
+                  Daily Attendance Punch
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">Record your own check-in and check-out for today.</p>
+                <p className="mt-2 text-xs text-slate-500">
+                  {attendanceError
+                    ? 'Today’s punch status could not be confirmed.'
+                    : ownAttendanceRecord
+                    ? `Punch in: ${ownAttendanceRecord.punch_in || '—'} · Punch out: ${ownAttendanceRecord.punch_out || '—'}`
+                    : loadingAttendance
+                    ? 'Checking your attendance…'
+                    : 'No punch-in has been recorded for your account today.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  icon={LogIn}
+                  loading={punchLoading}
+                  disabled={ownPunchInRecorded || loadingAttendance}
+                  onClick={() => handleAttendancePunch('punch_in')}
+                >
+                  Punch In
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon={LogOut}
+                  loading={punchLoading}
+                  disabled={!ownPunchInRecorded || ownPunchOutRecorded || Boolean(attendanceError)}
+                  onClick={() => handleAttendancePunch('punch_out')}
+                >
+                  Punch Out
+                </Button>
+              </div>
+            </div>
+            {punchNotice && (
+              <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                {punchNotice}
+              </p>
+            )}
+            {punchError && (
+              <p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {punchError}
+              </p>
+            )}
+          </section>
+
           <section data-tour-id="tour-attendance-section" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -2148,6 +2309,109 @@ export const WorkforceTasks = () => {
               )}
             </section>
           </div>
+
+          {canManageTasks && (
+            <section className="space-y-5 rounded-2xl border border-teal-200 bg-gradient-to-br from-white via-white to-emerald-50/70 p-5 shadow-sm sm:p-6">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl bg-teal-100 p-2.5 text-teal-700">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">AI Workforce &amp; Understaffing Analyst</h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Ask for an operational summary using live booking, task, staffing and leave metrics in your authorized scope.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {[
+                'Check branch understaffing risk',
+                'Who is overloaded?',
+                'Pending workload summary'
+              ].map((question) => (
+                <Button
+                  key={question}
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={analysisLoading}
+                  onClick={() => handleWorkforceAnalysis(question)}
+                >
+                  {question}
+                </Button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleWorkforceAnalysis();
+              }}
+              className="flex flex-col gap-2 sm:flex-row"
+            >
+              <input
+                type="text"
+                maxLength={300}
+                value={analysisQuestion}
+                onChange={(event) => setAnalysisQuestion(event.target.value)}
+                placeholder="Ask a custom workforce question"
+                aria-label="Custom workforce analysis question"
+                className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+              <Button type="submit" icon={Send} loading={analysisLoading} disabled={!analysisQuestion.trim()}>
+                Analyze
+              </Button>
+            </form>
+
+            {analysisError && (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {analysisError}
+              </p>
+            )}
+
+            {analysisResult ? (
+              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold text-slate-900">Live workload assessment</h4>
+                  <Badge
+                    variant={analysisResult.status === 'BALANCED' ? 'success' : analysisResult.status === 'CRITICAL_UNDERSTAFFED' ? 'danger' : 'warning'}
+                    size="sm"
+                  >
+                    {String(analysisResult.status || 'Analysis').replace(/_/g, ' ')}
+                  </Badge>
+                </div>
+                <p className="text-xs leading-relaxed text-slate-600">{analysisResult.summary}</p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {[
+                    ['Active staff', analysisResult.metrics.active_staff],
+                    ['Available staff', analysisResult.metrics.available_staff],
+                    ['On leave today', analysisResult.metrics.on_leave_today],
+                    ['Active bookings', analysisResult.metrics.active_bookings],
+                    ['Open tasks', analysisResult.metrics.open_tasks],
+                    ['Workload / available staff', analysisResult.metrics.workload_per_available_staff]
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
+                      <p className="text-[10px] font-medium text-slate-500">{label}</p>
+                      <p className="mt-0.5 text-sm font-bold text-slate-900">{value ?? '—'}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="rounded-lg border border-teal-100 bg-teal-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-teal-800">Recommendation</p>
+                  <p className="mt-1 text-xs leading-relaxed text-teal-950">{analysisResult.recommendation}</p>
+                  {analysisResult.ai_narrative && analysisResult.ai_narrative !== analysisResult.recommendation && (
+                    <p className="mt-2 border-t border-teal-100 pt-2 text-xs leading-relaxed text-slate-600">{analysisResult.ai_narrative}</p>
+                  )}
+                </div>
+              </div>
+            ) : !analysisError && (
+              <p className="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-5 text-center text-xs text-slate-500">
+                Run an analysis to view live scoped workload metrics and recommendations.
+              </p>
+            )}
+            </section>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
             <div className="flex items-center gap-3">

@@ -285,6 +285,14 @@ def test_5_workforce_agent_numerical_accuracy_and_pii_minimization(isolated_clie
         """,
         (today,),
     )
+    for index in range(25):
+        conn.execute(
+            """
+            INSERT INTO tasks (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status)
+            VALUES (?, 'Workload threshold test', 104, 102, 1, 1, ?, 'High', 'Pending')
+            """,
+            (f"Workload task {index}", today),
+        )
     conn.commit()
 
     captured_payloads = []
@@ -314,6 +322,162 @@ def test_5_workforce_agent_numerical_accuracy_and_pii_minimization(isolated_clie
     assert "9000000004" not in sent_text
     assert "Mumbai Staff" not in sent_text
     assert "Confidential medical reason" not in sent_text
+
+
+def test_6_staff_provisioning_enforces_scope_and_keeps_security_role_fixed(isolated_client):
+    client, get_conn = isolated_client
+    mgr_mum = _login(client, "mgr_mum@test.demo")
+    mgr_pun = _login(client, "mgr_pun@test.demo")
+    owner = _login(client, "owner1@test.demo")
+
+    payload = {
+        "full_name": "New Mumbai Staff",
+        "email": "new.staff@test.demo",
+        "title": "Senior Consultant",
+        "department": "Operations",
+        "branch_id": 1,
+        "phone": "9000000099",
+        "shift_timing": "08:00 AM - 05:00 PM",
+    }
+    created = client.post("/api/v1/workforce/staff", headers=mgr_mum, json=payload)
+    assert created.status_code == 201, created.text
+    result = created.json()
+    assert result["temporaryPassword"]
+
+    conn = get_conn()
+    new_user = conn.execute(
+        "SELECT id, role, title, branch_id, franchise_id, password_hash FROM users WHERE id = ?",
+        (result["user_id"],),
+    ).fetchone()
+    profile = conn.execute(
+        "SELECT employee_code, department, shift_timing, leave_balance FROM staff_profiles WHERE user_id = ?",
+        (result["user_id"],),
+    ).fetchone()
+    action_logged = conn.execute(
+        "SELECT 1 FROM activity_logs WHERE action = 'WORKFORCE_STAFF_CREATED' AND resource_id = ?",
+        (str(result["user_id"]),),
+    ).fetchone()
+    assert new_user["role"] == "Staff"
+    assert new_user["title"] == "Senior Consultant"
+    assert (new_user["branch_id"], new_user["franchise_id"]) == (1, 1)
+    assert bcrypt.checkpw(result["temporaryPassword"].encode(), new_user["password_hash"].encode())
+    assert profile["employee_code"] == f"EMP-{result['user_id']:03d}"
+    assert profile["department"] == "Operations"
+    assert profile["shift_timing"] == "08:00 AM - 05:00 PM"
+    assert profile["leave_balance"] == 15
+    assert action_logged
+    conn.close()
+
+    out_of_scope = {**payload, "email": "other.branch@test.demo", "branch_id": 2}
+    assert client.post("/api/v1/workforce/staff", headers=mgr_mum, json=out_of_scope).status_code == 403
+    assert client.post(
+        "/api/v1/workforce/staff",
+        headers=mgr_pun,
+        json={**payload, "email": "cross-branch@test.demo", "branch_id": 1},
+    ).status_code == 403
+    assert client.post(
+        "/api/v1/workforce/staff",
+        headers=owner,
+        json={**payload, "email": "cross-franchise@test.demo", "branch_id": 3},
+    ).status_code == 403
+
+    changed = client.put(
+        f"/api/v1/workforce/staff/{result['user_id']}",
+        headers=mgr_mum,
+        json={
+            "title": "Operations Lead",
+            "phone": "9000000000",
+            "is_active": False,
+            "role": "Super Admin",
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    conn = get_conn()
+    updated = conn.execute(
+        "SELECT role, title, phone, is_active FROM users WHERE id = ?",
+        (result["user_id"],),
+    ).fetchone()
+    conn.close()
+    assert updated["role"] == "Staff"
+    assert updated["title"] == "Operations Lead"
+    assert updated["phone"] == "9000000000"
+    assert updated["is_active"] == 0
+
+
+def test_7_deadline_reminders_are_scoped_and_idempotent_per_day(isolated_client):
+    client, get_conn = isolated_client
+    mgr_mum = _login(client, "mgr_mum@test.demo")
+    today = date.today()
+    due_dates = [today, today + timedelta(days=1), today - timedelta(days=1)]
+
+    conn = get_conn()
+    for index, due_date in enumerate(due_dates):
+        conn.execute(
+            """
+            INSERT INTO tasks
+                (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status)
+            VALUES (?, 'Reminder test', 104, 102, 1, 1, ?, 'High', 'Pending')
+            """,
+            (f"Due task {index}", due_date.isoformat()),
+        )
+    other_branch_id = conn.execute(
+        """
+        INSERT INTO tasks
+            (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status)
+        VALUES ('Other branch task', 'Should not be notified', 105, 103, 2, 1, ?, 'High', 'Pending')
+        """,
+        (today.isoformat(),),
+    ).lastrowid
+    completed_task_id = conn.execute(
+        """
+        INSERT INTO tasks
+            (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status)
+        VALUES ('Completed task', 'Should not be notified', 104, 102, 1, 1, ?, 'High', 'Completed')
+        """,
+        (today.isoformat(),),
+    ).lastrowid
+    expected_rows = conn.execute(
+        """
+        SELECT t.task_id, t.assigned_to
+        FROM tasks t
+        JOIN users assignee ON assignee.id = t.assigned_to AND assignee.is_active = 1
+        WHERE date(t.due_date) <= date(?)
+          AND LOWER(TRIM(COALESCE(t.status, ''))) NOT IN ('completed', 'done')
+          AND t.branch_id = 1
+          AND assignee.branch_id = 1
+        """,
+        [(today + timedelta(days=1)).isoformat()],
+    ).fetchall()
+    expected_recipients = {row["task_id"]: row["assigned_to"] for row in expected_rows}
+    conn.commit()
+    conn.close()
+
+    first = client.post("/api/v1/workforce/tasks/send-reminders", headers=mgr_mum)
+    assert first.status_code == 200, first.text
+    assert first.json()["reminders_sent"] == len(expected_recipients)
+
+    second = client.post("/api/v1/workforce/tasks/send-reminders", headers=mgr_mum)
+    assert second.status_code == 200, second.text
+    assert second.json()["reminders_sent"] == 0
+    assert second.json()["already_notified"] == len(expected_recipients)
+
+    conn = get_conn()
+    notifications = conn.execute(
+        "SELECT user_id, related_record_id, idempotency_key FROM notifications WHERE idempotency_key GLOB 'task_deadline_reminder_*'"
+    ).fetchall()
+    actions = {
+        row["action"]
+        for row in conn.execute(
+            "SELECT action FROM activity_logs WHERE action = 'WORKFORCE_TASK_DEADLINE_REMINDERS_SENT'"
+        ).fetchall()
+    }
+    conn.close()
+    assert {row["related_record_id"] for row in notifications} == set(expected_recipients)
+    assert {row["user_id"] for row in notifications} == set(expected_recipients.values())
+    assert other_branch_id not in expected_recipients
+    assert completed_task_id not in expected_recipients
+    assert all(today.isoformat() in row["idempotency_key"] for row in notifications)
+    assert "WORKFORCE_TASK_DEADLINE_REMINDERS_SENT" in actions
 
 
 
