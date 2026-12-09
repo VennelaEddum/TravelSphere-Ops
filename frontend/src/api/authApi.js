@@ -178,7 +178,7 @@ export const loginUser = async (email, password) => {
 
   if (demoMatch) {
     if (demoMatch.password === password) {
-      const demoToken = `demo_jwt_token_${demoMatch.role.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`;
+      const demoToken = `demo_local_only_${demoMatch.role.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`;
       return {
         token: demoToken,
         user: { ...demoMatch },
@@ -314,10 +314,13 @@ export const fetchRegistrationRequests = async (statusFilter = 'ALL') => {
 /**
  * Super Admin approves a registration request
  */
-export const approveRegistrationRequest = async (refId, reviewer = 'Super Admin') => {
+export const approveRegistrationRequest = async (refId, reviewer = 'Super Admin', assignment = {}) => {
   try {
+    // The backend records the authenticated administrator as the reviewer; only the
+    // optional franchise/branch assignment is sent.
     const response = await api.post(`/admin/registrations/${refId}/approve`, {
-      reviewed_by: reviewer
+      ...(assignment.franchiseId ? { franchiseId: assignment.franchiseId } : {}),
+      ...(assignment.branchId ? { branchId: assignment.branchId } : {})
     });
     if (response.data) {
       return response.data;
@@ -357,10 +360,7 @@ export const approveRegistrationRequest = async (refId, reviewer = 'Super Admin'
  */
 export const rejectRegistrationRequest = async (refId, reason = 'Application does not meet eligibility criteria', reviewer = 'Super Admin') => {
   try {
-    const response = await api.post(`/admin/registrations/${refId}/reject`, {
-      reason,
-      reviewed_by: reviewer
-    });
+    const response = await api.post(`/admin/registrations/${refId}/reject`, { reason });
     if (response.data) {
       return response.data;
     }
@@ -607,3 +607,55 @@ export const fetchFranchiseDirectory = async () => {
   }
   return [];
 };
+
+
+/**
+ * Sign out: revoke the token server-side (best effort - local cleanup always happens).
+ */
+export const logoutUser = async (token) => {
+  try {
+    // Token passed explicitly: local storage is cleared immediately after this call.
+    await api.post('/auth/logout', null, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
+  } catch (err) {
+    // Offline / already expired: nothing to revoke.
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Franchise & branch management (Module 1) - live backend, no mock fallback.
+// Errors carry the backend's `detail` so the UI can show permission messages.
+// ---------------------------------------------------------------------------
+const apiError = (err, fallback) => new Error(err?.response?.data?.detail || fallback);
+const detailText = (d) => (typeof d === 'string' ? d : Array.isArray(d) ? d.map((x) => x.msg).join('; ') : null);
+const wrap = async (call, fallback) => {
+  try {
+    return (await call()).data;
+  } catch (err) {
+    const d = detailText(err?.response?.data?.detail);
+    throw new Error(d || fallback);
+  }
+};
+
+export const fetchFranchisesLive = async () =>
+  (await wrap(() => api.get('/admin/franchises'), 'Could not load franchises.')).franchises || [];
+
+export const createFranchise = (payload) =>
+  wrap(() => api.post('/admin/franchises', payload), 'Could not create the franchise.');
+
+export const updateFranchise = (id, payload) =>
+  wrap(() => api.put(`/admin/franchises/${id}`, payload), 'Could not update the franchise.');
+
+export const fetchBranchesLive = async () =>
+  (await wrap(() => api.get('/admin/branches'), 'Could not load branches.')).branches || [];
+
+export const createBranch = (payload) =>
+  wrap(() => api.post('/admin/branches', payload), 'Could not create the branch.');
+
+export const updateBranch = (id, payload) =>
+  wrap(() => api.put(`/admin/branches/${id}`, payload), 'Could not update the branch.');
+
+export const assignBranchManager = (branchId, userId) =>
+  wrap(() => api.post(`/admin/branches/${branchId}/assign-manager`, { userId }), 'Could not assign the manager.');
+
+export const fetchActivityLogs = async (limit = 50) =>
+  (await wrap(() => api.get('/admin/activity-logs', { params: { limit } }), 'Could not load the audit log.')).logs || [];

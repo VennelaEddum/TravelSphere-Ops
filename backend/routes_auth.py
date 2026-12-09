@@ -1,9 +1,13 @@
 import re
 import random
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, Request
 from database.db_connection import get_connection
 from backend.auth_utils import hash_password, verify_password, create_access_token
+from backend.security import (
+    get_current_user, revoke_token, log_activity, client_ip,
+    login_limiter, registration_limiter
+)
 from backend.schemas import RegisterRequest, LoginRequest, LoginResponse, RegistrationResponse, UserResponse
 from backend.services.notification_service import NotificationService
 
@@ -31,68 +35,32 @@ ROLE_MODULES = {
     ]
 }
 
-# In-memory demo accounts fallback (matches frontend authApi.js)
-DEMO_ACCOUNTS = {
-    "admin@travelsphere.demo": {
-        "id": 1,
-        "email": "admin@travelsphere.demo",
-        "password": "Admin@123",
-        "name": "Rujaal Ghate",
-        "role": "Super Admin",
-        "title": "Head Office Administrator",
-        "franchiseId": None,
-        "franchiseName": "Global Network",
-        "branchId": None,
-        "branchName": "All Branches",
-        "city": "Mumbai HQ",
-        "assignedModules": ROLE_MODULES["Super Admin"]
-    },
-    "owner@travelsphere.demo": {
-        "id": 2,
-        "email": "owner@travelsphere.demo",
-        "password": "Owner@123",
-        "name": "Vennela Eddum",
-        "role": "Franchise Owner",
-        "title": "Franchise Partner & Principal",
-        "franchiseId": 1,
-        "franchiseName": "West Coast Tourism Holdings",
-        "branchId": None,
-        "branchName": "West Coast Franchise (Mumbai & Pune)",
-        "city": "Mumbai, Maharashtra",
-        "assignedModules": ROLE_MODULES["Franchise Owner"]
-    },
-    "manager@travelsphere.demo": {
-        "id": 3,
-        "email": "manager@travelsphere.demo",
-        "password": "Manager@123",
-        "name": "Utkarsh Sharma",
-        "role": "Branch Manager",
-        "title": "Branch Operations Manager",
-        "franchiseId": 1,
-        "franchiseName": "West Coast Tourism Holdings",
-        "branchId": 1,
-        "branchName": "Mumbai",
-        "city": "Mumbai, Maharashtra",
-        "assignedModules": ROLE_MODULES["Branch Manager"]
-    },
-    "staff@travelsphere.demo": {
-        "id": 4,
-        "email": "staff@travelsphere.demo",
-        "password": "Staff@123",
-        "name": "Sneha Rao",
-        "role": "Staff",
-        "title": "Senior Travel Consultant & Booking Specialist",
-        "franchiseId": 1,
-        "franchiseName": "West Coast Tourism Holdings",
-        "branchId": 1,
-        "branchName": "Mumbai",
-        "city": "Mumbai, Maharashtra",
-        "assignedModules": ROLE_MODULES["Staff"]
-    }
-}
+# NOTE: the former in-memory DEMO_ACCOUNTS fallback (plaintext passwords + unsigned tokens)
+# was removed. The four demo accounts are real rows in the `users` table (bcrypt hashed) and
+# sign in through the normal path, receiving a properly signed JWT.
+
+_DUMMY_HASH = None
+
+def _burn_password_check(password: str) -> None:
+    """Spend the same time as a real bcrypt check so unknown e-mails are not detectable by timing."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password("travelsphere-timing-equaliser")
+    verify_password(password, _DUMMY_HASH)
 
 @router.post("/register", response_model=RegistrationResponse, status_code=status.HTTP_201_CREATED)
-def register(request: RegisterRequest):
+def register(request: RegisterRequest, http_request: Request = None):
+    ip = client_ip(http_request)
+    ip_key = f"ip:{ip}" if ip else None
+    wait = registration_limiter.retry_after(ip_key)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many registration attempts. Please try again later.",
+            headers={"Retry-After": str(wait)}
+        )
+    registration_limiter.record_failure(ip_key)
+
     # 1. Reject Super Admin or Staff registration attempt from public form
     normalized_account_type = request.accountType.strip()
     if normalized_account_type.lower() in ["super admin", "superadmin", "head office", "admin"]:
@@ -181,6 +149,13 @@ def register(request: RegisterRequest):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid or expired invitation reference code '{request.authCode.strip()}'. Contact your Franchise Owner or Head Office."
             )
+        inv_branch = (invitation["branch_name"] or "").strip().lower()
+        if inv_branch not in ("all", "hq") and inv_branch not in request.branchName.strip().lower():
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This invitation code was not issued for the selected branch."
+            )
     elif normalized_account_type == "Franchise Owner":
         if not request.orgName or not request.orgName.strip():
             conn.close()
@@ -232,6 +207,11 @@ def register(request: RegisterRequest):
     conn.commit()
     conn.close()
 
+    log_activity(
+        "REGISTRATION_SUBMITTED", email=email_clean, role=normalized_account_type,
+        resource_type="REGISTRATION", resource_id=ref_id, ip=ip
+    )
+
     # Module 2 Partner Registration Event: notify Super Admin
     try:
         NotificationService.send_to_super_admin(
@@ -256,35 +236,26 @@ def register(request: RegisterRequest):
     )
 
 @router.post("/login", response_model=LoginResponse)
-def login(request: LoginRequest):
+def login(request: LoginRequest, http_request: Request = None):
     email_clean = request.email.lower().strip()
+    ip = client_ip(http_request)
+    limiter_keys = (f"email:{email_clean}", f"ip:{ip}" if ip else None)
+
+    # 0. Brute-force protection (OWASP A07)
+    wait = login_limiter.retry_after(*limiter_keys)
+    if wait:
+        log_activity("LOGIN_THROTTLED", email=email_clean, outcome="DENIED",
+                     details=f"Locked out for {wait}s after repeated failures", ip=ip)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed sign-in attempts. Please try again in {wait} seconds.",
+            headers={"Retry-After": str(wait)}
+        )
+
     conn = get_connection()
     cursor = conn.cursor()
 
-    # 1. Check if email exists in registration_requests with PENDING status
-    cursor.execute("""
-        SELECT reference_id, status, full_name, account_type 
-        FROM registration_requests 
-        WHERE LOWER(email) = ? 
-        ORDER BY id DESC LIMIT 1
-    """, (email_clean,))
-    reg_record = cursor.fetchone()
-
-    if reg_record and reg_record["status"] == "PENDING":
-        conn.close()
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Your registration request ({reg_record['reference_id']}) is currently awaiting Super Admin review. You will be able to log in once your account is authorized."
-        )
-
-    if reg_record and reg_record["status"] == "REJECTED":
-        conn.close()
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Your registration application ({reg_record['reference_id']}) was rejected by Head Office administration. Please contact support."
-        )
-
-    # 2. Check in `users` table for active approved user
+    # 1. Approved account in `users`
     cursor.execute("""
         SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.title,
                u.branch_id, u.branch_name, u.franchise_id, u.city, u.is_active,
@@ -296,96 +267,123 @@ def login(request: LoginRequest):
     user_record = cursor.fetchone()
 
     if user_record:
+        password_ok = verify_password(request.password, user_record["password_hash"])
+    else:
+        _burn_password_check(request.password)
+        password_ok = False
+
+    if user_record and password_ok:
+        conn.close()
+        # Credentials are correct, so it is safe to explain account state.
         if not user_record["is_active"]:
-            conn.close()
+            log_activity("LOGIN_FAILED", user_id=user_record["id"], email=email_clean, role=user_record["role"],
+                         outcome="DENIED", details="Account deactivated", ip=ip)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Your account has been deactivated. Please contact your administrator."
             )
-        
-        # Verify bcrypt hash
-        if verify_password(request.password, user_record["password_hash"]):
-            conn.close()
-            # Normalize role string
-            role = user_record["role"]
-            if role == "Franchise Manager":
-                role = "Branch Manager"
 
-            token_payload = {
-                "sub": user_record["email"],
-                "userId": user_record["id"],
-                "role": role,
-                "franchiseId": user_record["franchise_id"],
-                "branchId": user_record["branch_id"],
-                "branchName": user_record["branch_name"]
-            }
-            token = create_access_token(token_payload)
-            assigned_mods = ROLE_MODULES.get(role, ROLE_MODULES["Staff"])
+        role = user_record["role"]
+        if role == "Franchise Manager":
+            role = "Branch Manager"
 
-            return LoginResponse(
-                success=True,
-                token=token,
-                user=UserResponse(
-                    id=user_record["id"],
-                    email=user_record["email"],
-                    name=user_record["full_name"],
-                    role=role,
-                    title=user_record["title"] or f"{role} - {user_record['branch_name'] or 'HQ'}",
-                    franchiseId=user_record["franchise_id"],
-                    franchiseName=user_record["franchise_name"],
-                    branchId=user_record["branch_id"],
-                    branchName=user_record["branch_name"] or "All Branches",
-                    city=user_record["city"] or "India",
-                    assignedModules=assigned_mods
-                ),
-                isDemo=False
-            )
-        else:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid email or password. Please verify your credentials."
-            )
+        token_payload = {
+            "sub": user_record["email"],
+            "userId": user_record["id"],
+            "role": role,
+            "franchiseId": user_record["franchise_id"],
+            "branchId": user_record["branch_id"],
+            "branchName": user_record["branch_name"]
+        }
+        token = create_access_token(token_payload)
+        assigned_mods = ROLE_MODULES.get(role, ROLE_MODULES["Staff"])
 
+        login_limiter.reset(*limiter_keys)
+        log_activity("LOGIN_SUCCESS", user_id=user_record["id"], email=user_record["email"], role=role, ip=ip)
+
+        return LoginResponse(
+            success=True,
+            token=token,
+            user=UserResponse(
+                id=user_record["id"],
+                email=user_record["email"],
+                name=user_record["full_name"],
+                role=role,
+                title=user_record["title"] or f"{role} - {user_record['branch_name'] or 'HQ'}",
+                franchiseId=user_record["franchise_id"],
+                franchiseName=user_record["franchise_name"],
+                branchId=user_record["branch_id"],
+                branchName=user_record["branch_name"] or "All Branches",
+                city=user_record["city"] or "India",
+                assignedModules=assigned_mods
+            ),
+            isDemo=email_clean.endswith("@travelsphere.demo")
+        )
+
+    # 2. Not an approved user. If the applicant proves they own a pending/rejected
+    #    registration (correct password), tell them its status. Anyone else gets the
+    #    same generic error, so e-mail addresses cannot be probed.
+    cursor.execute("""
+        SELECT reference_id, status, password_hash
+        FROM registration_requests
+        WHERE LOWER(email) = ?
+        ORDER BY id DESC LIMIT 1
+    """, (email_clean,))
+    reg_record = cursor.fetchone()
     conn.close()
 
-    # 3. Fallback to demo accounts for evaluator convenience
-    if email_clean in DEMO_ACCOUNTS:
-        demo = DEMO_ACCOUNTS[email_clean]
-        if demo["password"] == request.password:
-            token = f"demo_jwt_token_{demo['role'].replace(' ', '_').lower()}_{int(datetime.now().timestamp())}"
-            return LoginResponse(
-                success=True,
-                token=token,
-                user=UserResponse(
-                    id=demo["id"],
-                    email=demo["email"],
-                    name=demo["name"],
-                    role=demo["role"],
-                    title=demo["title"],
-                    franchiseId=demo.get("franchiseId"),
-                    franchiseName=demo.get("franchiseName"),
-                    branchId=demo["branchId"],
-                    branchName=demo["branchName"],
-                    city=demo["city"],
-                    assignedModules=demo["assignedModules"]
-                ),
-                isDemo=True
-            )
-        else:
+    if reg_record and not user_record and verify_password(request.password, reg_record["password_hash"]):
+        if reg_record["status"] == "PENDING":
+            log_activity("LOGIN_BLOCKED_PENDING", email=email_clean, outcome="DENIED",
+                         resource_type="REGISTRATION", resource_id=reg_record["reference_id"], ip=ip)
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid password for demo account."
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Your registration request ({reg_record['reference_id']}) is currently awaiting Super Admin review. You will be able to log in once your account is authorized."
+            )
+        if reg_record["status"] == "REJECTED":
+            log_activity("LOGIN_BLOCKED_REJECTED", email=email_clean, outcome="DENIED",
+                         resource_type="REGISTRATION", resource_id=reg_record["reference_id"], ip=ip)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Your registration application ({reg_record['reference_id']}) was rejected by Head Office administration. Please contact support."
             )
 
+    login_limiter.record_failure(*limiter_keys)
+    log_activity("LOGIN_FAILED", email=email_clean, outcome="DENIED", details="Invalid credentials", ip=ip)
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="No registered account found with this email. Please check your credentials or submit a new registration."
+        detail="Invalid email or password. Please verify your credentials."
     )
+
+@router.post("/logout")
+def logout(http_request: Request = None, current_user: dict = Depends(get_current_user)):
+    """Invalidate the caller's token server-side so it cannot be replayed after sign-out."""
+    revoke_token(current_user.get("jti"), current_user.get("userId"), current_user.get("exp"))
+    log_activity("LOGOUT", user=current_user, ip=client_ip(http_request))
+    return {"success": True, "message": "You have been signed out."}
+
+@router.get("/me")
+def get_me(current_user: dict = Depends(get_current_user)):
+    """Return the authenticated user's current profile and scope."""
+    return {
+        "id": current_user["userId"],
+        "email": current_user.get("email"),
+        "name": current_user.get("name"),
+        "role": current_user["role"],
+        "franchiseId": current_user.get("franchiseId"),
+        "branchId": current_user.get("branchId"),
+        "branchName": current_user.get("branchName"),
+        "assignedModules": ROLE_MODULES.get(current_user["role"], ROLE_MODULES["Staff"])
+    }
 
 @router.get("/branches")
 def get_available_branches():
-    """Return active branches, franchises and invitation codes."""
+    """
+    Public list of active branches and franchises for the registration form.
+
+    Invitation codes are deliberately NOT returned: they are the authorization secret for
+    Branch Manager sign-up and must be issued out-of-band by the Franchise Owner / Head Office.
+    """
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -396,15 +394,11 @@ def get_available_branches():
     """)
     branches = [dict(row) for row in cursor.fetchall()]
 
-    cursor.execute("SELECT franchise_id, franchise_name, code, headquarters, status FROM franchises")
+    cursor.execute("SELECT franchise_id, franchise_name, headquarters, status FROM franchises WHERE status = 'Active'")
     franchises = [dict(row) for row in cursor.fetchall()]
-
-    cursor.execute("SELECT branch_name, code, issued_to_role FROM invitation_codes WHERE is_active = 1")
-    invitations = [dict(row) for row in cursor.fetchall()]
     conn.close()
 
     return {
         "branches": branches,
-        "franchises": franchises,
-        "sampleInvitations": invitations
+        "franchises": franchises
     }

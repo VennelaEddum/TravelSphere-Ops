@@ -1,0 +1,602 @@
+﻿import os
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
+import requests
+
+os.environ.setdefault("JWT_SECRET_KEY", "test-only-secret-for-local-finance-tests")
+# Keep automated API tests deterministic; live Gemini checks run separately.
+os.environ["GEMINI_API_KEY"] = ""
+
+from fastapi import FastAPI
+from starlette.testclient import TestClient
+
+from backend import routes_finance
+from backend.auth_utils import create_access_token
+from backend.finance_agent import (
+    _gemini_explanation,
+    answer_finance_question,
+    get_finance_snapshot,
+    get_financial_anomalies,
+    get_target_achievement,
+    identify_underperforming_branches,
+)
+from backend.routes_data import router as data_router
+from backend.routes_finance import router
+from database import db_connection
+from database.create_tables import create_tables
+
+
+class FinanceApiTests(unittest.TestCase):
+    def setUp(self):
+        conn = db_connection.get_connection()
+        conn.execute("DELETE FROM finance_activity_log")
+        conn.execute("DELETE FROM finance_recommendations")
+        conn.commit()
+        conn.close()
+
+    @classmethod
+    def setUpClass(cls):
+        handle, cls.database_path = tempfile.mkstemp(suffix=".db")
+        os.close(handle)
+        cls.original_database_path = db_connection.DB_PATH
+        db_connection.DB_PATH = cls.database_path
+
+        create_tables()
+        conn = db_connection.get_connection()
+        conn.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, branch_id INTEGER, role TEXT, is_active INTEGER DEFAULT 1)")
+        conn.execute("ALTER TABLE branches ADD COLUMN franchise_id INTEGER")
+        conn.execute("""
+            CREATE TABLE franchises (
+                franchise_id INTEGER PRIMARY KEY,
+                franchise_name TEXT NOT NULL
+            )
+        """)
+        conn.execute("INSERT INTO franchises VALUES (1, 'One')")
+        conn.execute("INSERT INTO franchises VALUES (2, 'Two')")
+        conn.executemany(
+            "INSERT INTO users (id, branch_id, role, is_active) VALUES (?, ?, ?, 1)",
+            [(1, None, "Super Admin"), (2, None, "Franchise Owner"),
+             (3, 1, "Branch Manager"), (4, 1, "Staff")],
+        )
+        conn.execute("INSERT INTO branches (branch_id, branch_name, city, franchise_id) VALUES (1, 'Alpha', 'A', 1)")
+        conn.execute("INSERT INTO branches (branch_id, branch_name, city, franchise_id) VALUES (2, 'Beta', 'B', 2)")
+        conn.execute("""CREATE TABLE tasks (
+            task_id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT,
+            assigned_to INTEGER NOT NULL, assigned_by INTEGER, branch_id INTEGER,
+            franchise_id INTEGER, due_date TEXT NOT NULL, priority TEXT, status TEXT
+        )""")
+        conn.executemany(
+            """INSERT INTO performance_records
+               (branch_id, record_date, revenue, target, bookings, cancellations)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [
+                (1, "2026-01-01", 1000, 1200, 10, 1),
+                (1, "2026-01-02", 500, 1200, 5, 0),
+                (2, "2026-01-01", 3000, 3000, 20, 2),
+            ],
+        )
+        conn.executemany(
+            """INSERT INTO finance_expenses
+               (branch_id, expense_date, category, description, amount)
+               VALUES (?, ?, ?, ?, ?)""",
+            [
+                (1, "2026-01-01", "Rent", "Office rent", 200),
+                (1, "2026-01-02", "Travel", "Local transport", 50),
+                (2, "2026-01-01", "Rent", "Office rent", 600),
+                (1, "2026-01-03", "Utilities", "Electricity", 75),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        cls.app = FastAPI()
+        cls.app.include_router(router, prefix="/api/v1")
+        cls.app.include_router(data_router, prefix="/api/v1")
+        cls.client = TestClient(cls.app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+        db_connection.DB_PATH = cls.original_database_path
+        try:
+            os.remove(cls.database_path)
+        except PermissionError:
+            pass
+
+    def headers(self, role):
+        claims = {
+            "super_admin": {"sub": "admin@travelsphere.demo", "userId": 1, "role": "Super Admin"},
+            "franchise_owner": {"sub": "owner@travelsphere.demo", "userId": 2, "role": "Franchise Owner", "franchiseId": 1},
+            "branch_manager": {"sub": "manager@travelsphere.demo", "userId": 3, "role": "Branch Manager", "franchiseId": 1, "branchId": 1},
+            "staff": {"sub": "staff@travelsphere.demo", "userId": 4, "role": "Staff", "franchiseId": 1, "branchId": 1},
+        }[role]
+        return {"Authorization": f"Bearer {create_access_token(claims)}"}
+
+    def test_unsigned_demo_role_strings_are_rejected(self):
+        response = self.client.get(
+            "/api/v1/finance/summary",
+            headers={"Authorization": "Bearer demo_jwt_token_super_admin_forged"},
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_finance_agent_snapshot_tools_and_role_scope(self):
+        admin = {"userId": 1, "role": "Super Admin"}
+        owner = {"userId": 2, "role": "Franchise Owner", "franchiseId": 1}
+        manager = {"userId": 3, "role": "Branch Manager", "franchiseId": 1, "branchId": 1}
+        snapshot = get_finance_snapshot(admin, "2026-01-01", "2026-01-02")
+        self.assertEqual(snapshot["summary"]["revenue"], 4500)
+        self.assertEqual(snapshot["summary"]["expenses"], 850)
+        self.assertEqual(snapshot["summary"]["branch_count"], 2)
+        self.assertEqual(snapshot["summary"]["average_revenue_per_branch"], 2250)
+        self.assertAlmostEqual(snapshot["summary"]["target_achievement_percent"], 4500 / 5400 * 100)
+        self.assertEqual([row["branch_name"] for row in get_finance_snapshot(owner)["branches"]], ["Alpha"])
+        self.assertEqual([row["branch_name"] for row in get_finance_snapshot(manager)["branches"]], ["Alpha"])
+        self.assertEqual([row["branch_name"] for row in identify_underperforming_branches(snapshot)], ["Alpha"])
+        self.assertEqual(get_target_achievement(snapshot)["remaining_gap"], 900)
+        self.assertEqual([item["type"] for item in get_financial_anomalies(snapshot)], ["below_target"])
+
+    def test_finance_agent_fallback_and_staff_denial(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            answer = answer_finance_question(
+                "Summarize this month's financial performance",
+                {"userId": 1, "role": "Super Admin"},
+            )
+        self.assertIn("Financial Summary", answer["reply"])
+        self.assertIn("Supporting Data", answer["reply"])
+        self.assertEqual(answer["agent_source"], "RULE_BASED_FALLBACK")
+        self.assertIn("RULE_BASED_FALLBACK", answer["reply"])
+        with self.assertRaises(Exception) as raised:
+            answer_finance_question("What is branch revenue?", {"userId": 4, "role": "Staff"})
+        self.assertEqual(getattr(raised.exception, "status_code", None), 403)
+
+    def test_existing_assistant_routes_finance_questions_to_agent(self):
+        response = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Which branch has the highest revenue?"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("Financial Summary", response.json()["reply"])
+        self.assertIn(response.json()["agent_source"], {"AI_GENERATED", "RULE_BASED_FALLBACK"})
+        denied = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("staff"),
+            json={"message": "What is the branch revenue?"},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_finance_agent_analyze_endpoint_filters_and_enforces_scope(self):
+        payload = {
+            "question": "Analyze performance and target gaps",
+            "branch_id": 1,
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-02",
+        }
+        admin = self.client.post(
+            "/api/v1/finance/agent/analyze",
+            headers=self.headers("super_admin"),
+            json=payload,
+        )
+        self.assertEqual(admin.status_code, 200, admin.text)
+        self.assertEqual(admin.json()["records_accessed"], 1)
+        self.assertIn("1,500.00", admin.json()["reply"])
+        self.assertEqual(admin.json()["agent_source"], "RULE_BASED_FALLBACK")
+        self.assertIn(admin.json()["priority"], {"HIGH", "MEDIUM", "LOW"})
+        self.assertIsInstance(admin.json()["recommendations"], list)
+
+        for role in ("franchise_owner", "branch_manager"):
+            cross_branch = self.client.post(
+                "/api/v1/finance/agent/analyze",
+                headers=self.headers(role),
+                json={**payload, "branch_id": 2},
+            )
+            self.assertEqual(cross_branch.status_code, 403)
+        staff = self.client.post(
+            "/api/v1/finance/agent/analyze",
+            headers=self.headers("staff"),
+            json=payload,
+        )
+        invalid_branch = self.client.post(
+            "/api/v1/finance/agent/analyze",
+            headers=self.headers("super_admin"),
+            json={**payload, "branch_id": 999},
+        )
+        reversed_dates = self.client.post(
+            "/api/v1/finance/agent/analyze",
+            headers=self.headers("super_admin"),
+            json={**payload, "start_date": "2026-01-03"},
+        )
+        self.assertEqual(staff.status_code, 403)
+        self.assertEqual(invalid_branch.status_code, 404)
+        self.assertEqual(reversed_dates.status_code, 422)
+
+    def test_finance_agent_marks_gemini_output_and_uses_requested_model(self):
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.raise_for_status.return_value = None
+        fake_response.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "- Review conversion quality.\n- Check booking follow-up."}]}}]
+        }
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": ""}), patch(
+            "backend.finance_agent.requests.post", return_value=fake_response
+        ) as post:
+            explanation = _gemini_explanation({"summary": {"revenue": 100}})
+            answer = answer_finance_question(
+                "Summarize financial performance",
+                {"userId": 1, "role": "Super Admin"},
+            )
+        self.assertEqual(explanation, "- Review conversion quality.\n- Check booking follow-up.")
+        self.assertIn("gemini-3.5-flash-lite:generateContent", post.call_args.args[0])
+        self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 256)
+        self.assertEqual(answer["agent_source"], "AI_GENERATED")
+        self.assertIn("AI_GENERATED", answer["reply"])
+
+        malformed = Mock()
+        malformed.status_code = 200
+        malformed.raise_for_status.return_value = None
+        malformed.json.return_value = {"candidates": [{"content": None}]}
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "backend.finance_agent.requests.post", return_value=malformed
+        ):
+            self.assertIsNone(_gemini_explanation({"summary": {}}))
+
+    def test_gemini_errors_and_number_validation_use_fallback(self):
+        facts = {"intent": "financial_summary", "summary": {}, "branches": []}
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "backend.finance_agent.requests.post", side_effect=requests.Timeout()
+        ), patch("backend.finance_agent.time.sleep") as sleep:
+            self.assertIsNone(_gemini_explanation(facts))
+            sleep.assert_called_once_with(0.25)
+        rate_limited = Mock(status_code=429)
+        successful_retry = Mock()
+        successful_retry.status_code = 200
+        successful_retry.raise_for_status.return_value = None
+        successful_retry.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "- Review branch follow-up."}]}}]
+        }
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "backend.finance_agent.requests.post", side_effect=[rate_limited, successful_retry]
+        ) as post, patch("backend.finance_agent.time.sleep") as sleep:
+            self.assertEqual(_gemini_explanation(facts), "- Review branch follow-up.")
+            self.assertEqual(post.call_count, 2)
+            sleep.assert_called_once_with(0.25)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "backend.finance_agent.requests.post", side_effect=[rate_limited, rate_limited]
+        ), patch("backend.finance_agent.time.sleep"):
+            self.assertIsNone(_gemini_explanation(facts))
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.raise_for_status.return_value = None
+        fake_response.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "Revenue grew by 12 percent."}]}}]
+        }
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "backend.finance_agent.requests.post", return_value=fake_response
+        ):
+            self.assertIsNone(_gemini_explanation(facts))
+
+    def test_recommendation_generation_dedup_review_task_and_activity(self):
+        headers = self.headers("super_admin")
+        first = self.client.post("/api/v1/finance/recommendations/generate", headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["count"], 1)
+        self.assertEqual(first.json()["generated"][0]["estimated_impact"], 900)
+        second = self.client.post("/api/v1/finance/recommendations/generate", headers=headers)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["count"], 0)
+        recommendations = self.client.get(
+            "/api/v1/finance/recommendations?status=PENDING", headers=self.headers("branch_manager")
+        )
+        self.assertEqual(recommendations.status_code, 200)
+        row = recommendations.json()["recommendations"][0]
+        self.assertEqual(row["estimated_impact"], 900)
+        recommendation_id = row["recommendation_id"]
+        invalid_complete = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/complete",
+            headers=self.headers("branch_manager"),
+        )
+        self.assertEqual(invalid_complete.status_code, 409)
+        approved = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/review",
+            headers=self.headers("branch_manager"), json={"status": "APPROVED"},
+        )
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertIsNotNone(approved.json()["task_id"])
+        conn = db_connection.get_connection()
+        approved_row = conn.execute(
+            "SELECT status, reviewed_by, reviewed_at FROM finance_recommendations WHERE recommendation_id = ?",
+            (recommendation_id,),
+        ).fetchone()
+        conn.close()
+        self.assertEqual(approved_row["status"], "APPROVED")
+        self.assertEqual(approved_row["reviewed_by"], "manager@travelsphere.demo")
+        self.assertTrue(approved_row["reviewed_at"])
+        duplicate_review = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/review",
+            headers=headers, json={"status": "REJECTED", "notes": "Not applicable"},
+        )
+        self.assertEqual(duplicate_review.status_code, 409)
+        completed = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/complete",
+            headers=self.headers("branch_manager"),
+        )
+        self.assertEqual(completed.status_code, 200)
+        conn = db_connection.get_connection()
+        completed_status = conn.execute(
+            "SELECT status FROM finance_recommendations WHERE recommendation_id = ?",
+            (recommendation_id,),
+        ).fetchone()["status"]
+        conn.close()
+        self.assertEqual(completed_status, "COMPLETED")
+        history = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/activity",
+            headers=self.headers("branch_manager"),
+        )
+        self.assertEqual([item["action"] for item in history.json()["activities"]], ["GENERATED", "APPROVED", "COMPLETED"])
+        third = self.client.post("/api/v1/finance/recommendations/generate", headers=headers)
+        self.assertEqual(third.status_code, 200)
+        self.assertEqual(third.json()["count"], 0)
+
+        completed_filter = self.client.get(
+            f"/api/v1/finance/recommendations?branch_id=1&status=COMPLETED",
+            headers=headers,
+        )
+        self.assertEqual(completed_filter.status_code, 200)
+        self.assertEqual([row["recommendation_id"] for row in completed_filter.json()["recommendations"]], [recommendation_id])
+
+    def test_concurrent_and_rejected_recommendation_generation_is_deduplicated(self):
+        conn = db_connection.get_connection()
+        conn.execute("DELETE FROM finance_activity_log")
+        conn.execute("DELETE FROM finance_recommendations")
+        conn.commit()
+        conn.close()
+
+        headers = self.headers("super_admin")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(
+                lambda _: self.client.post("/api/v1/finance/recommendations/generate", headers=headers),
+                range(2),
+            ))
+        self.assertTrue(all(response.status_code == 200 for response in responses))
+        self.assertEqual(sum(response.json()["count"] for response in responses), 1)
+
+        pending = self.client.get(
+            "/api/v1/finance/recommendations?branch_id=1&status=PENDING",
+            headers=headers,
+        ).json()["recommendations"]
+        self.assertEqual(len(pending), 1)
+        recommendation_id = pending[0]["recommendation_id"]
+        rejected = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/review",
+            headers=headers,
+            json={"status": "REJECTED", "notes": "Do not regenerate this item"},
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+
+        repeated = self.client.post("/api/v1/finance/recommendations/generate", headers=headers)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(repeated.json()["count"], 0)
+        history = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/activity",
+            headers=headers,
+        ).json()["activities"]
+        self.assertEqual([item["action"] for item in history], ["GENERATED", "REJECTED"])
+
+    def test_recommendation_scope_rejection_reason_and_invalid_status(self):
+        conn = db_connection.get_connection()
+        cursor = conn.execute(
+            """INSERT INTO finance_recommendations
+               (branch_id, recommendation_type, priority, title, description, suggested_action, generated_by)
+               VALUES (2, 'TEST', 'LOW', 'Outside', 'Private', 'No action', 'system')"""
+        )
+        recommendation_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        cross_scope = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/activity",
+            headers=self.headers("branch_manager"),
+        )
+        self.assertEqual(cross_scope.status_code, 404)
+        unauthorized_review = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/review",
+            headers=self.headers("branch_manager"),
+            json={"status": "APPROVED"},
+        )
+        self.assertEqual(unauthorized_review.status_code, 404)
+        reject_without_reason = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/review",
+            headers=self.headers("super_admin"), json={"status": "REJECTED", "notes": "  "},
+        )
+        self.assertEqual(reject_without_reason.status_code, 422)
+        rejected = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/review",
+            headers=self.headers("super_admin"), json={"status": "REJECTED", "notes": "Verified and closed"},
+        )
+        self.assertEqual(rejected.status_code, 200)
+        conn = db_connection.get_connection()
+        rejected_row = conn.execute(
+            "SELECT status, reviewed_by, reviewed_at, review_notes FROM finance_recommendations WHERE recommendation_id = ?",
+            (recommendation_id,),
+        ).fetchone()
+        conn.close()
+        self.assertEqual(rejected_row["status"], "REJECTED")
+        self.assertEqual(rejected_row["reviewed_by"], "admin@travelsphere.demo")
+        self.assertTrue(rejected_row["reviewed_at"])
+        self.assertEqual(rejected_row["review_notes"], "Verified and closed")
+        rejected_filter = self.client.get(
+            "/api/v1/finance/recommendations?branch_id=2&status=REJECTED",
+            headers=self.headers("super_admin"),
+        )
+        self.assertEqual(rejected_filter.status_code, 200)
+        self.assertEqual([row["recommendation_id"] for row in rejected_filter.json()["recommendations"]], [recommendation_id])
+        wrong_branch_filter = self.client.get(
+            "/api/v1/finance/recommendations?branch_id=1&status=REJECTED",
+            headers=self.headers("super_admin"),
+        )
+        self.assertEqual(wrong_branch_filter.status_code, 200)
+        self.assertEqual(wrong_branch_filter.json()["recommendations"], [])
+        history = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/activity",
+            headers=self.headers("super_admin"),
+        )
+        self.assertEqual([item["action"] for item in history.json()["activities"]], ["REJECTED"])
+        invalid_transition = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/complete",
+            headers=self.headers("super_admin"),
+        )
+        self.assertEqual(invalid_transition.status_code, 409)
+
+    def test_summary_calculations_and_date_filter(self):
+        response = self.client.get(
+            "/api/v1/finance/summary?branch_id=1&start_date=2026-01-01&end_date=2026-01-02",
+            headers=self.headers("branch_manager"),
+        )
+        self.assertEqual(response.status_code, 200)
+        summary = response.json()["summary"]
+        self.assertEqual(summary["revenue"], 1500)
+        self.assertEqual(summary["target"], 2400)
+        self.assertEqual(summary["expenses"], 250)
+        self.assertEqual(summary["net_after_expenses"], 1250)
+        self.assertEqual(summary["bookings"], 15)
+        self.assertEqual(summary["cancellations"], 1)
+        self.assertEqual(summary["branch_count"], 1)
+        self.assertEqual(summary["average_revenue_per_branch"], 1500)
+        self.assertEqual(summary["cancellation_rate_percent"], 100 / 15)
+        self.assertEqual(summary["remaining_target_gap"], 900)
+        self.assertEqual(summary["expense_categories"], [
+            {"category": "Rent", "amount": 200},
+            {"category": "Travel", "amount": 50},
+        ])
+
+    def test_category_filter_and_server_calculated_branch_trends(self):
+        summary_response = self.client.get(
+            "/api/v1/finance/summary?branch_id=1&category=Rent",
+            headers=self.headers("branch_manager"),
+        )
+        self.assertEqual(summary_response.status_code, 200, summary_response.text)
+        self.assertEqual(summary_response.json()["summary"]["expenses"], 200)
+        self.assertEqual(summary_response.json()["summary"]["expense_categories"], [{"category": "Rent", "amount": 200}])
+
+        branches_response = self.client.get(
+            "/api/v1/finance/branches?start_date=2026-01-01&end_date=2026-01-02&category=Rent",
+            headers=self.headers("super_admin"),
+        )
+        self.assertEqual(branches_response.status_code, 200, branches_response.text)
+        alpha = next(row for row in branches_response.json()["branches"] if row["branch_id"] == 1)
+        self.assertEqual(alpha["expenses"], 200)
+        self.assertAlmostEqual(alpha["target_achievement_percent"], 62.5)
+        self.assertEqual(alpha["remaining_target_gap"], 900)
+        self.assertAlmostEqual(alpha["cancellation_rate_percent"], 100 / 15)
+        self.assertEqual(alpha["net_after_expenses"], 1300)
+        self.assertEqual(alpha["performance_status"], "BELOW_TARGET")
+
+        trend_response = self.client.get(
+            "/api/v1/finance/trends?branch_id=1&category=Rent",
+            headers=self.headers("branch_manager"),
+        )
+        self.assertEqual(trend_response.status_code, 200, trend_response.text)
+        jan1 = next(row for row in trend_response.json()["trends"] if row["date"] == "2026-01-01")
+        self.assertEqual(jan1["expenses"], 200)
+        self.assertEqual(jan1["net_after_expenses"], 800)
+        self.assertEqual(trend_response.json()["revenue_change_percent"], -50)
+
+    def test_role_scopes_and_staff_denial(self):
+        owner = self.client.get("/api/v1/finance/branches", headers=self.headers("franchise_owner"))
+        self.assertEqual([row["branch_id"] for row in owner.json()["branches"]], [1])
+        manager = self.client.get("/api/v1/finance/branches", headers=self.headers("branch_manager"))
+        self.assertEqual([row["branch_id"] for row in manager.json()["branches"]], [1])
+        admin = self.client.get("/api/v1/finance/branches", headers=self.headers("super_admin"))
+        self.assertEqual({row["branch_id"] for row in admin.json()["branches"]}, {1, 2})
+        forbidden = self.client.get("/api/v1/finance/summary", headers=self.headers("staff"))
+        self.assertEqual(forbidden.status_code, 403)
+        forbidden_recommendations = self.client.get(
+            "/api/v1/finance/recommendations", headers=self.headers("staff")
+        )
+        self.assertEqual(forbidden_recommendations.status_code, 403)
+
+    def test_cross_scope_branch_filters_are_forbidden(self):
+        manager = self.client.get(
+            "/api/v1/finance/summary?branch_id=2", headers=self.headers("branch_manager")
+        )
+        owner = self.client.get(
+            "/api/v1/finance/summary?branch_id=2", headers=self.headers("franchise_owner")
+        )
+        self.assertEqual(manager.status_code, 403)
+        self.assertEqual(owner.status_code, 403)
+
+    def test_franchise_filter_is_role_scoped(self):
+        admin = self.client.get(
+            "/api/v1/finance/branches?franchise_id=1", headers=self.headers("super_admin")
+        )
+        self.assertEqual(admin.status_code, 200)
+        self.assertEqual([item["branch_id"] for item in admin.json()["branches"]], [1])
+        self.assertEqual(admin.json()["branches"][0]["franchise_name"], "One")
+        owner = self.client.get(
+            "/api/v1/finance/summary?franchise_id=2", headers=self.headers("franchise_owner")
+        )
+        manager = self.client.get(
+            "/api/v1/finance/trends?franchise_id=2", headers=self.headers("branch_manager")
+        )
+        self.assertEqual(owner.status_code, 403)
+        self.assertEqual(manager.status_code, 403)
+
+    def test_expense_category_and_date_filters(self):
+        response = self.client.get(
+            "/api/v1/finance/expenses?category=Rent&start_date=2026-01-01&end_date=2026-01-01",
+            headers=self.headers("super_admin"),
+        )
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()["expenses"]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["category"] == "Rent" for row in rows))
+
+    def test_trends_include_performance_and_expense_only_dates(self):
+        response = self.client.get("/api/v1/finance/trends", headers=self.headers("super_admin"))
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()["trends"]
+        self.assertEqual(
+            [row["date"] for row in rows],
+            ["2026-01-01", "2026-01-02", "2026-01-03"],
+        )
+        self.assertEqual(rows[0]["revenue"], 4000)
+        self.assertEqual(rows[0]["expenses"], 800)
+        self.assertEqual(rows[2]["revenue"], 0)
+        self.assertEqual(rows[2]["expenses"], 75)
+
+    def test_invalid_date_ranges_and_dates(self):
+        inverted = self.client.get(
+            "/api/v1/finance/summary?start_date=2026-01-02&end_date=2026-01-01",
+            headers=self.headers("super_admin"),
+        )
+        invalid = self.client.get(
+            "/api/v1/finance/trends?start_date=not-a-date",
+            headers=self.headers("super_admin"),
+        )
+        self.assertEqual(inverted.status_code, 422)
+        self.assertEqual(invalid.status_code, 422)
+
+    def test_empty_results_and_database_errors(self):
+        empty = self.client.get(
+            "/api/v1/finance/expenses?category=Missing", headers=self.headers("super_admin")
+        )
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(empty.json()["expenses"], [])
+
+        original_get_connection = routes_finance.get_connection
+        def fail_connection():
+            raise sqlite3.OperationalError("test database failure")
+
+        routes_finance.get_connection = fail_connection
+        try:
+            failed = self.client.get("/api/v1/finance/summary", headers=self.headers("super_admin"))
+        finally:
+            routes_finance.get_connection = original_get_connection
+        self.assertEqual(failed.status_code, 500)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+

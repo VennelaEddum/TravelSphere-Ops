@@ -4,11 +4,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
+from dotenv import load_dotenv
 
 # Ensure parent directory is on sys.path
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+
+# Load local configuration before importing auth and route modules. Existing
+# environment variables retain precedence, and secret values are never logged.
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 from database.create_tables import create_tables
 from database.seed_data import seed_data
@@ -17,6 +22,7 @@ from database.migrate_four_roles_hierarchy import migrate_database
 from database.migrate_milestone2_customer_marketing import migrate_milestone2
 from database.migrate_milestone2_phase1_foundation import migrate_milestone2_phase1_foundation
 from database.migrate_milestone2_phase2_tour_packages import migrate_tour_packages
+from database.migrate_module1_security import migrate_module1_security
 from database.db_connection import get_connection
 
 from datetime import datetime, date
@@ -24,7 +30,7 @@ from typing import Optional
 from fastapi import Header, HTTPException, status
 from backend.routes_auth import router as auth_router
 from backend.routes_admin import router as admin_router
-from backend.routes_data import router as data_router, get_auth_user
+from backend.routes_data import router as data_router, legacy_task_router, get_auth_user
 from backend.routes_customers import router as customers_router
 from backend.routes_marketing import router as marketing_router
 from backend.routes_notifications import router as notifications_router
@@ -36,6 +42,10 @@ from backend.services.travel_reminder_service import (
     stop_travel_reminder_scheduler,
     TravelReminderService
 )
+from backend.routes_finance import router as finance_router
+from backend.routes_workforce import router as workforce_router
+from database.migrate_module4_workforce import run_migration as run_module4_migration
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -48,6 +58,8 @@ async def lifespan(app: FastAPI):
         migrate_milestone2()
         migrate_milestone2_phase1_foundation()
         migrate_tour_packages()
+        migrate_module1_security()
+        run_module4_migration()
         print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, Milestone 2 Phase 1 & 2, and verified.")
     except Exception as e:
         print(f"Warning during DB startup migration: {e}")
@@ -68,21 +80,42 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Warning stopping reminder scheduler: {e}")
 
+_IS_PRODUCTION = os.getenv("ENVIRONMENT", "development").strip().lower() == "production"
+
 app = FastAPI(
     title="TRAVELSPHERE OPS – Smart Franchise Management & Performance Intelligence API",
     description="Enterprise REST API for TravelSphere Ops supporting four-role RBAC, franchise & branch level data isolation, customer engagement, and marketing intelligence.",
     version="2.1.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    # Interactive API docs are disabled in production deployments
+    docs_url=None if _IS_PRODUCTION else "/docs",
+    redoc_url=None if _IS_PRODUCTION else "/redoc",
+    openapi_url=None if _IS_PRODUCTION else "/openapi.json",
 )
 
-# CORS Middleware
+# CORS: only the configured front-end origins may call the API from a browser
+# (set CORS_ALLOWED_ORIGINS="https://app.example.com,https://admin.example.com" in .env).
+_DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    """Baseline hardening headers on every response (OWASP A02 - security misconfiguration)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith("/api"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 # Mount routes under both /api/v1 (recommended spec) and /api (standard fallback)
 for prefix in ["/api/v1", "/api"]:
@@ -95,6 +128,17 @@ for prefix in ["/api/v1", "/api"]:
     app.include_router(feedback_router, prefix=prefix)
     app.include_router(agent_router, prefix=prefix)
     app.include_router(offers_router, prefix=prefix)
+
+# The workforce router already contains the /api/v1/workforce prefix.
+app.include_router(workforce_router)
+
+# Keep the previous unversioned task URLs as compatibility adapters.
+app.include_router(legacy_task_router, prefix="/api")
+
+# Finance has its own /finance prefix and is intentionally available under both API roots.
+app.include_router(finance_router, prefix="/api/v1")
+app.include_router(finance_router, prefix="/api")
+
 
 @app.post("/api/v1/reminders/evaluate")
 @app.post("/api/reminders/evaluate")
@@ -114,7 +158,6 @@ def evaluate_travel_reminders(
         )
     ref_d = datetime.strptime(reference_date, "%Y-%m-%d").date() if reference_date else None
     return TravelReminderService.evaluate_reminders(reference_date=ref_d)
-
 @app.get("/")
 def root():
     return {

@@ -1,373 +1,92 @@
 from datetime import datetime
 from typing import Optional, List
-from fastapi import APIRouter, HTTPException, status, Header, Query
+from fastapi import APIRouter, HTTPException, Request, status, Header, Query
 from database.db_connection import get_connection
-from backend.auth_utils import decode_access_token
+from backend.security import authenticate
 from backend.schemas import (
     ChatRequest, ChatResponse, BookingCreate, BookingUpdate,
     TaskCreate, TaskUpdate
 )
+from backend.routes_workforce import (
+    TaskCreateRequest as WorkforceTaskCreateRequest,
+    TaskUpdateRequest as WorkforceTaskUpdateRequest,
+    create_task as create_workforce_task,
+    list_tasks as list_workforce_tasks,
+    update_task as update_workforce_task,
+)
 from backend.services.notification_service import NotificationService
 
 router = APIRouter(tags=["Data & Operations Intelligence"])
+legacy_task_router = APIRouter(tags=["Legacy task compatibility"])
 
 def get_auth_user(authorization: Optional[str] = Header(None)):
-    """Authenticate and extract user claims from Authorization header."""
-    if not authorization:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token required. Please sign in."
-        )
-    parts = authorization.split(" ")
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authorization token format."
-        )
-    token = parts[1]
-    
-    # Handle demo JWT tokens
-    if token.startswith("demo_jwt_token_"):
-        if "super_admin" in token:
-            return {"userId": 1, "role": "Super Admin", "franchiseId": None, "branchId": None}
-        elif "franchise_owner" in token:
-            return {"userId": 2, "role": "Franchise Owner", "franchiseId": 1, "branchId": None}
-        elif "branch_manager" in token or "franchise_manager" in token:
-            return {"userId": 3, "role": "Branch Manager", "franchiseId": 1, "branchId": 1}
-        elif "staff" in token:
-            return {"userId": 4, "role": "Staff", "franchiseId": 1, "branchId": 1}
-
-    payload = decode_access_token(token)
-    if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session expired or invalid token."
-        )
-    return payload
-
-# Helper function to query tasks with strict scoping
-def query_scoped_tasks(user_claims: dict, req_branch_id: Optional[int] = None, req_franchise_id: Optional[int] = None):
-    role = user_claims.get("role")
-    user_id = user_claims.get("userId")
-    user_branch_id = user_claims.get("branchId")
-    user_franchise_id = user_claims.get("franchiseId")
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    base_query = """
-        SELECT t.task_id, t.title, t.description, t.assigned_to, t.assigned_by,
-               t.branch_id, t.franchise_id, t.due_date, t.priority, t.status,
-               u.full_name as assignee_name, u.role as assignee_role,
-               b.branch_name, f.franchise_name
-        FROM tasks t
-        LEFT JOIN users u ON t.assigned_to = u.id
-        LEFT JOIN branches b ON t.branch_id = b.branch_id
-        LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
     """
+    Authenticate and extract the user's current claims from the Authorization header.
 
-    # 1. Staff Level Isolation: strictly own tasks only
-    if role == "Staff":
-        cursor.execute(base_query + " WHERE t.assigned_to = ? ORDER BY t.due_date ASC", (user_id,))
-        records = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-        return records, "Personal (Staff Level)"
+    Delegates to the central Module 1 verifier (backend/security.py): signed JWT only,
+    revocation and account-status checks, and role/franchise/branch reloaded from the
+    database. Unsigned "demo_jwt_token_*" strings are no longer accepted.
+    """
+    return authenticate(authorization)
 
-    # 2. Branch Manager Level Isolation: strictly own branch only
-    elif role == "Branch Manager":
-        if req_branch_id and req_branch_id != user_branch_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Branch Managers are restricted to their assigned branch (Branch #{user_branch_id})."
-            )
-        cursor.execute(base_query + " WHERE t.branch_id = ? ORDER BY t.due_date ASC", (user_branch_id,))
-        records = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-        return records, f"Branch Level (Branch #{user_branch_id})"
-
-    # 3. Franchise Owner Level Isolation: strictly own franchise only
-    elif role == "Franchise Owner":
-        if req_franchise_id and req_franchise_id != user_franchise_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Franchise Owners cannot access tasks outside their franchise (Franchise #{user_franchise_id})."
-            )
-        cursor.execute(base_query + " WHERE t.franchise_id = ? ORDER BY t.due_date ASC", (user_franchise_id,))
-        records = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-        return records, f"Franchise Level (Franchise #{user_franchise_id})"
-
-    # 4. Super Admin Level: Network-wide
-    elif role == "Super Admin":
-        query = base_query
-        params = []
-        if req_branch_id:
-            query += " WHERE t.branch_id = ?"
-            params.append(req_branch_id)
-        elif req_franchise_id:
-            query += " WHERE t.franchise_id = ?"
-            params.append(req_franchise_id)
-        query += " ORDER BY t.due_date ASC"
-        cursor.execute(query, tuple(params))
-        records = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-        return records, "Global Network (Super Admin)"
-
-    conn.close()
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized role.")
-
-@router.get("/workforce/tasks")
+@legacy_task_router.get("/workforce/tasks")
 def get_tasks(
     requested_branch_id: Optional[int] = Query(None),
     requested_franchise_id: Optional[int] = Query(None),
     authorization: Optional[str] = Header(None)
 ):
     user = get_auth_user(authorization)
-    records, scope = query_scoped_tasks(user, requested_branch_id, requested_franchise_id)
-    return {
-        "tasks": records,
-        "count": len(records),
-        "data_scope": scope,
-        "authorized_role": user.get("role")
-    }
-
-@router.post("/workforce/tasks", status_code=status.HTTP_201_CREATED)
-def create_task(payload: TaskCreate, authorization: Optional[str] = Header(None)):
-    """
-    Creates a new operational task with strict role-based scoping and assignment notifications:
-    - Super Admin: Can create and assign tasks across any franchise and branch.
-    - Franchise Owner: Can create and assign tasks strictly within their franchise.
-    - Branch Manager: Can create and assign tasks strictly within their branch.
-    - Staff: Forbidden (403) from creating or delegating tasks to others.
-    - Dispatches in-app notification to the assigned user via NotificationService.
-    """
-    user = get_auth_user(authorization)
-    role = user.get("role")
-    user_id = user.get("userId")
-    user_branch_id = user.get("branchId")
-    user_franchise_id = user.get("franchiseId")
-
-    if role == "Staff":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access Denied: Staff members cannot create or delegate tasks."
-        )
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    # Verify assignee user exists
-    cursor.execute("SELECT id, full_name, role, branch_id, franchise_id FROM users WHERE id = ?", (payload.assignedTo,))
-    assignee = cursor.fetchone()
-    if not assignee:
-        conn.close()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignee user not found.")
-
-    assignee_dict = dict(assignee)
-    task_branch_id = payload.branchId or assignee_dict.get("branch_id") or user_branch_id or 1
-    task_franchise_id = payload.franchiseId or assignee_dict.get("franchise_id") or user_franchise_id or 1
-
-    # Role tenant scoping check
-    if role == "Franchise Owner":
-        if task_franchise_id != user_franchise_id or assignee_dict.get("franchise_id") != user_franchise_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Cannot assign tasks outside your franchise (Franchise #{user_franchise_id})."
-            )
-    elif role == "Branch Manager":
-        if task_branch_id != user_branch_id or assignee_dict.get("branch_id") != user_branch_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Cannot assign tasks outside your branch (Branch #{user_branch_id})."
-            )
-
-    now_iso = datetime.now().isoformat()
-    cursor.execute("""
-        INSERT INTO tasks (
-            title, description, assigned_to, assigned_by,
-            branch_id, franchise_id, due_date, priority, status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        payload.title.strip(),
-        payload.description.strip() if payload.description else "",
-        payload.assignedTo,
-        user_id,
-        task_branch_id,
-        task_franchise_id,
-        payload.dueDate,
-        payload.priority or "Medium",
-        payload.status or "Pending",
-        now_iso
-    ))
-    new_task_id = cursor.lastrowid
-    conn.commit()
-
-    # Dispatch assignment notification to assigned user
-    NotificationService.send_to_user(
-        user_id=payload.assignedTo,
-        title=f"New Task Assigned: {payload.title.strip()}",
-        message=f"You have been assigned task '{payload.title.strip()}' (Priority: {payload.priority or 'Medium'}). Due: {payload.dueDate}.",
-        category="Operations",
-        priority=payload.priority or "Medium",
-        action_route="/workforce",
-        related_record_type="TASK",
-        related_record_id=new_task_id,
-        idempotency_key=f"task_assigned_{new_task_id}_{payload.assignedTo}"
+    return list_workforce_tasks(
+        status=None,
+        user=user,
+        requested_branch_id=requested_branch_id,
+        requested_franchise_id=requested_franchise_id,
     )
 
-    cursor.execute("""
-        SELECT t.*, u.full_name as assignee_name, u.role as assignee_role,
-               b.branch_name, f.franchise_name
-        FROM tasks t
-        LEFT JOIN users u ON t.assigned_to = u.id
-        LEFT JOIN branches b ON t.branch_id = b.branch_id
-        LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
-        WHERE t.task_id = ?
-    """, (new_task_id,))
-    created_task = dict(cursor.fetchone())
-    conn.close()
-    return created_task
-
-@router.put("/workforce/tasks/{task_id}")
-def update_task(task_id: int, payload: TaskUpdate, authorization: Optional[str] = Header(None)):
-    """
-    Updates a task with strict role scoping and notification dispatch on reassignment or status changes:
-    - Super Admin: Can update any task.
-    - Franchise Owner: Restricted to tasks within their franchise.
-    - Branch Manager: Restricted to tasks within their branch.
-    - Staff: Strictly can only update status of tasks assigned to themselves. Cannot reassign.
-    - If reassigned: Dispatches notification to new assignee.
-    - If status changed: Dispatches notification to task assigner / branch manager.
-    """
+@legacy_task_router.post("/workforce/tasks", status_code=status.HTTP_201_CREATED)
+def create_task(
+    payload: TaskCreate,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+):
     user = get_auth_user(authorization)
-    role = user.get("role")
-    user_id = user.get("userId")
-    user_branch_id = user.get("branchId")
-    user_franchise_id = user.get("franchiseId")
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,))
-    existing = cursor.fetchone()
-    if not existing:
-        conn.close()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
-
-    task = dict(existing)
-    prev_assigned_to = task["assigned_to"]
-    prev_status = task["status"]
-    task_branch_id = task["branch_id"]
-    task_franchise_id = task["franchise_id"]
-    assigned_by = task["assigned_by"]
-
-    # Role scoping checks
-    if role == "Staff":
-        if prev_assigned_to != user_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access Denied: Staff can only update their own assigned tasks."
-            )
-        if payload.assignedTo is not None and payload.assignedTo != user_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access Denied: Staff cannot reassign tasks to others."
-            )
-    elif role == "Branch Manager":
-        if task_branch_id != user_branch_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Cannot modify tasks outside Branch #{user_branch_id}."
-            )
-    elif role == "Franchise Owner":
-        if task_franchise_id != user_franchise_id:
-            conn.close()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Cannot modify tasks outside Franchise #{user_franchise_id}."
-            )
-
-    new_title = payload.title.strip() if payload.title is not None else task["title"]
-    new_desc = payload.description.strip() if payload.description is not None else task["description"]
-    new_assigned_to = payload.assignedTo if payload.assignedTo is not None else prev_assigned_to
-    new_due_date = payload.dueDate if payload.dueDate is not None else task["due_date"]
-    new_priority = payload.priority if payload.priority is not None else task["priority"]
-    new_status = payload.status if payload.status is not None else prev_status
-
-    cursor.execute("""
-        UPDATE tasks
-        SET title = ?, description = ?, assigned_to = ?, due_date = ?,
-            priority = ?, status = ?
-        WHERE task_id = ?
-    """, (
-        new_title, new_desc, new_assigned_to, new_due_date,
-        new_priority, new_status, task_id
-    ))
-    conn.commit()
-
-    # 1. Did reassignment occur?
-    if new_assigned_to != prev_assigned_to:
-        NotificationService.send_to_user(
-            user_id=new_assigned_to,
-            title=f"Task Reassigned: {new_title}",
-            message=f"Task '{new_title}' has been reassigned to you. Priority: {new_priority}, Due: {new_due_date}.",
-            category="Operations",
-            priority=new_priority,
-            action_route="/workforce",
-            related_record_type="TASK",
-            related_record_id=task_id,
-            idempotency_key=f"task_reassigned_{task_id}_{new_assigned_to}"
+    if user.get("role") not in {"Super Admin", "Franchise Owner", "Branch Manager"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only management roles can create tasks."
         )
+    workforce_payload = WorkforceTaskCreateRequest(
+        title=payload.title,
+        description=payload.description or "",
+        assignedTo=payload.assignedTo,
+        branchId=payload.branchId,
+        franchiseId=payload.franchiseId,
+        dueDate=payload.dueDate,
+        priority=payload.priority or "Medium",
+        status=payload.status or "Pending",
+    )
+    result = create_workforce_task(workforce_payload, request, user)
+    return result["task"]
 
-    # 2. Did status change?
-    if new_status.lower() != prev_status.lower():
-        status_msg = f"Task '{new_title}' status updated from '{prev_status}' to '{new_status}'."
-        if assigned_by and assigned_by != user_id:
-            NotificationService.send_to_user(
-                user_id=assigned_by,
-                title=f"Task Status Updated: {new_title}",
-                message=status_msg,
-                category="Operations",
-                priority="Medium",
-                action_route="/workforce",
-                related_record_type="TASK",
-                related_record_id=task_id,
-                idempotency_key=f"task_status_{task_id}_{prev_status.lower()}_{new_status.lower()}_user_{assigned_by}"
-            )
-        else:
-            NotificationService.create_notification(
-                title=f"Task Status Updated: {new_title}",
-                message=status_msg,
-                category="Operations",
-                priority="Medium",
-                target_role="Branch Manager",
-                branch_id=task_branch_id,
-                franchise_id=task_franchise_id,
-                action_route="/workforce",
-                related_record_type="TASK",
-                related_record_id=task_id,
-                idempotency_key=f"task_status_{task_id}_{prev_status.lower()}_{new_status.lower()}_bm_{task_branch_id}"
-            )
 
-    cursor.execute("""
-        SELECT t.*, u.full_name as assignee_name, u.role as assignee_role,
-               b.branch_name, f.franchise_name
-        FROM tasks t
-        LEFT JOIN users u ON t.assigned_to = u.id
-        LEFT JOIN branches b ON t.branch_id = b.branch_id
-        LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
-        WHERE t.task_id = ?
-    """, (task_id,))
-    updated_task = dict(cursor.fetchone())
-    conn.close()
-    return updated_task
+@legacy_task_router.put("/workforce/tasks/{task_id}")
+def update_task(
+    task_id: int,
+    payload: TaskUpdate,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+):
+    user = get_auth_user(authorization)
+    workforce_payload = WorkforceTaskUpdateRequest(
+        title=payload.title,
+        description=payload.description,
+        assignedTo=payload.assignedTo,
+        dueDate=payload.dueDate,
+        priority=payload.priority,
+        status=payload.status,
+    )
+    result = update_workforce_task(task_id, workforce_payload, request, user)
+    return result["task"]
 
 # Helper function to query bookings with strict scoping
 def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None, req_franchise_id: Optional[int] = None):
