@@ -383,6 +383,181 @@ def test_task_pool_scope_claim_and_conflict(isolated_client):
     assert claim_notifications == 1
 
 
+def test_staff_task_status_transitions_and_blocker_audit(isolated_client):
+    client, get_conn = isolated_client
+    mgr_mum = _login(client, "mgr_mum@test.demo")
+    staff_mum = _login(client, "staff_mum@test.demo")
+    created = client.post(
+        "/api/v1/workforce/tasks",
+        headers=mgr_mum,
+        json={
+            "title": "Status transition task",
+            "assigned_to": 104,
+            "branch_id": 1,
+            "franchise_id": 1,
+            "due_date": date.today().isoformat(),
+        },
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["task_id"]
+
+    started = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=staff_mum,
+        json={"status": "In Progress"},
+    )
+    assert started.status_code == 200, started.text
+    assert started.json()["status"] == "In Progress"
+
+    blocked = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=staff_mum,
+        json={"status": "Blocked", "status_note": "Waiting on client passport"},
+    )
+    assert blocked.status_code == 200, blocked.text
+    assert blocked.json()["status"] == "Blocked"
+
+    resumed = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=staff_mum,
+        json={"status": "In Progress"},
+    )
+    assert resumed.status_code == 200
+    completed = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=staff_mum,
+        json={"status": "Completed"},
+    )
+    assert completed.status_code == 200
+    assert completed.json()["completed_at"]
+    reopened = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=staff_mum,
+        json={"status": "Pending"},
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["completed_at"] is None
+
+    conn = get_conn()
+    blocked_notification = conn.execute(
+        """
+        SELECT title, message FROM notifications
+        WHERE related_record_type = 'TASK' AND related_record_id = ?
+          AND target_role = 'Branch Manager' AND title LIKE 'Task Blocked:%'
+        """,
+        (task_id,),
+    ).fetchone()
+    audit = conn.execute(
+        """
+        SELECT details FROM activity_logs
+        WHERE action = 'WORKFORCE_TASK_UPDATED' AND resource_id = ?
+          AND details LIKE '%Waiting on client passport%'
+        """,
+        (str(task_id),),
+    ).fetchone()
+    conn.close()
+    assert blocked_notification is not None
+    assert "Waiting on client passport" in blocked_notification["message"]
+    assert audit is not None
+
+
+def test_staff_reassignment_request_is_scoped_and_never_reassigns(isolated_client):
+    client, get_conn = isolated_client
+    mgr_mum = _login(client, "mgr_mum@test.demo")
+    staff_mum = _login(client, "staff_mum@test.demo")
+    staff_pun = _login(client, "staff_pun@test.demo")
+    created = client.post(
+        "/api/v1/workforce/tasks",
+        headers=mgr_mum,
+        json={
+            "title": "Reassignment request task",
+            "assigned_to": 104,
+            "branch_id": 1,
+            "franchise_id": 1,
+            "due_date": date.today().isoformat(),
+        },
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["task_id"]
+
+    requested = client.post(
+        f"/api/v1/workforce/tasks/{task_id}/request-reassignment",
+        headers=staff_mum,
+        json={"reason": "I am at capacity this week"},
+    )
+    assert requested.status_code == 200, requested.text
+
+    denied = client.post(
+        f"/api/v1/workforce/tasks/{task_id}/request-reassignment",
+        headers=staff_pun,
+        json={"reason": "Please give this to me"},
+    )
+    assert denied.status_code == 403
+
+    direct_reassignment = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=staff_mum,
+        json={"assigned_to": 105},
+    )
+    assert direct_reassignment.status_code == 403
+
+    conn = get_conn()
+    task = conn.execute(
+        "SELECT assigned_to FROM tasks WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    manager_notice = conn.execute(
+        """
+        SELECT message FROM notifications
+        WHERE related_record_type = 'TASK' AND related_record_id = ?
+          AND branch_id = 1 AND target_role = 'Branch Manager'
+          AND title LIKE 'Reassignment Requested:%'
+        """,
+        (task_id,),
+    ).fetchone()
+    reassignment_log = conn.execute(
+        """
+        SELECT details FROM activity_logs
+        WHERE action = 'WORKFORCE_REASSIGNMENT_REQUESTED' AND resource_id = ?
+        """,
+        (str(task_id),),
+    ).fetchone()
+    conn.execute(
+        """
+        UPDATE users SET is_active = 0
+        WHERE branch_id = 1
+          AND LOWER(REPLACE(COALESCE(role, ''), '_', ' ')) = 'branch manager'
+        """
+    )
+    conn.commit()
+    conn.close()
+    assert task["assigned_to"] == 104
+    assert manager_notice is not None
+    assert "Mumbai Staff" in manager_notice["message"]
+    assert "Reassignment request task" in manager_notice["message"]
+    assert "I am at capacity this week" in manager_notice["message"]
+    assert reassignment_log is not None
+
+    owner_fallback = client.post(
+        f"/api/v1/workforce/tasks/{task_id}/request-reassignment",
+        headers=staff_mum,
+        json={"reason": "Still need a different workload"},
+    )
+    assert owner_fallback.status_code == 200, owner_fallback.text
+    conn = get_conn()
+    owner_notice = conn.execute(
+        """
+        SELECT franchise_id FROM notifications
+        WHERE related_record_type = 'TASK' AND related_record_id = ?
+          AND franchise_id = 1 AND target_role = 'Franchise Owner'
+          AND title LIKE 'Reassignment Requested:%'
+        """,
+        (task_id,),
+    ).fetchone()
+    conn.close()
+    assert owner_notice is not None
+
+
 def test_task_migration_rebuild_preserves_rows_indexes_and_triggers(tmp_path):
     test_db = tmp_path / "task_migration.db"
     conn = sqlite3.connect(str(test_db))

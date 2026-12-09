@@ -228,6 +228,13 @@ export const WorkforceTasks = () => {
   const [reassignError, setReassignError] = useState('');
   const [updatingTaskIds, setUpdatingTaskIds] = useState(new Set());
   const [claimingTaskIds, setClaimingTaskIds] = useState(new Set());
+  const [blockingTask, setBlockingTask] = useState(null);
+  const [blockReason, setBlockReason] = useState('');
+  const [blockTaskError, setBlockTaskError] = useState('');
+  const [requestingReassignmentTask, setRequestingReassignmentTask] = useState(null);
+  const [reassignmentReason, setReassignmentReason] = useState('');
+  const [reassignmentError, setReassignmentError] = useState('');
+  const [isRequestingReassignment, setIsRequestingReassignment] = useState(false);
   const [taskFormError, setTaskFormError] = useState('');
   const [taskForm, setTaskForm] = useState({
     title: '',
@@ -906,9 +913,70 @@ export const WorkforceTasks = () => {
     }
   };
 
-  const handleTaskStatusUpdate = async (task) => {
-    const nextStatus = normalizeTaskStatus(task.status) === 'completed' ? 'In Progress' : 'Completed';
-    await persistTaskUpdate(task.task_id, { status: nextStatus }, `Task marked ${nextStatus.toLowerCase()}.`);
+  const handleTaskStatusUpdate = async (task, requestedStatus) => {
+    const nextStatus = requestedStatus || (
+      normalizeTaskStatus(task.status) === 'completed' ? 'In Progress' : 'Completed'
+    );
+    return persistTaskUpdate(task.task_id, { status: nextStatus }, `Task marked ${nextStatus.toLowerCase()}.`);
+  };
+
+  const openBlockTaskModal = (task) => {
+    setBlockingTask(task);
+    setBlockReason('');
+    setBlockTaskError('');
+  };
+
+  const handleBlockTask = async (event) => {
+    event.preventDefault();
+    const reason = blockReason.trim();
+    if (reason.length < 3) {
+      setBlockTaskError('Enter a short reason with at least 3 characters.');
+      return;
+    }
+
+    const result = await persistTaskUpdate(
+      blockingTask.task_id,
+      { status: 'Blocked', status_note: reason },
+      'Task blocked and reason recorded.'
+    );
+    if (result.ok) {
+      setBlockingTask(null);
+      setBlockReason('');
+    } else {
+      setBlockTaskError(result.error);
+    }
+  };
+
+  const openRequestReassignmentModal = (task) => {
+    setRequestingReassignmentTask(task);
+    setReassignmentReason('');
+    setReassignmentError('');
+    setTaskError('');
+  };
+
+  const handleRequestReassignment = async (event) => {
+    event.preventDefault();
+    const reason = reassignmentReason.trim();
+    if (reason.length < 3) {
+      setReassignmentError('Enter a reason with at least 3 characters.');
+      return;
+    }
+
+    setReassignmentError('');
+    setIsRequestingReassignment(true);
+    try {
+      const response = await api.post(
+        `/workforce/tasks/${requestingReassignmentTask.task_id}/request-reassignment`,
+        { reason }
+      );
+      setRequestingReassignmentTask(null);
+      setReassignmentReason('');
+      setTaskNotice(response.data?.message || 'Reassignment request sent to your manager.');
+    } catch (error) {
+      setReassignmentError(getApiErrorMessage(error, 'Could not send the reassignment request.'));
+    } finally {
+      setIsRequestingReassignment(false);
+    }
   };
 
   const handleClaimTask = async (task) => {
@@ -940,8 +1008,11 @@ export const WorkforceTasks = () => {
       await api.put(`/workforce/tasks/${taskId}`, payload);
       const refreshed = await loadTasks();
       setTaskNotice(refreshed ? successMessage : `${successMessage} The list could not be refreshed.`);
+      return { ok: true };
     } catch (error) {
-      setTaskError(getApiErrorMessage(error, 'Could not update this task.'));
+      const message = getApiErrorMessage(error, 'Could not update this task.');
+      setTaskError(message);
+      return { ok: false, error: message };
     } finally {
       setUpdatingTaskIds((current) => {
         const next = new Set(current);
@@ -1504,6 +1575,11 @@ export const WorkforceTasks = () => {
             </div>
           </div>
 
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <span className="font-semibold text-slate-700">Status guide:</span>
+            {' '}Pending (Not started) • In Progress (Active) • Blocked (Waiting on dependency) • Completed
+          </div>
+
           <div data-tour-id="tour-task-table">
             {loadingTasks || lookupsLoading ? (
               <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
@@ -1554,7 +1630,7 @@ export const WorkforceTasks = () => {
                       : statusKey === 'in progress'
                       ? 'info'
                       : statusKey === 'blocked'
-                      ? 'danger'
+                      ? 'warning'
                       : 'warning';
                     const isUpdating = updatingTaskIds.has(task.task_id);
                     return (
@@ -1591,7 +1667,7 @@ export const WorkforceTasks = () => {
                         </td>
                         <td className="px-4 py-3"><Badge variant={statusVariant} size="sm">{status}</Badge></td>
                         <td className="px-4 py-3">
-                          <div className="flex justify-end gap-2">
+                          <div className="flex flex-wrap justify-end gap-2">
                             {isStaff && activeTab === 'tasks' && !isTaskAssigned(task) && (
                               <Button
                                 type="button"
@@ -1615,17 +1691,96 @@ export const WorkforceTasks = () => {
                                 {isTaskAssigned(task) ? 'Reassign' : 'Assign'}
                               </Button>
                             )}
-                            {(!isStaff || activeTab === 'personal') && <Button
-                              type="button"
-                              variant={statusKey === 'completed' ? 'secondary' : 'primary'}
-                              size="sm"
-                              icon={CheckCircle2}
-                              onClick={() => handleTaskStatusUpdate(task)}
-                              loading={isUpdating}
-                              disabled={taskDataSource !== 'live'}
-                            >
-                              {statusKey === 'completed' ? 'Reopen' : 'Complete'}
-                            </Button>}
+                            {isStaff ? (
+                              isOwnTask && (
+                                <>
+                                  {statusKey === 'pending' && (
+                                    <Button
+                                      type="button"
+                                      variant="primary"
+                                      size="sm"
+                                      icon={Play}
+                                      onClick={() => handleTaskStatusUpdate(task, 'In Progress')}
+                                      loading={isUpdating}
+                                      disabled={taskDataSource !== 'live'}
+                                    >
+                                      Start Task
+                                    </Button>
+                                  )}
+                                  {statusKey === 'in progress' && (
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={() => openBlockTaskModal(task)}
+                                      disabled={isUpdating || taskDataSource !== 'live'}
+                                    >
+                                      Pause / Block
+                                    </Button>
+                                  )}
+                                  {statusKey === 'blocked' && (
+                                    <Button
+                                      type="button"
+                                      variant="primary"
+                                      size="sm"
+                                      icon={Play}
+                                      onClick={() => handleTaskStatusUpdate(task, 'In Progress')}
+                                      loading={isUpdating}
+                                      disabled={taskDataSource !== 'live'}
+                                    >
+                                      Resume
+                                    </Button>
+                                  )}
+                                  {statusKey === 'completed' ? (
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={() => handleTaskStatusUpdate(task, 'Pending')}
+                                      loading={isUpdating}
+                                      disabled={taskDataSource !== 'live'}
+                                    >
+                                      Reopen
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      icon={CheckCircle2}
+                                      onClick={() => handleTaskStatusUpdate(task, 'Completed')}
+                                      loading={isUpdating}
+                                      disabled={taskDataSource !== 'live'}
+                                    >
+                                      Complete
+                                    </Button>
+                                  )}
+                                  {statusKey !== 'completed' && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => openRequestReassignmentModal(task)}
+                                      disabled={isUpdating || taskDataSource !== 'live'}
+                                    >
+                                      Request Reassignment
+                                    </Button>
+                                  )}
+                                </>
+                              )
+                            ) : (
+                              <Button
+                                type="button"
+                                variant={statusKey === 'completed' ? 'secondary' : 'primary'}
+                                size="sm"
+                                icon={CheckCircle2}
+                                onClick={() => handleTaskStatusUpdate(task)}
+                                loading={isUpdating}
+                                disabled={taskDataSource !== 'live'}
+                              >
+                                {statusKey === 'completed' ? 'Reopen' : 'Complete'}
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1756,6 +1911,107 @@ export const WorkforceTasks = () => {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700"
                 />
               </div>
+            </form>
+          </Modal>
+
+          <Modal
+            isOpen={Boolean(blockingTask)}
+            onClose={() => setBlockingTask(null)}
+            title="Pause / Block Task"
+            subtitle={blockingTask?.title}
+            maxWidth="max-w-lg"
+            footer={
+              <>
+                <Button type="button" variant="secondary" size="sm" onClick={() => setBlockingTask(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  form="workforce-block-task-form"
+                  size="sm"
+                  loading={Boolean(blockingTask && updatingTaskIds.has(blockingTask.task_id))}
+                  disabled={blockReason.trim().length < 3}
+                >
+                  Set as Blocked
+                </Button>
+              </>
+            }
+          >
+            <form id="workforce-block-task-form" onSubmit={handleBlockTask} className="space-y-3">
+              {blockTaskError && (
+                <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {blockTaskError}
+                </p>
+              )}
+              <label htmlFor="workforce-block-reason" className="block text-xs font-semibold text-slate-700">
+                What is blocking this task?
+              </label>
+              <textarea
+                id="workforce-block-reason"
+                required
+                minLength={3}
+                maxLength={300}
+                rows={3}
+                value={blockReason}
+                onChange={(event) => setBlockReason(event.target.value)}
+                placeholder="For example: Waiting on client passport"
+                className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+            </form>
+          </Modal>
+
+          <Modal
+            isOpen={Boolean(requestingReassignmentTask)}
+            onClose={() => setRequestingReassignmentTask(null)}
+            title="Request Reassignment"
+            subtitle={requestingReassignmentTask?.title}
+            maxWidth="max-w-lg"
+            footer={
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setRequestingReassignmentTask(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  form="workforce-request-reassignment-form"
+                  size="sm"
+                  loading={isRequestingReassignment}
+                  disabled={reassignmentReason.trim().length < 3}
+                >
+                  Send Request
+                </Button>
+              </>
+            }
+          >
+            <form
+              id="workforce-request-reassignment-form"
+              onSubmit={handleRequestReassignment}
+              className="space-y-3"
+            >
+              {reassignmentError && (
+                <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {reassignmentError}
+                </p>
+              )}
+              <label htmlFor="workforce-reassignment-reason" className="block text-xs font-semibold text-slate-700">
+                Why do you need this task reassigned?
+              </label>
+              <textarea
+                id="workforce-reassignment-reason"
+                required
+                minLength={3}
+                maxLength={500}
+                rows={3}
+                value={reassignmentReason}
+                onChange={(event) => setReassignmentReason(event.target.value)}
+                placeholder="Describe the reason for your manager"
+                className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
             </form>
           </Modal>
 

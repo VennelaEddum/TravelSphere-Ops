@@ -80,6 +80,11 @@ class TaskUpdateRequest(BaseModel):
     dueDate: Optional[str] = None
     priority: Optional[str] = None
     status: Optional[str] = None
+    status_note: Optional[str] = Field(default=None, max_length=300)
+
+
+class TaskReassignmentRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
 
 
 class PunchRequest(BaseModel):
@@ -900,6 +905,9 @@ def update_task(
         new_due = requested_due if requested_due is not None else task["due_date"]
         new_prio = _normalize_priority(payload.priority) if payload.priority else task["priority"]
         new_status = _normalize_status(payload.status) if payload.status else task["status"]
+        status_note = (payload.status_note or "").strip() or None
+        if payload.status_note is not None and not status_note:
+            raise HTTPException(status_code=422, detail="status_note cannot be blank.")
         if new_prio not in {"Low", "Medium", "High", "Critical", "Urgent"}:
             raise HTTPException(status_code=422, detail="Invalid task priority.")
         if new_status not in {"Pending", "In Progress", "Completed", "Blocked"}:
@@ -918,10 +926,24 @@ def update_task(
             """
             UPDATE tasks
             SET title = ?, description = ?, assigned_to = ?, due_date = ?, priority = ?, status = ?,
-                updated_at = CURRENT_TIMESTAMP, completed_at = COALESCE(?, completed_at)
+                updated_at = CURRENT_TIMESTAMP,
+                completed_at = CASE
+                    WHEN ? = 'Completed' THEN COALESCE(completed_at, ?)
+                    ELSE NULL
+                END
             WHERE task_id = ?
             """,
-            (new_title, new_desc, new_assigned_to, new_due, new_prio, new_status, completed_at, task_id),
+            (
+                new_title,
+                new_desc,
+                new_assigned_to,
+                new_due,
+                new_prio,
+                new_status,
+                new_status,
+                completed_at,
+                task_id,
+            ),
         )
         conn.commit()
 
@@ -940,31 +962,16 @@ def update_task(
 
         if new_status.lower() != task["status"].lower():
             status_message = f"Task '{new_title}' status updated from '{task['status']}' to '{new_status}'."
-            assigned_by = task["assigned_by"]
-            if assigned_by and assigned_by != user.get("userId"):
-                NotificationService.send_to_user(
-                    user_id=assigned_by,
-                    title=f"Task Status Updated: {new_title}",
-                    message=status_message,
-                    category="Operations",
-                    priority="Medium",
-                    action_route="/workforce",
-                    related_record_type="TASK",
-                    related_record_id=task_id,
-                    idempotency_key=(
-                        f"task_status_{task_id}_{task['status'].lower()}_"
-                        f"{new_status.lower()}_user_{assigned_by}"
-                    ),
-                )
-            else:
-                NotificationService.create_notification(
-                    title=f"Task Status Updated: {new_title}",
-                    message=status_message,
-                    category="Operations",
-                    priority="Medium",
-                    target_role="Branch Manager",
+            if new_status == "Blocked":
+                if status_note:
+                    status_message += f" Reason: {status_note}"
+                NotificationService.send_to_branch(
                     branch_id=task["branch_id"],
-                    franchise_id=task["franchise_id"],
+                    target_role="Branch Manager",
+                    title=f"Task Blocked: {new_title}",
+                    message=status_message,
+                    category="Operations",
+                    priority="High",
                     action_route="/workforce",
                     related_record_type="TASK",
                     related_record_id=task_id,
@@ -973,12 +980,55 @@ def update_task(
                         f"{new_status.lower()}_bm_{task['branch_id']}"
                     ),
                 )
+            else:
+                assigned_by = task["assigned_by"]
+                if assigned_by and assigned_by != user.get("userId"):
+                    NotificationService.send_to_user(
+                        user_id=assigned_by,
+                        title=f"Task Status Updated: {new_title}",
+                        message=status_message,
+                        category="Operations",
+                        priority="Medium",
+                        action_route="/workforce",
+                        related_record_type="TASK",
+                        related_record_id=task_id,
+                        idempotency_key=(
+                            f"task_status_{task_id}_{task['status'].lower()}_"
+                            f"{new_status.lower()}_user_{assigned_by}"
+                        ),
+                    )
+                else:
+                    NotificationService.create_notification(
+                        title=f"Task Status Updated: {new_title}",
+                        message=status_message,
+                        category="Operations",
+                        priority="Medium",
+                        target_role="Branch Manager",
+                        branch_id=task["branch_id"],
+                        franchise_id=task["franchise_id"],
+                        action_route="/workforce",
+                        related_record_type="TASK",
+                        related_record_id=task_id,
+                        idempotency_key=(
+                            f"task_status_{task_id}_{task['status'].lower()}_"
+                            f"{new_status.lower()}_bm_{task['branch_id']}"
+                        ),
+                    )
+
+        audit_details = []
+        if payload.status is not None:
+            audit_details.append(f"status={new_status}")
+        if status_note:
+            audit_details.append(f"status_note={status_note}")
+        if new_assigned_to != task["assigned_to"]:
+            audit_details.append(f"assigned_to={new_assigned_to}")
 
         log_activity(
             "WORKFORCE_TASK_UPDATED",
             user=user,
             resource_type="task",
             resource_id=task_id,
+            details="; ".join(audit_details) or None,
             ip=client_ip(request),
         )
         updated = dict(conn.execute(
@@ -994,6 +1044,89 @@ def update_task(
             (task_id,),
         ).fetchone())
         return {**updated, "task": updated}
+    finally:
+        conn.close()
+
+
+@router.post("/tasks/{task_id}/request-reassignment")
+def request_task_reassignment(
+    task_id: int,
+    payload: TaskReassignmentRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_roles("Staff")),
+):
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(status_code=422, detail="reason must contain at least 3 characters.")
+
+    conn = get_connection()
+    try:
+        task = conn.execute(
+            """
+            SELECT t.task_id, t.title, t.assigned_to, t.branch_id, t.franchise_id,
+                   u.full_name AS staff_name
+            FROM tasks t
+            LEFT JOIN users u ON u.id = t.assigned_to
+            WHERE t.task_id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found.")
+        if task["assigned_to"] != user.get("userId"):
+            deny(user, "Only the current task assignee can request reassignment", "task", task_id)
+
+        branch_manager = conn.execute(
+            """
+            SELECT id FROM users
+            WHERE branch_id = ?
+              AND LOWER(REPLACE(COALESCE(role, ''), '_', ' ')) = 'branch manager'
+              AND (is_active IS NULL OR is_active = 1)
+            LIMIT 1
+            """,
+            (task["branch_id"],),
+        ).fetchone()
+        franchise_id = task["franchise_id"] or _get_branch_franchise_id(conn, task["branch_id"])
+        message = (
+            f"{task['staff_name'] or 'A staff member'} requested reassignment of "
+            f"'{task['title']}': {reason}"
+        )
+        notification = {
+            "title": f"Reassignment Requested: {task['title']}",
+            "message": message,
+            "category": "Operations",
+            "priority": "Medium",
+            "action_route": "/workforce",
+            "related_record_type": "TASK",
+            "related_record_id": task_id,
+        }
+        if branch_manager:
+            NotificationService.send_to_branch(
+                branch_id=task["branch_id"],
+                target_role="Branch Manager",
+                **notification,
+            )
+        elif franchise_id is not None:
+            NotificationService.send_to_franchise(
+                franchise_id=franchise_id,
+                target_role="Franchise Owner",
+                **notification,
+            )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot resolve a branch manager or franchise owner for this task.",
+            )
+
+        log_activity(
+            "WORKFORCE_REASSIGNMENT_REQUESTED",
+            user=user,
+            resource_type="task",
+            resource_id=task_id,
+            details=f"reason={reason}",
+            ip=client_ip(request),
+        )
+        return {"message": "Reassignment request sent.", "task_id": task_id}
     finally:
         conn.close()
 

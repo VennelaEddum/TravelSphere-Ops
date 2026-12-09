@@ -29,6 +29,7 @@ def test_module4_task_routes_are_registered_once():
         ("POST", "/api/v1/workforce/tasks"): "create_task",
         ("POST", "/api/v1/workforce/tasks/{task_id}/claim"): "claim_task",
         ("PUT", "/api/v1/workforce/tasks/{task_id}"): "update_task",
+        ("POST", "/api/v1/workforce/tasks/{task_id}/request-reassignment"): "request_task_reassignment",
         ("POST", "/api/v1/workforce/tasks/send-reminders"): "send_task_deadline_reminders",
     }
 
