@@ -43,8 +43,10 @@ class TaskCreateRequest(BaseModel):
     title: str = Field(min_length=2, max_length=160)
     description: Optional[str] = Field(default="", max_length=1000)
     assigned_to: Optional[int] = None
+    assignedTo: Optional[int] = None
     branch_id: Optional[int] = None
     due_date: Optional[str] = None
+    dueDate: Optional[str] = None
     priority: str = Field(default="Medium")
 
 
@@ -59,6 +61,13 @@ class TaskUpdateRequest(BaseModel):
 
 class PunchRequest(BaseModel):
     action: str
+
+
+def _role_key(raw_role: Optional[str]) -> str:
+    r = (normalize_role(raw_role) or raw_role or "").strip().lower().replace("_", " ")
+    if r == "franchise manager":
+        return "branch manager"
+    return r
 
 
 def _normalize_status(val: Optional[str]) -> str:
@@ -93,7 +102,7 @@ def list_staff(
     branch_id: Optional[int] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         sql = """
@@ -121,11 +130,11 @@ def list_staff(
         """
         params: List[Any] = []
 
-        if role == "super_admin":
+        if role == "super admin":
             if branch_id is not None:
                 sql += " AND u.branch_id = ?"
                 params.append(branch_id)
-        elif role == "franchise_owner":
+        elif role == "franchise owner":
             sql += " AND u.franchise_id = ?"
             params.append(user.get("franchiseId"))
             if branch_id is not None:
@@ -134,7 +143,7 @@ def list_staff(
                     deny(user, "Branch outside your franchise scope", "branch", branch_id)
                 sql += " AND u.branch_id = ?"
                 params.append(branch_id)
-        elif role == "branch_manager":
+        elif role == "branch manager":
             if branch_id is not None and branch_id != user.get("branchId"):
                 b_fran = _get_branch_franchise_id(conn, branch_id)
                 if not can_access_branch(user, branch_id, b_fran):
@@ -159,7 +168,7 @@ def update_staff_profile(
     request: Request,
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         target = conn.execute(
@@ -172,9 +181,9 @@ def update_staff_profile(
         is_self = target["id"] == user.get("userId")
         b_fran = _get_branch_franchise_id(conn, target["branch_id"]) or target["franchise_id"]
         allowed = (
-            role == "super_admin"
-            or (role == "franchise_owner" and can_access_franchise(user, b_fran))
-            or (role == "branch_manager" and can_access_branch(user, target["branch_id"], b_fran))
+            role == "super admin"
+            or (role == "franchise owner" and can_access_franchise(user, b_fran))
+            or (role == "branch manager" and can_access_branch(user, target["branch_id"], b_fran))
             or (is_self and payload.department is None and payload.shift_timing is None)
         )
         if not allowed:
@@ -222,7 +231,7 @@ def list_leaves(
     status: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         sql = """
@@ -241,12 +250,12 @@ def list_leaves(
         """
         params: List[Any] = []
 
-        if role == "super_admin":
+        if role == "super admin":
             pass
-        elif role == "franchise_owner":
+        elif role == "franchise owner":
             sql += " AND lr.franchise_id = ?"
             params.append(user.get("franchiseId"))
-        elif role == "branch_manager":
+        elif role == "branch manager":
             sql += " AND lr.branch_id = ?"
             params.append(user.get("branchId"))
         else:
@@ -349,6 +358,9 @@ def review_leave(
         if not leave:
             raise HTTPException(status_code=404, detail="Leave request not found")
 
+        if (leave["status"] or "").lower() != "pending":
+            raise HTTPException(status_code=400, detail=f"Leave request is already {leave['status']}")
+
         b_fran = _get_branch_franchise_id(conn, leave["branch_id"]) or leave["franchise_id"]
         if not can_access_branch(user, leave["branch_id"], b_fran):
             deny(user, "Cannot review leave request outside your authorized branch/franchise", "leave_request", leave_id)
@@ -404,7 +416,7 @@ def list_tasks(
     status: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         sql = """
@@ -424,12 +436,12 @@ def list_tasks(
         """
         params: List[Any] = []
 
-        if role == "super_admin":
+        if role == "super admin":
             pass
-        elif role == "franchise_owner":
+        elif role == "franchise owner":
             sql += " AND t.franchise_id = ?"
             params.append(user.get("franchiseId"))
-        elif role == "branch_manager":
+        elif role == "branch manager":
             sql += " AND t.branch_id = ?"
             params.append(user.get("branchId"))
         else:
@@ -448,16 +460,34 @@ def list_tasks(
 
 
 @router.post("/tasks")
+
+def _validate_assignee_scope(conn, assignee_id: int, franchise_id: int | None, branch_id: int | None, actor_role: str) -> None:
+    row = conn.execute(
+        "SELECT id, role, franchise_id, branch_id, is_active FROM users WHERE id = ?",
+        (assignee_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Assigned user not found")
+    if row["is_active"] is not None and int(row["is_active"]) == 0:
+        raise HTTPException(status_code=400, detail="Cannot assign tasks to an inactive user")
+    if _role_key(actor_role) != "super admin":
+        if franchise_id is not None and row["franchise_id"] is not None and int(row["franchise_id"]) != int(franchise_id):
+            raise HTTPException(status_code=403, detail="Cannot assign task to a user outside your franchise")
+        if branch_id is not None and row["branch_id"] is not None and int(row["branch_id"]) != int(branch_id):
+            raise HTTPException(status_code=403, detail="Cannot assign task to a user outside your branch")
+
+
 def create_task(
     payload: TaskCreateRequest,
     request: Request,
     user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
 ):
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         target_branch_id = payload.branch_id if payload.branch_id is not None else user.get("branchId")
-        assignee_id = payload.assigned_to
+        assignee_id = payload.assigned_to if payload.assigned_to is not None else payload.assignedTo
+        due_dt = payload.due_date or payload.dueDate
 
         if assignee_id is not None:
             assignee = conn.execute(
@@ -470,7 +500,7 @@ def create_task(
                 target_branch_id = assignee["branch_id"]
 
         b_fran = _get_branch_franchise_id(conn, target_branch_id) or user.get("franchiseId")
-        if role != "super_admin" and not can_access_branch(user, target_branch_id, b_fran):
+        if role != "super admin" and not can_access_branch(user, target_branch_id, b_fran):
             deny(user, "Cannot assign tasks outside your authorized branch/franchise", "task", target_branch_id)
 
         norm_prio = _normalize_priority(payload.priority)
@@ -487,7 +517,7 @@ def create_task(
                 user.get("userId"),
                 target_branch_id,
                 b_fran,
-                payload.due_date,
+                due_dt,
                 norm_prio,
             ),
         )
@@ -527,7 +557,7 @@ def update_task(
     request: Request,
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         task = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
@@ -536,8 +566,8 @@ def update_task(
 
         is_assignee = task["assigned_to"] == user.get("userId")
         b_fran = _get_branch_franchise_id(conn, task["branch_id"]) or task["franchise_id"]
-        is_manager_in_scope = role == "super_admin" or (
-            role in {"franchise_owner", "branch_manager"} and can_access_branch(user, task["branch_id"], b_fran)
+        is_manager_in_scope = role == "super admin" or (
+            role in {"franchise owner", "branch manager"} and can_access_branch(user, task["branch_id"], b_fran)
         )
 
         if not (is_manager_in_scope or is_assignee):
@@ -583,7 +613,7 @@ def list_attendance(
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     target_date = work_date or date.today().isoformat()
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         sql = """
@@ -599,12 +629,12 @@ def list_attendance(
         """
         params: List[Any] = [target_date]
 
-        if role == "super_admin":
+        if role == "super admin":
             pass
-        elif role == "franchise_owner":
+        elif role == "franchise owner":
             sql += " AND al.franchise_id = ?"
             params.append(user.get("franchiseId"))
-        elif role == "branch_manager":
+        elif role == "branch manager":
             sql += " AND al.branch_id = ?"
             params.append(user.get("branchId"))
         else:
@@ -683,23 +713,23 @@ def workforce_agent_analyze(
     question: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
 ):
-    role = normalize_role(user.get("role"))
+    role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         scoped_branch_id = branch_id
         scoped_franchise_id = user.get("franchiseId")
 
-        if role == "branch_manager":
+        if role == "branch manager":
             if branch_id is not None and branch_id != user.get("branchId"):
                 b_fran = _get_branch_franchise_id(conn, branch_id)
                 if not can_access_branch(user, branch_id, b_fran):
                     deny(user, "Cannot analyze workload for another branch", "branch", branch_id)
             scoped_branch_id = user.get("branchId")
-        elif role == "franchise_owner" and branch_id is not None:
+        elif role == "franchise owner" and branch_id is not None:
             b_fran = _get_branch_franchise_id(conn, branch_id)
             if not can_access_branch(user, branch_id, b_fran):
                 deny(user, "Cannot analyze workload outside your franchise", "branch", branch_id)
-        elif role == "super_admin":
+        elif role == "super admin":
             scoped_franchise_id = None if branch_id is None else _get_branch_franchise_id(conn, branch_id)
 
         result = analyze_branch_workload(

@@ -27,7 +27,7 @@ def analyze_branch_workload(
         SELECT COUNT(*) AS active_staff
         FROM users u
         WHERE {' AND '.join(where_clauses)}
-          AND LOWER(COALESCE(u.role, '')) IN ('staff', 'branch_manager', 'manager')
+          AND LOWER(COALESCE(u.role, '')) IN ('staff', 'branch manager', 'branch_manager', 'manager')
         """,
         params,
     ).fetchone()
@@ -155,3 +155,4 @@ def _gemini_summary_or_fallback(summary: str, recommendation: str, question: Opt
             return text or fallback
     except Exception:
         return fallback
+

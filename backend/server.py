@@ -153,6 +153,7 @@ def evaluate_travel_reminders(
 # Mount routes under both /api/v1 (recommended spec) and /api (standard fallback)
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
+app.include_router(workforce_router, prefix="/api/v1")
 app.include_router(data_router, prefix="/api/v1")
 app.include_router(finance_router, prefix="/api/v1")
 

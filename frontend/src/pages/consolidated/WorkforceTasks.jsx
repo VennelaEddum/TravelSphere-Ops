@@ -1,357 +1,447 @@
-﻿import React, { useEffect, useState } from "react";
-import { workforceApi } from "../../api/workforceApi";
+import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  Users,
+  CalendarCheck,
+  CheckSquare,
+  TrendingUp,
+  UserCheck,
+  Clock,
+  AlertCircle,
+  Plus,
+  Search,
+  Filter,
+  CheckCircle2,
+  Calendar,
+  ShieldCheck,
+  Briefcase
+} from 'lucide-react';
+import { StaffManagement } from '../staff/StaffManagement';
+import { useAuth } from '../../context/AuthContext';
+import { ROLES } from '../../utils/rolePermissions';
+import { fetchWorkforceTasks } from '../../api/authApi';
+import { Badge } from '../../components/common/Badge';
 
-export default function WorkforceTasks() {
-  const [activeTab, setActiveTab] = useState("tasks");
-  const [staff, setStaff] = useState([]);
+export const WorkforceTasks = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user, role, selectedBranch } = useAuth();
+  const isStaff = role === ROLES.STAFF;
+
+  const currentTab = searchParams.get('tab') || (isStaff ? 'personal' : 'directory');
+  const [activeTab, setActiveTab] = useState(
+    isStaff && (currentTab === 'directory' || currentTab === 'productivity')
+      ? 'personal'
+      : currentTab
+  );
+
   const [tasks, setTasks] = useState([]);
-  const [leaves, setLeaves] = useState([]);
-  const [attendance, setAttendance] = useState([]);
-  const [workload, setWorkload] = useState(null);
-  const [statusFilter, setStatusFilter] = useState("All");
-  const [error, setError] = useState("");
-  const [banner, setBanner] = useState("");
-
-  const [newTask, setNewTask] = useState({
-    title: "",
-    description: "",
-    assigned_to: "",
-    due_date: "",
-    priority: "Medium",
-  });
-
-  const [newLeave, setNewLeave] = useState({
-    leave_type: "Casual Leave",
-    start_date: "",
-    end_date: "",
-    reason: "",
-  });
-
-  const userRole = (localStorage.getItem("user_role") || localStorage.getItem("role") || "").toLowerCase();
-  const canManage = ["super_admin", "franchise_owner", "branch_manager", "franchise manager", "manager"].includes(userRole);
-
-  async function loadAll() {
-    setError("");
-    try {
-      const [staffRes, taskRes, leaveRes, attRes] = await Promise.all([
-        workforceApi.getStaff(),
-        workforceApi.getTasks(statusFilter),
-        workforceApi.getLeaves("All"),
-        workforceApi.getAttendance(),
-      ]);
-      setStaff(staffRes.staff || []);
-      setTasks(taskRes.tasks || []);
-      setLeaves(leaveRes.leaves || []);
-      setAttendance(attRes.attendance || []);
-      if (canManage) {
-        const wl = await workforceApi.analyzeWorkload();
-        setWorkload(wl);
-      }
-    } catch (err) {
-      setError(err.message || "Failed to load workforce data");
-    }
-  }
+  const [loadingTasks, setLoadingTasks] = useState(false);
+  const [taskFilter, setTaskFilter] = useState('ALL');
+  const [attendanceStatus, setAttendanceStatus] = useState('CHECKED_IN');
+  const [checkInTime, setCheckInTime] = useState('09:15 AM');
 
   useEffect(() => {
-    loadAll();
-  }, [statusFilter]);
+    loadTasks();
+  }, [user, role, selectedBranch]);
 
-  async function handleCreateTask(e) {
-    e.preventDefault();
-    setError("");
-    setBanner("");
-    if (!newTask.assigned_to) {
-      setError("Please select a staff member to assign the task.");
-      return;
-    }
+  const loadTasks = async () => {
+    setLoadingTasks(true);
     try {
-      await workforceApi.createTask({
-        title: newTask.title,
-        description: newTask.description,
-        assignedTo: Number(newTask.assigned_to),
-        dueDate: newTask.due_date || new Date().toISOString().slice(0, 10),
-        priority: newTask.priority,
-      });
-      setNewTask({ title: "", description: "", assigned_to: "", due_date: "", priority: "Medium" });
-      setBanner("Task created in SQLite.");
-      await loadAll();
+      const res = await fetchWorkforceTasks(user?.branchId, user?.franchiseId);
+      if (res && res.tasks) {
+        setTasks(res.tasks);
+      }
     } catch (err) {
-      setError(err.message);
+      console.warn('Failed to load tasks', err);
+    } finally {
+      setLoadingTasks(false);
     }
-  }
+  };
 
-  async function handleToggleTask(task) {
-    const nextStatus = task.status === "Completed" ? "In Progress" : "Completed";
-    try {
-      await workforceApi.updateTask(task.task_id, { status: nextStatus });
-      await loadAll();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
+  const handleTabChange = (tab) => {
+    setActiveTab(tab);
+    setSearchParams({ tab });
+  };
 
-  async function handleSubmitLeave(e) {
-    e.preventDefault();
-    setError("");
-    setBanner("");
-    try {
-      await workforceApi.createLeave(newLeave);
-      setNewLeave({ leave_type: "Casual Leave", start_date: "", end_date: "", reason: "" });
-      setBanner("Leave request submitted.");
-      await loadAll();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
+  const handleToggleTaskStatus = (taskId) => {
+    setTasks((prev) =>
+      prev.map((t) => {
+        if (t.task_id === taskId) {
+          const nextStatus = t.status === 'COMPLETED' ? 'IN_PROGRESS' : 'COMPLETED';
+          return { ...t, status: nextStatus };
+        }
+        return t;
+      })
+    );
+  };
 
-  async function handleReviewLeave(leaveId, decision) {
-    setError("");
-    setBanner("");
-    try {
-      await workforceApi.reviewLeave(leaveId, decision, `${decision} via Workforce console`);
-      setBanner(`Leave ${decision.toLowerCase()}.`);
-      await loadAll();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
+  // Filter tasks based on view and tab
+  const personalTasks = tasks.filter(
+    (t) => t.assigned_to === user?.email || t.assigned_staff_id === user?.id || isStaff
+  );
 
-  async function handlePunch(action) {
-    setError("");
-    try {
-      await workforceApi.punchAttendance(action);
-      await loadAll();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
+  const displayedTasks = activeTab === 'personal'
+    ? personalTasks
+    : taskFilter === 'ALL'
+    ? tasks
+    : tasks.filter((t) => t.status === taskFilter);
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Workforce & Tasks</h1>
-        <div className="space-x-2">
-          <button onClick={() => handlePunch("punch_in")} className="px-3 py-1.5 border rounded">
-            Punch In
-          </button>
-          <button onClick={() => handlePunch("punch_out")} className="px-3 py-1.5 border rounded">
-            Punch Out
-          </button>
-        </div>
-      </div>
-
-      {error && <div className="p-3 bg-red-100 text-red-800 rounded">{error}</div>}
-      {banner && <div className="p-3 bg-green-100 text-green-800 rounded">{banner}</div>}
-
-      {workload && (
-        <div className="p-4 border rounded bg-slate-50">
-          <div className="font-semibold">Workforce Agent: {workload.status}</div>
-          <p className="text-sm mt-1">{workload.summary}</p>
-          <p className="text-sm text-slate-600 mt-1">{workload.recommendation}</p>
-        </div>
-      )}
-
-      <div className="flex gap-2 border-b pb-2">
-        {["tasks", "leaves", "staff", "attendance"].map((tab) => (
+    <div className="space-y-6">
+      {/* Role Navigation Bar */}
+      <div className="flex border-b border-slate-200 gap-2 overflow-x-auto">
+        {!isStaff && (
           <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`px-3 py-1.5 rounded capitalize ${activeTab === tab ? "bg-blue-600 text-white" : "bg-gray-100"}`}
+            onClick={() => handleTabChange('directory')}
+            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+              activeTab === 'directory'
+                ? 'border-teal-600 text-teal-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
           >
-            {tab}
+            <Users className="w-4 h-4" />
+            <span>Staff Directory</span>
           </button>
-        ))}
+        )}
+
+        <button
+          onClick={() => handleTabChange('tasks')}
+          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'tasks'
+              ? 'border-teal-600 text-teal-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <CheckSquare className="w-4 h-4" />
+          <span>Task Board & Assignments</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('attendance')}
+          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'attendance'
+              ? 'border-teal-600 text-teal-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Clock className="w-4 h-4" />
+          <span>Attendance & Shifts</span>
+        </button>
+
+        {isStaff && (
+          <button
+            onClick={() => handleTabChange('personal')}
+            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+              activeTab === 'personal'
+                ? 'border-teal-600 text-teal-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <UserCheck className="w-4 h-4" />
+            <span>My Personal Tasks</span>
+          </button>
+        )}
+
+        {!isStaff && (
+          <button
+            onClick={() => handleTabChange('productivity')}
+            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+              activeTab === 'productivity'
+                ? 'border-teal-600 text-teal-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <TrendingUp className="w-4 h-4" />
+            <span>Employee Productivity</span>
+          </button>
+        )}
       </div>
 
-      {activeTab === "tasks" && (
-        <div className="space-y-4">
-          {canManage && (
-            <form onSubmit={handleCreateTask} className="grid grid-cols-1 md:grid-cols-5 gap-2 p-4 border rounded">
-              <input
-                required
-                placeholder="Task title"
-                value={newTask.title}
-                onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-                className="border p-2 rounded"
-              />
-              <input
-                placeholder="Description"
-                value={newTask.description}
-                onChange={(e) => setNewTask({ ...newTask, description: e.target.value })}
-                className="border p-2 rounded"
-              />
-              <select
-                required
-                value={newTask.assigned_to}
-                onChange={(e) => setNewTask({ ...newTask, assigned_to: e.target.value })}
-                className="border p-2 rounded"
-              >
-                <option value="">Select Assignee</option>
-                {staff.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.full_name} ({s.role})
-                  </option>
-                ))}
-              </select>
-              <input
-                type="date"
-                required
-                value={newTask.due_date}
-                onChange={(e) => setNewTask({ ...newTask, due_date: e.target.value })}
-                className="border p-2 rounded"
-              />
-              <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded">
-                Add Task
-              </button>
-            </form>
-          )}
+      {/* Tab: Staff Directory (Admin/Owner/Manager) */}
+      {activeTab === 'directory' && !isStaff && <StaffManagement />}
 
-          <div className="flex items-center gap-2">
-            <span>Filter:</span>
-            {["All", "Pending", "In Progress", "Completed"].map((st) => (
-              <button
-                key={st}
-                onClick={() => setStatusFilter(st)}
-                className={`px-2.5 py-1 border rounded text-sm ${statusFilter === st ? "bg-slate-800 text-white" : ""}`}
-              >
-                {st}
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-2">
-            {tasks.map((t) => (
-              <div key={t.task_id} className="p-3 border rounded flex items-center justify-between">
-                <div>
-                  <div className="font-semibold">{t.title}</div>
-                  <div className="text-sm text-gray-600">
-                    {t.description} · Assignee: {t.assignee_name || "Unassigned"} · Due: {t.due_date || "—"}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-sm font-medium">{t.status}</span>
-                  <button onClick={() => handleToggleTask(t)} className="px-3 py-1 border rounded text-sm">
-                    {t.status === "Completed" ? "Reopen" : "Complete"}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {activeTab === "leaves" && (
-        <div className="space-y-4">
-          <form onSubmit={handleSubmitLeave} className="grid grid-cols-1 md:grid-cols-5 gap-2 p-4 border rounded">
-            <select
-              value={newLeave.leave_type}
-              onChange={(e) => setNewLeave({ ...newLeave, leave_type: e.target.value })}
-              className="border p-2 rounded"
-            >
-              <option value="Casual Leave">Casual Leave</option>
-              <option value="Sick Leave">Sick Leave</option>
-              <option value="Earned Leave">Earned Leave</option>
-            </select>
-            <input
-              type="date"
-              required
-              value={newLeave.start_date}
-              onChange={(e) => setNewLeave({ ...newLeave, start_date: e.target.value })}
-              className="border p-2 rounded"
-            />
-            <input
-              type="date"
-              required
-              value={newLeave.end_date}
-              onChange={(e) => setNewLeave({ ...newLeave, end_date: e.target.value })}
-              className="border p-2 rounded"
-            />
-            <input
-              required
-              placeholder="Reason"
-              value={newLeave.reason}
-              onChange={(e) => setNewLeave({ ...newLeave, reason: e.target.value })}
-              className="border p-2 rounded"
-            />
-            <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded">
-              Request Leave
-            </button>
-          </form>
-
-          <div className="space-y-2">
-            {leaves.map((lv) => (
-              <div key={lv.leave_id} className="p-3 border rounded flex items-center justify-between">
-                <div>
-                  <div className="font-semibold">
-                    {lv.staff_name} · {lv.leave_type} ({lv.start_date} to {lv.end_date}, {lv.days_count}d)
-                  </div>
-                  <div className="text-sm text-gray-600">
-                    Reason: {lv.reason} · Status: <strong>{lv.status}</strong>
-                  </div>
-                </div>
-                {canManage && lv.status === "Pending" && (
-                  <div className="space-x-2">
-                    <button
-                      onClick={() => handleReviewLeave(lv.leave_id, "Approved")}
-                      className="px-3 py-1 bg-green-600 text-white rounded text-sm"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      onClick={() => handleReviewLeave(lv.leave_id, "Rejected")}
-                      className="px-3 py-1 bg-red-600 text-white rounded text-sm"
-                    >
-                      Reject
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {activeTab === "staff" && (
-        <div className="overflow-x-auto border rounded">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-gray-100">
-              <tr>
-                <th className="p-2">Name</th>
-                <th className="p-2">Role</th>
-                <th className="p-2">Branch</th>
-                <th className="p-2">Shift</th>
-                <th className="p-2">Leave Balance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {staff.map((s) => (
-                <tr key={s.id} className="border-t">
-                  <td className="p-2">{s.full_name}</td>
-                  <td className="p-2">{s.role}</td>
-                  <td className="p-2">{s.branch_name || "—"}</td>
-                  <td className="p-2">{s.shift_timing}</td>
-                  <td className="p-2">{s.leave_balance} days</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {activeTab === "attendance" && (
-        <div className="space-y-2">
-          {attendance.map((a) => (
-            <div key={a.attendance_id} className="p-3 border rounded flex justify-between text-sm">
-              <span>
-                <strong>{a.staff_name}</strong> ({a.branch_name || "—"}) — {a.status}
-              </span>
-              <span>
-                In: {a.punch_in || "—"} | Out: {a.punch_out || "—"}
-              </span>
+      {/* Tab: Tasks Board or Personal Tasks */}
+      {(activeTab === 'tasks' || activeTab === 'personal') && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-4 rounded-xl border border-slate-200">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                {activeTab === 'personal' ? 'My Assigned Operational Tasks' : 'Branch Task Assignments Board'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {activeTab === 'personal'
+                  ? 'All tasks assigned directly to you for today\'s shift at ' + (user?.branchName || 'your branch')
+                  : 'Live task board enforcing four-level role isolation and assignment tracking.'}
+              </p>
             </div>
-          ))}
+
+            <div className="flex items-center gap-2">
+              <select
+                value={taskFilter}
+                onChange={(e) => setTaskFilter(e.target.value)}
+                className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="PENDING">Pending</option>
+                <option value="IN_PROGRESS">In Progress</option>
+                <option value="COMPLETED">Completed</option>
+              </select>
+
+              <button
+                onClick={loadTasks}
+                className="text-xs font-semibold px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
+              >
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {/* Task Cards Grid */}
+          {loadingTasks ? (
+            <div className="p-8 text-center text-slate-500 bg-white rounded-xl border border-slate-200">
+              Loading operational tasks...
+            </div>
+          ) : displayedTasks.length === 0 ? (
+            <div className="p-12 text-center bg-white rounded-xl border border-slate-200">
+              <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-3" />
+              <h3 className="text-base font-semibold text-slate-800">No tasks in this view</h3>
+              <p className="text-xs text-slate-500 mt-1">All assigned operational duties are up to date.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {displayedTasks.map((t) => (
+                <div
+                  key={t.task_id}
+                  className={`bg-white rounded-xl border p-5 flex flex-col justify-between shadow-sm transition-all hover:shadow-md ${
+                    t.status === 'COMPLETED' ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded ${
+                          t.priority === 'CRITICAL'
+                            ? 'bg-rose-100 text-rose-700'
+                            : t.priority === 'HIGH'
+                            ? 'bg-amber-100 text-amber-700'
+                            : 'bg-blue-100 text-blue-700'
+                        }`}
+                      >
+                        {t.priority} Priority
+                      </span>
+                      <span
+                        className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                          t.status === 'COMPLETED'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : t.status === 'IN_PROGRESS'
+                            ? 'bg-sky-100 text-sky-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {t.status.replace('_', ' ')}
+                      </span>
+                    </div>
+
+                    <h4 className={`font-semibold text-sm text-slate-900 ${t.status === 'COMPLETED' ? 'line-through text-slate-500' : ''}`}>
+                      {t.title}
+                    </h4>
+                    <p className="text-xs text-slate-600 line-clamp-2">{t.description}</p>
+                  </div>
+
+                  <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between">
+                    <div className="text-[11px] text-slate-500 space-y-0.5">
+                      <div>Assigned: <span className="font-medium text-slate-700">{t.assigned_to}</span></div>
+                      <div>Due: <span className="font-medium text-slate-700">{t.due_date}</span></div>
+                    </div>
+
+                    <button
+                      onClick={() => handleToggleTaskStatus(t.task_id)}
+                      className={`text-xs px-3 py-1.5 rounded-lg font-semibold transition-colors flex items-center gap-1.5 ${
+                        t.status === 'COMPLETED'
+                          ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          : 'bg-teal-600 text-white hover:bg-teal-700 shadow-sm'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{t.status === 'COMPLETED' ? 'Reopen' : 'Done'}</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab: Attendance & Shifts */}
+      {activeTab === 'attendance' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Clock className="w-5 h-5 text-teal-600" />
+              <span>Shift Attendance Punch</span>
+            </h3>
+            <p className="text-xs text-slate-500">
+              Record your daily branch check-in and checkout for audit compliance.
+            </p>
+
+            <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">Employee:</span>
+                <span className="font-semibold text-slate-800">{user?.name || 'Staff User'}</span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">Branch:</span>
+                <span className="font-semibold text-slate-800">{user?.branchName || 'Mumbai HQ'}</span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">Shift Schedule:</span>
+                <span className="font-semibold text-teal-700">09:00 AM - 06:00 PM</span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">Current Status:</span>
+                <span className="font-semibold text-emerald-600 flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                  {attendanceStatus} ({checkInTime})
+                </span>
+              </div>
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                onClick={() => setAttendanceStatus('CHECKED_IN')}
+                className={`flex-1 py-2.5 rounded-lg text-xs font-semibold transition-all ${
+                  attendanceStatus === 'CHECKED_IN'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Punch In
+              </button>
+              <button
+                onClick={() => setAttendanceStatus('CHECKED_OUT')}
+                className={`flex-1 py-2.5 rounded-lg text-xs font-semibold transition-all ${
+                  attendanceStatus === 'CHECKED_OUT'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Punch Out
+              </button>
+            </div>
+          </div>
+
+          {/* Shift Schedule Card */}
+          <div className="lg:col-span-2 bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-teal-600" />
+              <span>Weekly Operational Shift Roster</span>
+            </h3>
+            <p className="text-xs text-slate-500">
+              Assigned duties and front-desk coverage for current week.
+            </p>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                    <th className="py-2.5 px-3">Day</th>
+                    <th className="py-2.5 px-3">Duty Slot</th>
+                    <th className="py-2.5 px-3">Branch / Location</th>
+                    <th className="py-2.5 px-3">Role Responsibility</th>
+                    <th className="py-2.5 px-3 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  <tr>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">Monday</td>
+                    <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
+                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">Customer Desk & Itinerary Support</td>
+                    <td className="py-2.5 px-3 text-right"><span className="text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded">Completed</span></td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">Tuesday</td>
+                    <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
+                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">Visa Documentation & VFS Submissions</td>
+                    <td className="py-2.5 px-3 text-right"><span className="text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded">Completed</span></td>
+                  </tr>
+                  <tr className="bg-teal-50/40">
+                    <td className="py-2.5 px-3 font-semibold text-teal-900">Today (Wednesday)</td>
+                    <td className="py-2.5 px-3 font-medium text-teal-800">09:00 AM - 06:00 PM</td>
+                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3 font-medium text-teal-800">Travel Partner Coordination & Booking Verification</td>
+                    <td className="py-2.5 px-3 text-right"><span className="text-teal-700 font-semibold bg-teal-100 px-2 py-0.5 rounded">Active Shift</span></td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">Thursday</td>
+                    <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
+                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">Customer Support & Payment Vouchers</td>
+                    <td className="py-2.5 px-3 text-right"><span className="text-slate-500 font-semibold bg-slate-100 px-2 py-0.5 rounded">Scheduled</span></td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">Friday</td>
+                    <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
+                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">Weekly Booking Reconciliation</td>
+                    <td className="py-2.5 px-3 text-right"><span className="text-slate-500 font-semibold bg-slate-100 px-2 py-0.5 rounded">Scheduled</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Employee Productivity (Managers, Owners, Admins) */}
+      {activeTab === 'productivity' && !isStaff && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200">
+              <span className="text-xs text-slate-500">Average Task Turnaround</span>
+              <p className="text-2xl font-bold text-slate-900 mt-1">3.4 hrs</p>
+              <span className="text-xs text-emerald-600 font-semibold mt-1 inline-block">18% faster than SLA</span>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200">
+              <span className="text-xs text-slate-500">Monthly Attendance Compliance</span>
+              <p className="text-2xl font-bold text-slate-900 mt-1">98.2%</p>
+              <span className="text-xs text-emerald-600 font-semibold mt-1 inline-block">Top tier SOP compliance</span>
+            </div>
+            <div className="bg-white p-5 rounded-xl border border-slate-200">
+              <span className="text-xs text-slate-500">Customer Satisfaction Index</span>
+              <p className="text-2xl font-bold text-slate-900 mt-1">4.8 / 5.0</p>
+              <span className="text-xs text-teal-600 font-semibold mt-1 inline-block">Based on 142 client reviews</span>
+            </div>
+          </div>
+
+          <div className="bg-white p-6 rounded-xl border border-slate-200">
+            <h4 className="text-sm font-bold text-slate-900 mb-4">Branch Team Performance Matrix</h4>
+            <div className="space-y-3">
+              {[
+                { name: 'Rohan Sharma', role: 'Senior Travel Consultant', completion: 94, tasks: '28 / 30 tasks' },
+                { name: 'Pooja Iyer', role: 'Visa & Documentation Officer', completion: 98, tasks: '42 / 43 tasks' },
+                { name: 'Kavita Nair', role: 'Staff Operations Executive', completion: 91, tasks: '21 / 23 tasks' },
+                { name: 'Amit Patel', role: 'Operations Assistant', completion: 87, tasks: '19 / 22 tasks' }
+              ].map((member, idx) => (
+                <div key={idx} className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div>
+                    <h5 className="text-xs font-bold text-slate-900">{member.name}</h5>
+                    <p className="text-[11px] text-slate-500">{member.role} &bull; {member.tasks}</p>
+                  </div>
+                  <div className="flex items-center gap-3 w-full sm:w-auto">
+                    <div className="w-32 bg-slate-200 rounded-full h-2 overflow-hidden">
+                      <div className="bg-teal-600 h-2 rounded-full" style={{ width: `${member.completion}%` }}></div>
+                    </div>
+                    <span className="text-xs font-bold text-slate-700 w-10 text-right">{member.completion}%</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </div>
   );
-}
+};

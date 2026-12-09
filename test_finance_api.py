@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sqlite3
 import tempfile
 import unittest
@@ -46,7 +46,7 @@ class FinanceApiTests(unittest.TestCase):
 
         create_tables()
         conn = db_connection.get_connection()
-        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, branch_id INTEGER, role TEXT, is_active INTEGER DEFAULT 1)")
+        conn.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, branch_id INTEGER, role TEXT, is_active INTEGER DEFAULT 1)")
         conn.execute("ALTER TABLE branches ADD COLUMN franchise_id INTEGER")
         conn.execute("""
             CREATE TABLE franchises (
@@ -599,3 +599,4 @@ class FinanceApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
