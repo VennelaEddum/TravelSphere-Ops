@@ -1,31 +1,56 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Users,
-  CalendarCheck,
   CheckSquare,
   TrendingUp,
   UserCheck,
   Clock,
   AlertCircle,
-  Plus,
-  Search,
-  Filter,
   CheckCircle2,
   Calendar,
-  ShieldCheck,
-  Briefcase
+  RefreshCw
 } from 'lucide-react';
 import { StaffManagement } from '../staff/StaffManagement';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
-import { fetchWorkforceTasks } from '../../api/authApi';
+import { fetchBranchesLive, fetchWorkforceTasks } from '../../api/authApi';
 import { Badge } from '../../components/common/Badge';
+import { Button } from '../../components/common/Button';
+import { MetricCard } from '../../components/common/MetricCard';
+import { PageHeader } from '../../components/common/PageHeader';
+
+const normalizeTaskStatus = (status) =>
+  String(status || 'Pending').trim().toLowerCase().replace(/[_\s-]+/g, ' ');
+
+const displayTaskStatus = (status) => {
+  const normalized = normalizeTaskStatus(status);
+  const knownStatuses = {
+    pending: 'Pending',
+    'in progress': 'In Progress',
+    completed: 'Completed',
+    blocked: 'Blocked'
+  };
+  return knownStatuses[normalized] || String(status || 'Pending');
+};
+
+const isDueWithinNextWeek = (dueDate) => {
+  if (!dueDate) return false;
+  const due = new Date(`${dueDate}T00:00:00`);
+  if (Number.isNaN(due.getTime())) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const daysUntilDue = Math.ceil((due - today) / 86400000);
+  return daysUntilDue >= 0 && daysUntilDue <= 7;
+};
 
 export const WorkforceTasks = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, role, selectedBranch } = useAuth();
+  const { user, role, selectedBranch, isDemo } = useAuth();
   const isStaff = role === ROLES.STAFF;
+  const isFranchiseOwner = role === ROLES.FRANCHISE_OWNER;
+  const isBranchManager = role === ROLES.BRANCH_MANAGER || role === 'Franchise Manager';
+  const isSuperAdmin = role === ROLES.SUPER_ADMIN;
 
   const currentTab = searchParams.get('tab') || (isStaff ? 'personal' : 'directory');
   const [activeTab, setActiveTab] = useState(
@@ -35,28 +60,161 @@ export const WorkforceTasks = () => {
   );
 
   const [tasks, setTasks] = useState([]);
-  const [loadingTasks, setLoadingTasks] = useState(false);
+  const [loadingTasks, setLoadingTasks] = useState(true);
+  const [taskDataSource, setTaskDataSource] = useState('loading');
+  const [taskError, setTaskError] = useState('');
+  const [taskNotice, setTaskNotice] = useState('');
   const [taskFilter, setTaskFilter] = useState('ALL');
   const [attendanceStatus, setAttendanceStatus] = useState('CHECKED_IN');
   const [checkInTime, setCheckInTime] = useState('09:15 AM');
 
-  useEffect(() => {
-    loadTasks();
-  }, [user, role, selectedBranch]);
-
-  const loadTasks = async () => {
+  const loadTasks = useCallback(async () => {
     setLoadingTasks(true);
+    setTaskError('');
+    setTaskNotice('');
+    setTaskDataSource('loading');
+
     try {
-      const res = await fetchWorkforceTasks(user?.branchId, user?.franchiseId);
-      if (res && res.tasks) {
-        setTasks(res.tasks);
+      let branchId = user?.branchId || null;
+      let franchiseId = user?.franchiseId || null;
+      let selectedBranchName = null;
+      let selectedBranchId = null;
+
+      if (isSuperAdmin) {
+        franchiseId = null;
+        if (selectedBranch && selectedBranch !== 'All Branches') {
+          selectedBranchName = selectedBranch;
+          try {
+            const branches = await fetchBranchesLive();
+            const selected = branches.find(
+              (branch) => branch.branch_name?.trim().toLowerCase() === selectedBranch.trim().toLowerCase()
+            );
+            if (selected) {
+              branchId = selected.branch_id;
+              selectedBranchId = selected.branch_id;
+            } else if (isDemo) {
+              branchId = null;
+            } else {
+              throw new Error(`Could not resolve the selected branch "${selectedBranch}".`);
+            }
+          } catch (error) {
+            if (!isDemo) throw error;
+            branchId = null;
+          }
+        } else {
+          branchId = null;
+        }
+      } else if (isFranchiseOwner) {
+        branchId = null;
+        if (!user?.franchiseId) {
+          throw new Error('Your account is missing its franchise scope.');
+        }
+      } else if (isBranchManager && !user?.branchId) {
+        throw new Error('Your account is missing its branch scope.');
       }
+
+      const res = await fetchWorkforceTasks(branchId, franchiseId);
+      if (!Array.isArray(res?.tasks)) {
+        throw new Error('The task service returned an unexpected response.');
+      }
+
+      const isFallbackData = res.data_scope === 'Local Data' || res.authorized_role === 'Demo';
+      if (isFallbackData) {
+        if (!isDemo) {
+          setTasks([]);
+          setTaskDataSource('unavailable');
+          setTaskError('Live task data is unavailable. Sample records are hidden for this account.');
+          return;
+        }
+
+        const currentUserId = user?.id ?? user?.userId;
+        let demoTasks = res.tasks;
+        if (isSuperAdmin && selectedBranchName) {
+          const branchName = selectedBranchName.trim().toLowerCase();
+          demoTasks = demoTasks.filter(
+            (task) => String(task.branch_name || '').trim().toLowerCase() === branchName
+          );
+        } else if (isFranchiseOwner) {
+          demoTasks = demoTasks.filter(
+            (task) => String(task.franchise_id) === String(user.franchiseId)
+          );
+          if (demoTasks.length === 0) {
+            setTaskError('The sample tasks have no franchise IDs, so they are hidden to preserve your franchise scope.');
+          }
+        } else if (isBranchManager) {
+          demoTasks = demoTasks.filter(
+            (task) => String(task.branch_name || '').trim().toLowerCase() === String(user?.branchName || '').trim().toLowerCase()
+          );
+        } else if (isStaff) {
+          if (currentUserId == null) {
+            setTasks([]);
+            setTaskDataSource('demo');
+            setTaskError('Your account is missing a user ID, so personal sample tasks are hidden.');
+            return;
+          }
+          demoTasks = demoTasks.filter(
+            (task) => String(task.assigned_to) === String(currentUserId)
+          );
+        }
+
+        setTasks(demoTasks);
+        setTaskDataSource('demo');
+        return;
+      }
+
+      let liveTasks = res.tasks;
+      if (isSuperAdmin && selectedBranchName) {
+        const branchName = selectedBranchName.trim().toLowerCase();
+        liveTasks = liveTasks.filter(
+          (task) => task.branch_id != null
+            ? String(task.branch_id) === String(selectedBranchId)
+            : String(task.branch_name || '').trim().toLowerCase() === branchName
+        );
+      }
+      setTasks(liveTasks);
+      setTaskDataSource('live');
     } catch (err) {
-      console.warn('Failed to load tasks', err);
+      setTasks([]);
+      setTaskDataSource('unavailable');
+      setTaskError(err.message || 'Could not load workforce tasks.');
     } finally {
       setLoadingTasks(false);
     }
-  };
+  }, [
+    isBranchManager,
+    isDemo,
+    isFranchiseOwner,
+    isStaff,
+    isSuperAdmin,
+    selectedBranch,
+    user?.branchId,
+    user?.branchName,
+    user?.franchiseId,
+    user?.id,
+    user?.userId
+  ]);
+
+  useEffect(() => {
+    loadTasks();
+  }, [loadTasks]);
+
+  useEffect(() => {
+    if (
+      isStaff
+      && (
+        activeTab === 'directory'
+        || activeTab === 'productivity'
+        || currentTab === 'directory'
+        || currentTab === 'productivity'
+      )
+    ) {
+      if (activeTab !== 'personal') setActiveTab('personal');
+      if (currentTab !== 'personal') setSearchParams({ tab: 'personal' });
+    } else if (!isStaff && activeTab === 'personal') {
+      setActiveTab('directory');
+      setSearchParams({ tab: 'directory' });
+    }
+  }, [activeTab, currentTab, isStaff, setSearchParams]);
 
   const handleTabChange = (tab) => {
     setActiveTab(tab);
@@ -67,27 +225,62 @@ export const WorkforceTasks = () => {
     setTasks((prev) =>
       prev.map((t) => {
         if (t.task_id === taskId) {
-          const nextStatus = t.status === 'COMPLETED' ? 'IN_PROGRESS' : 'COMPLETED';
+          const nextStatus = normalizeTaskStatus(t.status) === 'completed' ? 'In Progress' : 'Completed';
           return { ...t, status: nextStatus };
         }
         return t;
       })
     );
+    setTaskNotice('This status change is a page preview only; it has not been saved.');
   };
 
-  // Filter tasks based on view and tab
-  const personalTasks = tasks.filter(
-    (t) => t.assigned_to === user?.email || t.assigned_staff_id === user?.id || isStaff
-  );
+  const currentUserId = user?.id ?? user?.userId;
+  const personalTasks = tasks.filter((task) => {
+    const hasUserId = currentUserId !== null && currentUserId !== undefined;
+    const isAssignedById = hasUserId && (
+      String(task.assigned_to) === String(currentUserId)
+      || String(task.assigned_staff_id) === String(currentUserId)
+    );
+    const isAssignedByEmail = Boolean(user?.email) && task.assigned_to === user.email;
+    return isAssignedById || isAssignedByEmail;
+  });
+  const tasksForRole = isStaff ? personalTasks : tasks;
+  const taskMetricsUnavailable = taskDataSource === 'unavailable' || Boolean(taskError);
 
-  const displayedTasks = activeTab === 'personal'
-    ? personalTasks
-    : taskFilter === 'ALL'
-    ? tasks
-    : tasks.filter((t) => t.status === taskFilter);
+  const displayedTasks = (activeTab === 'personal' || isStaff ? personalTasks : tasks)
+    .filter((task) => taskFilter === 'ALL' || normalizeTaskStatus(task.status) === normalizeTaskStatus(taskFilter));
+  const completedTasks = tasksForRole.filter((task) => normalizeTaskStatus(task.status) === 'completed');
+  const inProgressTasks = tasksForRole.filter((task) => normalizeTaskStatus(task.status) === 'in progress');
+  const dueSoonTasks = tasksForRole.filter(
+    (task) => normalizeTaskStatus(task.status) !== 'completed' && isDueWithinNextWeek(task.due_date)
+  );
+  const scopeLabel = isSuperAdmin
+    ? selectedBranch || 'All Branches'
+    : isFranchiseOwner
+    ? user?.franchiseName || 'Your franchise'
+    : user?.branchName || 'Your branch';
+  const roleLabel = role === 'Franchise Manager' ? 'Branch Manager' : role || 'Workforce access';
+  const pageSubtitle = isSuperAdmin
+    ? `Review workforce activity across ${scopeLabel}.`
+    : isFranchiseOwner
+    ? `Review staff and task activity within ${scopeLabel}.`
+    : isBranchManager
+    ? `Manage your branch workforce and monitor team tasks for ${scopeLabel}.`
+    : `Review your own assigned tasks and shift information for ${scopeLabel}.`;
 
   return (
     <div className="space-y-6">
+      <PageHeader
+        title="Workforce overview"
+        subtitle={pageSubtitle}
+        badge={
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="primary" size="sm">{roleLabel}</Badge>
+            <Badge variant="default" size="sm">Scope: {scopeLabel}</Badge>
+          </div>
+        }
+      />
+
       {/* Role Navigation Bar */}
       <div className="flex border-b border-slate-200 gap-2 overflow-x-auto">
         {!isStaff && (
@@ -163,111 +356,185 @@ export const WorkforceTasks = () => {
       {/* Tab: Tasks Board or Personal Tasks */}
       {(activeTab === 'tasks' || activeTab === 'personal') && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-4 rounded-xl border border-slate-200">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <MetricCard
+              title={isStaff ? 'My Open Tasks' : 'Open Team Tasks'}
+              value={taskMetricsUnavailable ? '—' : tasksForRole.filter((task) => normalizeTaskStatus(task.status) !== 'completed').length}
+              subtext="Not yet completed"
+              icon={CheckSquare}
+              variant="amber"
+              loading={loadingTasks}
+            />
+            <MetricCard
+              title="In Progress"
+              value={taskMetricsUnavailable ? '—' : inProgressTasks.length}
+              subtext="Currently being worked on"
+              icon={Clock}
+              variant="teal"
+              loading={loadingTasks}
+            />
+            <MetricCard
+              title="Completed"
+              value={taskMetricsUnavailable ? '—' : completedTasks.length}
+              subtext="In the current data scope"
+              icon={CheckCircle2}
+              variant="emerald"
+              loading={loadingTasks}
+            />
+            <MetricCard
+              title="Due Within 7 Days"
+              value={taskMetricsUnavailable ? '—' : dueSoonTasks.length}
+              subtext="Upcoming task deadlines"
+              icon={Calendar}
+              variant="navy"
+              loading={loadingTasks}
+            />
+          </div>
+
+          {taskDataSource === 'demo' && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <p>
+                Demonstration sample tasks only. They are not backend records, and task status changes in this view are not saved.
+              </p>
+            </div>
+          )}
+
+          {taskDataSource === 'live' && taskNotice && (
+            <div role="status" className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+              {taskNotice}
+            </div>
+          )}
+
+          {taskError && (
+            <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <p>{taskError}</p>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
-                {activeTab === 'personal' ? 'My Assigned Operational Tasks' : 'Branch Task Assignments Board'}
+              <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                {activeTab === 'personal' || isStaff ? 'My Assigned Operational Tasks' : 'Branch Task Assignments Board'}
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {activeTab === 'personal'
-                  ? 'All tasks assigned directly to you for today\'s shift at ' + (user?.branchName || 'your branch')
-                  : 'Live task board enforcing four-level role isolation and assignment tracking.'}
+              <p className="mt-1 text-xs text-slate-500">
+                {activeTab === 'personal' || isStaff
+                  ? `Tasks assigned to you for ${scopeLabel}.`
+                  : `Tasks available to your ${isSuperAdmin ? 'selected' : 'authorized'} workforce scope: ${scopeLabel}.`}
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 value={taskFilter}
                 onChange={(e) => setTaskFilter(e.target.value)}
-                className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                aria-label="Filter tasks by status"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500"
               >
                 <option value="ALL">All Statuses</option>
-                <option value="PENDING">Pending</option>
-                <option value="IN_PROGRESS">In Progress</option>
-                <option value="COMPLETED">Completed</option>
+                <option value="Pending">Pending</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Completed">Completed</option>
+                <option value="Blocked">Blocked</option>
               </select>
 
-              <button
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={RefreshCw}
                 onClick={loadTasks}
-                className="text-xs font-semibold px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
+                loading={loadingTasks}
               >
                 Refresh
-              </button>
+              </Button>
             </div>
           </div>
 
           {/* Task Cards Grid */}
           {loadingTasks ? (
-            <div className="p-8 text-center text-slate-500 bg-white rounded-xl border border-slate-200">
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
               Loading operational tasks...
             </div>
+          ) : taskDataSource === 'unavailable' ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+              <AlertCircle className="mx-auto mb-3 h-9 w-9 text-amber-500" />
+              <h3 className="text-sm font-semibold text-slate-800">Task data is unavailable</h3>
+              <p className="mt-1 text-xs text-slate-500">No sample data is being shown as a substitute for live records.</p>
+            </div>
           ) : displayedTasks.length === 0 ? (
-            <div className="p-12 text-center bg-white rounded-xl border border-slate-200">
-              <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-3" />
+            <div className="rounded-xl border border-slate-200 bg-white p-12 text-center">
+              <CheckCircle2 className="mx-auto mb-3 h-10 w-10 text-emerald-500" />
               <h3 className="text-base font-semibold text-slate-800">No tasks in this view</h3>
-              <p className="text-xs text-slate-500 mt-1">All assigned operational duties are up to date.</p>
+              <p className="mt-1 text-xs text-slate-500">There are no tasks available for this role and scope.</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {displayedTasks.map((t) => (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {displayedTasks.map((t) => {
+                const status = displayTaskStatus(t.status);
+                const statusKey = normalizeTaskStatus(t.status);
+                const priorityLabel = String(t.priority || 'Medium');
+                const priorityKey = priorityLabel.trim().toLowerCase();
+                const assigneeName = t.assignee_name
+                  || (currentUserId != null && String(t.assigned_to) === String(currentUserId) ? 'You' : t.assigned_to);
+                const statusBadgeVariant = statusKey === 'completed'
+                  ? 'success'
+                  : statusKey === 'in progress'
+                  ? 'info'
+                  : statusKey === 'blocked'
+                  ? 'danger'
+                  : 'warning';
+                const priorityClass = ['critical', 'urgent'].includes(priorityKey)
+                  ? 'bg-rose-100 text-rose-700'
+                  : priorityKey === 'high'
+                  ? 'bg-amber-100 text-amber-700'
+                  : 'bg-blue-100 text-blue-700';
+
+                return (
                 <div
                   key={t.task_id}
-                  className={`bg-white rounded-xl border p-5 flex flex-col justify-between shadow-sm transition-all hover:shadow-md ${
-                    t.status === 'COMPLETED' ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'
+                  className={`flex flex-col justify-between rounded-xl border bg-white p-5 shadow-sm transition-shadow hover:shadow-md ${
+                    statusKey === 'completed' ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'
                   }`}
                 >
                   <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded ${
-                          t.priority === 'CRITICAL'
-                            ? 'bg-rose-100 text-rose-700'
-                            : t.priority === 'HIGH'
-                            ? 'bg-amber-100 text-amber-700'
-                            : 'bg-blue-100 text-blue-700'
-                        }`}
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${priorityClass}`}
                       >
-                        {t.priority} Priority
+                        {priorityLabel} Priority
                       </span>
-                      <span
-                        className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                          t.status === 'COMPLETED'
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : t.status === 'IN_PROGRESS'
-                            ? 'bg-sky-100 text-sky-700'
-                            : 'bg-amber-100 text-amber-700'
-                        }`}
-                      >
-                        {t.status.replace('_', ' ')}
-                      </span>
+                      <Badge variant={statusBadgeVariant} size="sm">{status}</Badge>
                     </div>
 
-                    <h4 className={`font-semibold text-sm text-slate-900 ${t.status === 'COMPLETED' ? 'line-through text-slate-500' : ''}`}>
+                    <h4 className={`text-sm font-semibold text-slate-900 ${statusKey === 'completed' ? 'text-slate-500 line-through' : ''}`}>
                       {t.title}
                     </h4>
-                    <p className="text-xs text-slate-600 line-clamp-2">{t.description}</p>
+                    <p className="line-clamp-2 text-xs leading-relaxed text-slate-600">{t.description}</p>
                   </div>
 
-                  <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between">
-                    <div className="text-[11px] text-slate-500 space-y-0.5">
-                      <div>Assigned: <span className="font-medium text-slate-700">{t.assigned_to}</span></div>
-                      <div>Due: <span className="font-medium text-slate-700">{t.due_date}</span></div>
+                  <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                    <div className="space-y-0.5 text-[11px] text-slate-500">
+                      <div>Assigned: <span className="font-medium text-slate-700">{assigneeName || 'Unassigned'}</span></div>
+                      <div>Due: <span className="font-medium text-slate-700">{t.due_date || 'Not set'}</span></div>
                     </div>
 
                     <button
                       onClick={() => handleToggleTaskStatus(t.task_id)}
-                      className={`text-xs px-3 py-1.5 rounded-lg font-semibold transition-colors flex items-center gap-1.5 ${
-                        t.status === 'COMPLETED'
+                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        statusKey === 'completed'
                           ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           : 'bg-teal-600 text-white hover:bg-teal-700 shadow-sm'
                       }`}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{t.status === 'COMPLETED' ? 'Reopen' : 'Done'}</span>
+                      <span>{statusKey === 'completed' ? 'Reopen' : 'Done'}</span>
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -275,14 +542,19 @@ export const WorkforceTasks = () => {
 
       {/* Tab: Attendance & Shifts */}
       {activeTab === 'attendance' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="space-y-4">
+          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <p>Attendance punches and shift roster below are a local preview only; these changes are not saved as attendance records.</p>
+          </div>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Clock className="w-5 h-5 text-teal-600" />
               <span>Shift Attendance Punch</span>
             </h3>
             <p className="text-xs text-slate-500">
-              Record your daily branch check-in and checkout for audit compliance.
+              Preview your personal shift punch controls. They do not create an attendance audit record.
             </p>
 
             <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-2">
@@ -292,7 +564,7 @@ export const WorkforceTasks = () => {
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-500">Branch:</span>
-                <span className="font-semibold text-slate-800">{user?.branchName || 'Mumbai HQ'}</span>
+                <span className="font-semibold text-slate-800">{scopeLabel}</span>
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-500">Shift Schedule:</span>
@@ -301,8 +573,8 @@ export const WorkforceTasks = () => {
               <div className="flex justify-between text-xs">
                 <span className="text-slate-500">Current Status:</span>
                 <span className="font-semibold text-emerald-600 flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  {attendanceStatus} ({checkInTime})
+                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                  Preview: {attendanceStatus} ({checkInTime})
                 </span>
               </div>
             </div>
@@ -356,35 +628,35 @@ export const WorkforceTasks = () => {
                   <tr>
                     <td className="py-2.5 px-3 font-semibold text-slate-900">Monday</td>
                     <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
-                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">{scopeLabel}</td>
                     <td className="py-2.5 px-3">Customer Desk & Itinerary Support</td>
                     <td className="py-2.5 px-3 text-right"><span className="text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded">Completed</span></td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-3 font-semibold text-slate-900">Tuesday</td>
                     <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
-                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">{scopeLabel}</td>
                     <td className="py-2.5 px-3">Visa Documentation & VFS Submissions</td>
                     <td className="py-2.5 px-3 text-right"><span className="text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded">Completed</span></td>
                   </tr>
                   <tr className="bg-teal-50/40">
                     <td className="py-2.5 px-3 font-semibold text-teal-900">Today (Wednesday)</td>
                     <td className="py-2.5 px-3 font-medium text-teal-800">09:00 AM - 06:00 PM</td>
-                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">{scopeLabel}</td>
                     <td className="py-2.5 px-3 font-medium text-teal-800">Travel Partner Coordination & Booking Verification</td>
                     <td className="py-2.5 px-3 text-right"><span className="text-teal-700 font-semibold bg-teal-100 px-2 py-0.5 rounded">Active Shift</span></td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-3 font-semibold text-slate-900">Thursday</td>
                     <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
-                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">{scopeLabel}</td>
                     <td className="py-2.5 px-3">Customer Support & Payment Vouchers</td>
                     <td className="py-2.5 px-3 text-right"><span className="text-slate-500 font-semibold bg-slate-100 px-2 py-0.5 rounded">Scheduled</span></td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-3 font-semibold text-slate-900">Friday</td>
                     <td className="py-2.5 px-3">09:00 AM - 06:00 PM</td>
-                    <td className="py-2.5 px-3">{user?.branchName || 'Mumbai Branch'}</td>
+                    <td className="py-2.5 px-3">{scopeLabel}</td>
                     <td className="py-2.5 px-3">Weekly Booking Reconciliation</td>
                     <td className="py-2.5 px-3 text-right"><span className="text-slate-500 font-semibold bg-slate-100 px-2 py-0.5 rounded">Scheduled</span></td>
                   </tr>
@@ -392,53 +664,21 @@ export const WorkforceTasks = () => {
               </table>
             </div>
           </div>
+          </div>
         </div>
       )}
 
       {/* Tab: Employee Productivity (Managers, Owners, Admins) */}
       {activeTab === 'productivity' && !isStaff && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white p-5 rounded-xl border border-slate-200">
-              <span className="text-xs text-slate-500">Average Task Turnaround</span>
-              <p className="text-2xl font-bold text-slate-900 mt-1">3.4 hrs</p>
-              <span className="text-xs text-emerald-600 font-semibold mt-1 inline-block">18% faster than SLA</span>
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+          <div className="mx-auto max-w-xl text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+              <TrendingUp className="h-6 w-6" />
             </div>
-            <div className="bg-white p-5 rounded-xl border border-slate-200">
-              <span className="text-xs text-slate-500">Monthly Attendance Compliance</span>
-              <p className="text-2xl font-bold text-slate-900 mt-1">98.2%</p>
-              <span className="text-xs text-emerald-600 font-semibold mt-1 inline-block">Top tier SOP compliance</span>
-            </div>
-            <div className="bg-white p-5 rounded-xl border border-slate-200">
-              <span className="text-xs text-slate-500">Customer Satisfaction Index</span>
-              <p className="text-2xl font-bold text-slate-900 mt-1">4.8 / 5.0</p>
-              <span className="text-xs text-teal-600 font-semibold mt-1 inline-block">Based on 142 client reviews</span>
-            </div>
-          </div>
-
-          <div className="bg-white p-6 rounded-xl border border-slate-200">
-            <h4 className="text-sm font-bold text-slate-900 mb-4">Branch Team Performance Matrix</h4>
-            <div className="space-y-3">
-              {[
-                { name: 'Rohan Sharma', role: 'Senior Travel Consultant', completion: 94, tasks: '28 / 30 tasks' },
-                { name: 'Pooja Iyer', role: 'Visa & Documentation Officer', completion: 98, tasks: '42 / 43 tasks' },
-                { name: 'Kavita Nair', role: 'Staff Operations Executive', completion: 91, tasks: '21 / 23 tasks' },
-                { name: 'Amit Patel', role: 'Operations Assistant', completion: 87, tasks: '19 / 22 tasks' }
-              ].map((member, idx) => (
-                <div key={idx} className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                  <div>
-                    <h5 className="text-xs font-bold text-slate-900">{member.name}</h5>
-                    <p className="text-[11px] text-slate-500">{member.role} &bull; {member.tasks}</p>
-                  </div>
-                  <div className="flex items-center gap-3 w-full sm:w-auto">
-                    <div className="w-32 bg-slate-200 rounded-full h-2 overflow-hidden">
-                      <div className="bg-teal-600 h-2 rounded-full" style={{ width: `${member.completion}%` }}></div>
-                    </div>
-                    <span className="text-xs font-bold text-slate-700 w-10 text-right">{member.completion}%</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <h3 className="text-base font-semibold text-slate-900">Scoped productivity analytics are not connected yet</h3>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+              No database-backed productivity metrics are available for {scopeLabel}. Existing sample figures were withheld rather than presented as live workforce performance.
+            </p>
           </div>
         </div>
       )}

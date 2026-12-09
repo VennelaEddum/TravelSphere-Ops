@@ -14,6 +14,7 @@ from backend.security import (
     require_roles,
 )
 from backend.services.notification_service import NotificationService
+from backend.services.task_service import insert_task_record
 from backend.workforce_agent import analyze_branch_workload
 from database.db_connection import get_connection
 
@@ -45,16 +46,22 @@ class TaskCreateRequest(BaseModel):
     assigned_to: Optional[int] = None
     assignedTo: Optional[int] = None
     branch_id: Optional[int] = None
+    branchId: Optional[int] = None
+    franchise_id: Optional[int] = None
+    franchiseId: Optional[int] = None
     due_date: Optional[str] = None
     dueDate: Optional[str] = None
     priority: str = Field(default="Medium")
+    status: Optional[str] = None
 
 
 class TaskUpdateRequest(BaseModel):
     title: Optional[str] = Field(default=None, min_length=2, max_length=160)
     description: Optional[str] = Field(default=None, max_length=1000)
     assigned_to: Optional[int] = None
+    assignedTo: Optional[int] = None
     due_date: Optional[str] = None
+    dueDate: Optional[str] = None
     priority: Optional[str] = None
     status: Optional[str] = None
 
@@ -84,7 +91,13 @@ def _normalize_status(val: Optional[str]) -> str:
 
 
 def _normalize_priority(val: Optional[str]) -> str:
-    mapping = {"low": "Low", "medium": "Medium", "high": "High", "urgent": "Urgent"}
+    mapping = {
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "critical": "Critical",
+        "urgent": "Urgent",
+    }
     if not val:
         return "Medium"
     return mapping.get(val.strip().lower(), val.strip())
@@ -414,6 +427,8 @@ def review_leave(
 @router.get("/tasks")
 def list_tasks(
     status: Optional[str] = Query(default=None),
+    requested_branch_id: Optional[int] = Query(default=None),
+    requested_franchise_id: Optional[int] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     role = _role_key(user.get("role"))
@@ -437,11 +452,28 @@ def list_tasks(
         params: List[Any] = []
 
         if role == "super admin":
-            pass
+            if requested_branch_id is not None:
+                sql += " AND t.branch_id = ?"
+                params.append(requested_branch_id)
+            elif requested_franchise_id is not None:
+                sql += " AND t.franchise_id = ?"
+                params.append(requested_franchise_id)
         elif role == "franchise owner":
+            if requested_franchise_id is not None and requested_franchise_id != user.get("franchiseId"):
+                deny(user, "Cannot access tasks outside your franchise", "franchise", requested_franchise_id)
             sql += " AND t.franchise_id = ?"
             params.append(user.get("franchiseId"))
+            if requested_branch_id is not None:
+                branch_franchise_id = _get_branch_franchise_id(conn, requested_branch_id)
+                if not can_access_branch(user, requested_branch_id, branch_franchise_id):
+                    deny(user, "Cannot access tasks outside your franchise", "branch", requested_branch_id)
+                sql += " AND t.branch_id = ?"
+                params.append(requested_branch_id)
         elif role == "branch manager":
+            if requested_branch_id is not None and requested_branch_id != user.get("branchId"):
+                deny(user, "Cannot access tasks outside your branch", "branch", requested_branch_id)
+            if requested_franchise_id is not None and requested_franchise_id != user.get("franchiseId"):
+                deny(user, "Cannot access tasks outside your franchise", "franchise", requested_franchise_id)
             sql += " AND t.branch_id = ?"
             params.append(user.get("branchId"))
         else:
@@ -454,14 +486,25 @@ def list_tasks(
 
         sql += " ORDER BY t.task_id DESC"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
-        return {"tasks": rows, "count": len(rows)}
+        if role == "super admin":
+            data_scope = "Global Network (Super Admin)"
+        elif role == "franchise owner":
+            data_scope = f"Franchise Level (Franchise #{user.get('franchiseId')})"
+        elif role == "branch manager":
+            data_scope = f"Branch Level (Branch #{user.get('branchId')})"
+        else:
+            data_scope = "Personal (Staff Level)"
+        return {
+            "tasks": rows,
+            "count": len(rows),
+            "data_scope": data_scope,
+            "authorized_role": user.get("role"),
+        }
     finally:
         conn.close()
 
 
-@router.post("/tasks")
-
-def _validate_assignee_scope(conn, assignee_id: int, franchise_id: int | None, branch_id: int | None, actor_role: str) -> None:
+def _validate_assignee_scope(conn, assignee_id: int, franchise_id: int | None, branch_id: int | None) -> None:
     row = conn.execute(
         "SELECT id, role, franchise_id, branch_id, is_active FROM users WHERE id = ?",
         (assignee_id,),
@@ -470,13 +513,13 @@ def _validate_assignee_scope(conn, assignee_id: int, franchise_id: int | None, b
         raise HTTPException(status_code=404, detail="Assigned user not found")
     if row["is_active"] is not None and int(row["is_active"]) == 0:
         raise HTTPException(status_code=400, detail="Cannot assign tasks to an inactive user")
-    if _role_key(actor_role) != "super admin":
-        if franchise_id is not None and row["franchise_id"] is not None and int(row["franchise_id"]) != int(franchise_id):
-            raise HTTPException(status_code=403, detail="Cannot assign task to a user outside your franchise")
-        if branch_id is not None and row["branch_id"] is not None and int(row["branch_id"]) != int(branch_id):
-            raise HTTPException(status_code=403, detail="Cannot assign task to a user outside your branch")
+    if franchise_id is not None and row["franchise_id"] != franchise_id:
+        raise HTTPException(status_code=403, detail="Cannot assign task to a user outside its franchise")
+    if branch_id is not None and row["branch_id"] != branch_id:
+        raise HTTPException(status_code=403, detail="Cannot assign task to a user outside its branch")
 
 
+@router.post("/tasks", status_code=201)
 def create_task(
     payload: TaskCreateRequest,
     request: Request,
@@ -485,57 +528,82 @@ def create_task(
     role = _role_key(user.get("role"))
     conn = get_connection()
     try:
-        target_branch_id = payload.branch_id if payload.branch_id is not None else user.get("branchId")
+        if payload.branch_id is not None:
+            target_branch_id = payload.branch_id
+        elif payload.branchId is not None:
+            target_branch_id = payload.branchId
+        else:
+            target_branch_id = user.get("branchId")
         assignee_id = payload.assigned_to if payload.assigned_to is not None else payload.assignedTo
         due_dt = payload.due_date or payload.dueDate
 
-        if assignee_id is not None:
-            assignee = conn.execute(
-                "SELECT id, full_name, branch_id, franchise_id FROM users WHERE id = ?",
-                (assignee_id,),
-            ).fetchone()
-            if not assignee:
-                raise HTTPException(status_code=404, detail="Assigned user not found")
-            if target_branch_id is None:
-                target_branch_id = assignee["branch_id"]
+        if assignee_id is None:
+            raise HTTPException(status_code=422, detail="An assignee is required until unassigned tasks are supported.")
+        if due_dt is None:
+            raise HTTPException(status_code=422, detail="A task due date is required.")
+        try:
+            datetime.strptime(due_dt, "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="due date must use YYYY-MM-DD format") from exc
 
-        b_fran = _get_branch_franchise_id(conn, target_branch_id) or user.get("franchiseId")
+        assignee = conn.execute(
+            "SELECT id, branch_id, franchise_id FROM users WHERE id = ?",
+            (assignee_id,),
+        ).fetchone()
+        if not assignee:
+            raise HTTPException(status_code=404, detail="Assigned user not found")
+        if target_branch_id is None:
+            target_branch_id = assignee["branch_id"]
+        if target_branch_id is None:
+            raise HTTPException(status_code=400, detail="A branch is required to create a task.")
+
+        branch_franchise_id = _get_branch_franchise_id(conn, target_branch_id)
+        if branch_franchise_id is None:
+            raise HTTPException(status_code=400, detail="Invalid task branch.")
+        requested_franchise_id = (
+            payload.franchise_id if payload.franchise_id is not None else payload.franchiseId
+        )
+        if requested_franchise_id is not None and requested_franchise_id != branch_franchise_id:
+            raise HTTPException(status_code=400, detail="The task branch does not belong to the supplied franchise.")
+        b_fran = branch_franchise_id
         if role != "super admin" and not can_access_branch(user, target_branch_id, b_fran):
             deny(user, "Cannot assign tasks outside your authorized branch/franchise", "task", target_branch_id)
 
+        _validate_assignee_scope(conn, assignee_id, b_fran, target_branch_id)
+
         norm_prio = _normalize_priority(payload.priority)
-        cur = conn.execute(
-            """
-            INSERT INTO tasks
-                (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', CURRENT_TIMESTAMP)
-            """,
-            (
-                payload.title.strip(),
-                (payload.description or "").strip(),
-                assignee_id,
-                user.get("userId"),
-                target_branch_id,
-                b_fran,
-                due_dt,
-                norm_prio,
-            ),
+        if norm_prio not in {"Low", "Medium", "High", "Critical", "Urgent"}:
+            raise HTTPException(status_code=422, detail="Invalid task priority.")
+        norm_status = _normalize_status(payload.status)
+        if norm_status not in {"Pending", "In Progress", "Completed", "Blocked"}:
+            raise HTTPException(status_code=422, detail="Invalid task status.")
+
+        task_id = insert_task_record(
+            conn,
+            title=payload.title.strip(),
+            description=(payload.description or "").strip(),
+            assigned_to=assignee_id,
+            assigned_by=user.get("userId"),
+            branch_id=target_branch_id,
+            franchise_id=b_fran,
+            due_date=due_dt,
+            priority=norm_prio,
+            status=norm_status,
+            update_timestamp=True,
         )
-        task_id = cur.lastrowid
         conn.commit()
 
-        if assignee_id:
-            NotificationService.send_to_user(
-                user_id=assignee_id,
-                title="New Task Assigned",
-                message=f"Task '{payload.title.strip()}' ({norm_prio}) has been assigned to you.",
-                category="Task",
-                priority=norm_prio if norm_prio in {"Low", "Medium", "High"} else "High",
-                action_route="/workforce",
-                related_record_type="task",
-                related_record_id=task_id,
-                idempotency_key=f"task_assigned_{task_id}",
-            )
+        NotificationService.send_to_user(
+            user_id=assignee_id,
+            title=f"New Task Assigned: {payload.title.strip()}",
+            message=f"You have been assigned task '{payload.title.strip()}' (Priority: {norm_prio}). Due: {due_dt}.",
+            category="Operations",
+            priority=norm_prio,
+            action_route="/workforce",
+            related_record_type="TASK",
+            related_record_id=task_id,
+            idempotency_key=f"task_assigned_{task_id}_{assignee_id}",
+        )
 
         log_activity(
             "WORKFORCE_TASK_CREATED",
@@ -544,8 +612,19 @@ def create_task(
             resource_id=task_id,
             ip=client_ip(request),
         )
-        row = dict(conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone())
-        return {"task": row, "task_id": task_id}
+        row = dict(conn.execute(
+            """
+            SELECT t.*, u.full_name AS assignee_name, u.role AS assignee_role,
+                   b.branch_name, f.franchise_name
+            FROM tasks t
+            LEFT JOIN users u ON t.assigned_to = u.id
+            LEFT JOIN branches b ON t.branch_id = b.branch_id
+            LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
+            WHERE t.task_id = ?
+            """,
+            (task_id,),
+        ).fetchone())
+        return {**row, "task": row, "task_id": task_id}
     finally:
         conn.close()
 
@@ -573,15 +652,33 @@ def update_task(
         if not (is_manager_in_scope or is_assignee):
             deny(user, "Not authorized to modify this task", "task", task_id)
 
-        if not is_manager_in_scope and (payload.assigned_to is not None or payload.title is not None or payload.priority is not None):
+        requested_assignee = payload.assigned_to if payload.assigned_to is not None else payload.assignedTo
+        if not is_manager_in_scope and (
+            (requested_assignee is not None and requested_assignee != user.get("userId"))
+            or payload.title is not None
+            or payload.priority is not None
+        ):
             deny(user, "Staff cannot reassign tasks or change task title/priority", "task", task_id)
 
         new_title = payload.title.strip() if payload.title else task["title"]
         new_desc = payload.description.strip() if payload.description is not None else task["description"]
-        new_assigned_to = payload.assigned_to if payload.assigned_to is not None else task["assigned_to"]
-        new_due = payload.due_date if payload.due_date is not None else task["due_date"]
+        new_assigned_to = requested_assignee if requested_assignee is not None else task["assigned_to"]
+        requested_due = payload.due_date if payload.due_date is not None else payload.dueDate
+        new_due = requested_due if requested_due is not None else task["due_date"]
         new_prio = _normalize_priority(payload.priority) if payload.priority else task["priority"]
         new_status = _normalize_status(payload.status) if payload.status else task["status"]
+        if new_prio not in {"Low", "Medium", "High", "Critical", "Urgent"}:
+            raise HTTPException(status_code=422, detail="Invalid task priority.")
+        if new_status not in {"Pending", "In Progress", "Completed", "Blocked"}:
+            raise HTTPException(status_code=422, detail="Invalid task status.")
+        if requested_due is not None:
+            try:
+                datetime.strptime(requested_due, "%Y-%m-%d")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="due date must use YYYY-MM-DD format") from exc
+
+        if new_assigned_to != task["assigned_to"]:
+            _validate_assignee_scope(conn, new_assigned_to, b_fran, task["branch_id"])
         completed_at = datetime.utcnow().isoformat() if new_status == "Completed" else None
 
         conn.execute(
@@ -594,6 +691,56 @@ def update_task(
             (new_title, new_desc, new_assigned_to, new_due, new_prio, new_status, completed_at, task_id),
         )
         conn.commit()
+
+        if new_assigned_to != task["assigned_to"]:
+            NotificationService.send_to_user(
+                user_id=new_assigned_to,
+                title=f"Task Reassigned: {new_title}",
+                message=f"Task '{new_title}' has been reassigned to you. Priority: {new_prio}, Due: {new_due}.",
+                category="Operations",
+                priority=new_prio,
+                action_route="/workforce",
+                related_record_type="TASK",
+                related_record_id=task_id,
+                idempotency_key=f"task_reassigned_{task_id}_{new_assigned_to}",
+            )
+
+        if new_status.lower() != task["status"].lower():
+            status_message = f"Task '{new_title}' status updated from '{task['status']}' to '{new_status}'."
+            assigned_by = task["assigned_by"]
+            if assigned_by and assigned_by != user.get("userId"):
+                NotificationService.send_to_user(
+                    user_id=assigned_by,
+                    title=f"Task Status Updated: {new_title}",
+                    message=status_message,
+                    category="Operations",
+                    priority="Medium",
+                    action_route="/workforce",
+                    related_record_type="TASK",
+                    related_record_id=task_id,
+                    idempotency_key=(
+                        f"task_status_{task_id}_{task['status'].lower()}_"
+                        f"{new_status.lower()}_user_{assigned_by}"
+                    ),
+                )
+            else:
+                NotificationService.create_notification(
+                    title=f"Task Status Updated: {new_title}",
+                    message=status_message,
+                    category="Operations",
+                    priority="Medium",
+                    target_role="Branch Manager",
+                    branch_id=task["branch_id"],
+                    franchise_id=task["franchise_id"],
+                    action_route="/workforce",
+                    related_record_type="TASK",
+                    related_record_id=task_id,
+                    idempotency_key=(
+                        f"task_status_{task_id}_{task['status'].lower()}_"
+                        f"{new_status.lower()}_bm_{task['branch_id']}"
+                    ),
+                )
+
         log_activity(
             "WORKFORCE_TASK_UPDATED",
             user=user,
@@ -601,8 +748,19 @@ def update_task(
             resource_id=task_id,
             ip=client_ip(request),
         )
-        updated = dict(conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone())
-        return {"task": updated}
+        updated = dict(conn.execute(
+            """
+            SELECT t.*, u.full_name AS assignee_name, u.role AS assignee_role,
+                   b.branch_name, f.franchise_name
+            FROM tasks t
+            LEFT JOIN users u ON t.assigned_to = u.id
+            LEFT JOIN branches b ON t.branch_id = b.branch_id
+            LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
+            WHERE t.task_id = ?
+            """,
+            (task_id,),
+        ).fetchone())
+        return {**updated, "task": updated}
     finally:
         conn.close()
 

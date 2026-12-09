@@ -30,9 +30,13 @@ import { formatNumber } from '../../utils/formatters';
 
 export const StaffManagement = () => {
   const { user, role, selectedBranch } = useAuth();
+  const isFranchiseOwner = role === ROLES.FRANCHISE_OWNER;
+  const isBranchManager = role === ROLES.BRANCH_MANAGER || role === 'Franchise Manager';
 
-  const branchScope = (role === ROLES.FRANCHISE_OWNER || role === ROLES.FRANCHISE_MANAGER)
-    ? (user?.branchName || 'Mumbai')
+  const branchScope = isFranchiseOwner
+    ? user?.franchiseName || 'Your franchise'
+    : isBranchManager
+    ? user?.branchName || ''
     : selectedBranch;
 
   const [staffList, setStaffList] = useState(INITIAL_STAFF);
@@ -58,7 +62,11 @@ export const StaffManagement = () => {
     attendance: 'Present'
   });
 
-  const branchScopedStaff = branchScope === 'All Branches'
+  const branchScopedStaff = isFranchiseOwner
+    ? user?.franchiseId == null
+      ? []
+      : staffList.filter((s) => s.franchise_id != null && String(s.franchise_id) === String(user.franchiseId))
+    : branchScope === 'All Branches'
     ? staffList
     : staffList.filter((s) => s.branch === branchScope);
 
@@ -75,7 +83,7 @@ export const StaffManagement = () => {
   const totalCount = branchScopedStaff.length;
   const presentCount = branchScopedStaff.filter((s) => s.attendance === 'Present' || s.attendance === 'On Tour').length;
   const onLeaveCount = branchScopedStaff.filter((s) => s.attendance === 'On Leave').length;
-  const attendanceRate = ((presentCount / (totalCount || 1)) * 100).toFixed(1);
+  const attendanceRate = totalCount ? ((presentCount / totalCount) * 100).toFixed(1) : null;
 
   // Handlers
   const handleOpenAdd = () => {
@@ -100,7 +108,7 @@ export const StaffManagement = () => {
       id: Date.now(),
       name: formData.name,
       code: `EMP-${formData.branch.slice(0, 3).toUpperCase()}-${Math.floor(10 + Math.random() * 90)}`,
-      branch: formData.branch,
+      branch: isBranchManager ? branchScope : formData.branch,
       role: formData.role,
       department: formData.department,
       email: formData.email || 'employee@travelsphere.demo',
@@ -150,8 +158,8 @@ export const StaffManagement = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Staff & HR Operations (Staff Agent)"
-        subtitle="Manage employee rosters, biometric attendance rates, duty shift schedules, and booking productivity indices."
+        title="Staff Directory"
+        subtitle="Review workforce profiles, job designations, branch assignments and sample workforce metrics."
         breadcrumbs={[
           { label: 'Overview', href: '/dashboard' },
           { label: 'Staff & HR Management' }
@@ -163,18 +171,32 @@ export const StaffManagement = () => {
             </Badge>
           )
         }
-        actions={
-          <Button variant="primary" size="md" icon={UserPlus} onClick={handleOpenAdd}>
+        actions={!isFranchiseOwner && (
+          <Button
+            variant="primary"
+            size="md"
+            icon={UserPlus}
+            onClick={handleOpenAdd}
+            disabled={isBranchManager && !branchScope}
+          >
             Add Staff Member
           </Button>
-        }
+        )}
       />
 
+      <div role="note" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+        <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+        <p>
+          Directory records, attendance changes and productivity figures are local sample data and are not saved to the backend.
+          {isFranchiseOwner && ' Sample staff have no franchise IDs, so records and edits are withheld until franchise-scoped backend support is available.'}
+        </p>
+      </div>
+
       {/* Top 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
           title="Total Branch Workforce"
-          value={formatNumber(totalCount)}
+          value={totalCount ? formatNumber(totalCount) : '—'}
           subtext="Consultants & tour guides"
           icon={Users}
           variant="teal"
@@ -182,7 +204,7 @@ export const StaffManagement = () => {
 
         <MetricCard
           title="Present On Duty Today"
-          value={`${formatNumber(presentCount)} Active`}
+          value={totalCount ? `${formatNumber(presentCount)} Active` : '—'}
           subtext="Desk & field tours"
           icon={CheckCircle2}
           variant="emerald"
@@ -190,7 +212,7 @@ export const StaffManagement = () => {
 
         <MetricCard
           title="On Scheduled Leave"
-          value={`${formatNumber(onLeaveCount)} Members`}
+          value={totalCount ? `${formatNumber(onLeaveCount)} Members` : '—'}
           subtext="Approved leave requests"
           icon={Clock}
           variant="amber"
@@ -198,12 +220,12 @@ export const StaffManagement = () => {
 
         <MetricCard
           title="Attendance Rate"
-          value={`${attendanceRate}%`}
+          value={attendanceRate === null ? '—' : `${attendanceRate}%`}
           subtext="Current shift adherence"
           icon={Award}
           variant="navy"
-          trend="Target: >85%"
-          trendType={Number(attendanceRate) >= 85 ? 'up' : 'down'}
+          trend={attendanceRate === null ? undefined : 'Target: >85%'}
+          trendType={attendanceRate === null ? 'neutral' : Number(attendanceRate) >= 85 ? 'up' : 'down'}
         />
       </div>
 
@@ -215,7 +237,7 @@ export const StaffManagement = () => {
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search staff name, code, role..."
+              placeholder="Search staff name, code, designation..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
@@ -243,7 +265,9 @@ export const StaffManagement = () => {
         {filteredStaff.length === 0 ? (
           <EmptyState
             title="No staff members found"
-            description="Adjust your search filters or add a new team member."
+            description={isFranchiseOwner
+              ? 'No sample staff profiles can be verified as belonging to your franchise.'
+              : 'Adjust your search filters or add a new team member.'}
             onReset={() => {
               setSearchQuery('');
               setDeptFilter('All');
@@ -255,7 +279,7 @@ export const StaffManagement = () => {
               <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200">
                 <tr>
                   <th className="py-3 px-4 font-semibold">Staff Member</th>
-                  <th className="py-3 px-4 font-semibold">Department & Role</th>
+                  <th className="py-3 px-4 font-semibold">Department & Job Designation</th>
                   <th className="py-3 px-4 font-semibold">Branch</th>
                   <th className="py-3 px-4 font-semibold">Shift Timing</th>
                   <th className="py-3 px-4 font-semibold">Attendance</th>
@@ -354,13 +378,14 @@ export const StaffManagement = () => {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Designation / Role</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Job Designation</label>
               <input
                 type="text"
                 value={formData.role}
                 onChange={(e) => setFormData({ ...formData, role: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
               />
+              <p className="mt-1 text-[10px] text-slate-500">This is an employee designation, not an application security role.</p>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Department</label>
@@ -385,7 +410,8 @@ export const StaffManagement = () => {
                 type="text"
                 value={formData.branch}
                 onChange={(e) => setFormData({ ...formData, branch: e.target.value })}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                disabled={isBranchManager}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-500"
               />
             </div>
             <div>
@@ -407,7 +433,7 @@ export const StaffManagement = () => {
         isOpen={isEditOpen}
         onClose={() => setIsEditOpen(false)}
         title={`Edit ${selectedStaff?.name}`}
-        subtitle="Update employee role, contact info or shift assignment."
+        subtitle="Update employee designation, contact information or shift assignment."
         footer={
           <>
             <Button variant="secondary" size="sm" onClick={() => setIsEditOpen(false)}>
@@ -431,13 +457,14 @@ export const StaffManagement = () => {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Role</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Job Designation</label>
               <input
                 type="text"
                 value={formData.role}
                 onChange={(e) => setFormData({ ...formData, role: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
               />
+              <p className="mt-1 text-[10px] text-slate-500">Application security roles are managed separately.</p>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Shift</label>

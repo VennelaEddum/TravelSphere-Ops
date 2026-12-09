@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from backend.routes_data import get_auth_user
+from backend.services.task_service import insert_task_record
 from database.db_connection import get_connection
 
 
@@ -663,18 +664,17 @@ def _create_recommendation_task(conn, recommendation, user):
     ).fetchone()
     if not branch or not manager:
         return None
-    cursor = conn.execute(
-        """INSERT INTO tasks
-           (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending')""",
-        (
-            f"Review finance recommendation: {recommendation['title']}",
-            recommendation["suggested_action"], manager["id"], user.get("userId"),
-            recommendation["branch_id"], branch["franchise_id"],
-            (date.today() + timedelta(days=7)).isoformat(), recommendation["priority"].title(),
-        ),
+    return insert_task_record(
+        conn,
+        title=f"Review finance recommendation: {recommendation['title']}",
+        description=recommendation["suggested_action"],
+        assigned_to=manager["id"],
+        assigned_by=user.get("userId"),
+        branch_id=recommendation["branch_id"],
+        franchise_id=branch["franchise_id"],
+        due_date=(date.today() + timedelta(days=7)).isoformat(),
+        priority=recommendation["priority"].title(),
     )
-    return cursor.lastrowid
 
 
 @router.post("/recommendations/{recommendation_id}/review")

@@ -30,7 +30,7 @@ from typing import Optional
 from fastapi import Header, HTTPException, status
 from backend.routes_auth import router as auth_router
 from backend.routes_admin import router as admin_router
-from backend.routes_data import router as data_router, get_auth_user
+from backend.routes_data import router as data_router, legacy_task_router, get_auth_user
 from backend.routes_customers import router as customers_router
 from backend.routes_marketing import router as marketing_router
 from backend.routes_notifications import router as notifications_router
@@ -42,7 +42,6 @@ from backend.services.travel_reminder_service import (
     stop_travel_reminder_scheduler,
     TravelReminderService
 )
-from backend.routes_data import router as data_router
 from backend.routes_finance import router as finance_router
 from backend.routes_workforce import router as workforce_router
 from database.migrate_module4_workforce import run_migration as run_module4_migration
@@ -129,7 +128,16 @@ for prefix in ["/api/v1", "/api"]:
     app.include_router(feedback_router, prefix=prefix)
     app.include_router(agent_router, prefix=prefix)
     app.include_router(offers_router, prefix=prefix)
-    app.include_router(workforce_router)
+
+# The workforce router already contains the /api/v1/workforce prefix.
+app.include_router(workforce_router)
+
+# Keep the previous unversioned task URLs as compatibility adapters.
+app.include_router(legacy_task_router, prefix="/api")
+
+# Finance has its own /finance prefix and is intentionally available under both API roots.
+app.include_router(finance_router, prefix="/api/v1")
+app.include_router(finance_router, prefix="/api")
 
 
 @app.post("/api/v1/reminders/evaluate")
@@ -150,20 +158,6 @@ def evaluate_travel_reminders(
         )
     ref_d = datetime.strptime(reference_date, "%Y-%m-%d").date() if reference_date else None
     return TravelReminderService.evaluate_reminders(reference_date=ref_d)
-# Mount routes under both /api/v1 (recommended spec) and /api (standard fallback)
-app.include_router(auth_router, prefix="/api/v1")
-app.include_router(admin_router, prefix="/api/v1")
-app.include_router(workforce_router, prefix="/api/v1")
-app.include_router(data_router, prefix="/api/v1")
-app.include_router(finance_router, prefix="/api/v1")
-
-app.include_router(auth_router, prefix="/api")
-app.include_router(admin_router, prefix="/api")
-app.include_router(data_router, prefix="/api")
-app.include_router(finance_router, prefix="/api")
-app.include_router(workforce_router)
-
-
 @app.get("/")
 def root():
     return {
