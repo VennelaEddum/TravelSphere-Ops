@@ -32,6 +32,14 @@ const isRecordActive = (record) =>
   record.is_active !== 0 && record.is_active !== false
   && record.is_active !== '0' && record.is_active !== 'false';
 
+const getSystemRoleLabel = (role) => {
+  const normalized = String(role || '').trim().toLowerCase().replace(/_/g, ' ');
+  if (normalized === 'franchise owner') return 'Franchise Owner';
+  if (normalized === 'branch manager' || normalized === 'franchise manager') return 'Branch Manager';
+  if (normalized === 'staff') return 'Staff';
+  return String(role || 'Unknown Role');
+};
+
 const getApiErrorMessage = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   if (Array.isArray(detail)) return detail.map((item) => item.msg).filter(Boolean).join(', ') || fallback;
@@ -70,6 +78,8 @@ export const StaffManagement = () => {
   const [notice, setNotice] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('All');
+  const [roleFilter, setRoleFilter] = useState('All');
+  const [branchFilter, setBranchFilter] = useState('All');
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -124,14 +134,14 @@ export const StaffManagement = () => {
     }
 
     try {
-      const response = await api.get('/workforce/staff', { params });
+      const response = await api.get('/workforce/staff', {
+        params: { ...params, include_leadership: true }
+      });
       if (!Array.isArray(response.data?.staff)) {
         throw new Error('The staff service returned an unexpected response.');
       }
 
-      let scopedRows = response.data.staff.filter(
-        (staff) => String(staff.role || '').trim().toLowerCase() === ROLES.STAFF.toLowerCase()
-      );
+      let scopedRows = response.data.staff;
       if (isFranchiseOwner) {
         scopedRows = scopedRows.filter(
           (staff) => String(staff.franchise_id) === String(user.franchiseId)
@@ -163,16 +173,21 @@ export const StaffManagement = () => {
     loadStaff();
   }, [loadStaff]);
 
-  const branchOptions = useMemo(() => branches
-    .filter(isRecordActive)
-    .filter((branch) => {
+  const scopedBranchOptions = useMemo(
+    () => branches.filter((branch) => {
       if (isFranchiseOwner) return String(branch.franchise_id) === String(user?.franchiseId);
       if (isBranchManager) return String(branch.branch_id) === String(user?.branchId);
       if (isSuperAdmin && selectedBranch && selectedBranch !== 'All Branches') {
         return branch.branch_name?.trim().toLowerCase() === selectedBranch.trim().toLowerCase();
       }
       return true;
-    }), [branches, isBranchManager, isFranchiseOwner, isSuperAdmin, selectedBranch, user?.branchId, user?.franchiseId]);
+    }),
+    [branches, isBranchManager, isFranchiseOwner, isSuperAdmin, selectedBranch, user?.branchId, user?.franchiseId]
+  );
+  const branchOptions = useMemo(
+    () => scopedBranchOptions.filter(isRecordActive),
+    [scopedBranchOptions]
+  );
 
   const filteredStaff = useMemo(() => staffList.filter((staff) => {
     const query = searchQuery.trim().toLowerCase();
@@ -185,12 +200,32 @@ export const StaffManagement = () => {
       staff.email
     ].some((value) => String(value || '').toLowerCase().includes(query));
     const matchesDept = deptFilter === 'All' || staff.department === deptFilter;
-    return matchesSearch && matchesDept;
-  }), [deptFilter, searchQuery, staffList]);
+    const matchesRole = roleFilter === 'All' || getSystemRoleLabel(staff.role) === roleFilter;
+    const matchesBranch = branchFilter === 'All'
+      || String(staff.branch_id) === branchFilter;
+    return matchesSearch && matchesDept && matchesRole && matchesBranch;
+  }), [branchFilter, deptFilter, roleFilter, searchQuery, staffList]);
 
   const departments = useMemo(() => Array.from(new Set(
     staffList.map((staff) => staff.department).filter(Boolean)
   )).sort(), [staffList]);
+  const directoryRoles = useMemo(() => {
+    const roleOrder = ['Franchise Owner', 'Branch Manager', 'Staff'];
+    const visibleRoles = new Set(staffList.map((staff) => getSystemRoleLabel(staff.role)));
+    return roleOrder.filter((directoryRole) => visibleRoles.has(directoryRole));
+  }, [staffList]);
+  const directoryFiltersActive = Boolean(
+    searchQuery.trim()
+    || deptFilter !== 'All'
+    || roleFilter !== 'All'
+    || branchFilter !== 'All'
+  );
+  const resetDirectoryFilters = () => {
+    setSearchQuery('');
+    setDeptFilter('All');
+    setRoleFilter('All');
+    setBranchFilter('All');
+  };
 
   const totalCount = staffList.length;
   const activeCount = staffList.filter(isRecordActive).length;
@@ -237,6 +272,7 @@ export const StaffManagement = () => {
   };
 
   const handleOpenEdit = (staff) => {
+    if (!canManageStaff || getSystemRoleLabel(staff.role) !== 'Staff') return;
     setSelectedStaff(staff);
     setFormData({
       full_name: staff.full_name || '',
@@ -277,6 +313,7 @@ export const StaffManagement = () => {
   };
 
   const handleToggleActive = async (staff) => {
+    if (!canManageStaff || getSystemRoleLabel(staff.role) !== 'Staff') return;
     setError('');
     setNotice('');
     setUpdatingUserId(staff.id);
@@ -336,9 +373,9 @@ export const StaffManagement = () => {
       )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard title="Staff in Scope" value={loading ? '—' : formatNumber(totalCount)} subtext="Live staff profiles" icon={Users} variant="teal" loading={loading} />
-        <MetricCard title="Active Accounts" value={loading ? '—' : formatNumber(activeCount)} subtext="Enabled staff access" icon={CheckCircle2} variant="emerald" loading={loading} />
-        <MetricCard title="Inactive Accounts" value={loading ? '—' : formatNumber(inactiveCount)} subtext="Disabled staff access" icon={Clock} variant="amber" loading={loading} />
+        <MetricCard title="Directory Members" value={loading ? '—' : formatNumber(totalCount)} subtext="Live scoped profiles" icon={Users} variant="teal" loading={loading} />
+        <MetricCard title="Active Accounts" value={loading ? '—' : formatNumber(activeCount)} subtext="Enabled directory access" icon={CheckCircle2} variant="emerald" loading={loading} />
+        <MetricCard title="Inactive Accounts" value={loading ? '—' : formatNumber(inactiveCount)} subtext="Disabled directory access" icon={Clock} variant="amber" loading={loading} />
         <MetricCard title="Departments" value={loading ? '—' : formatNumber(departments.length)} subtext="Represented in this scope" icon={Award} variant="navy" loading={loading} />
       </div>
 
@@ -348,7 +385,7 @@ export const StaffManagement = () => {
             <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
-              placeholder="Search name, code, designation..."
+              placeholder="Search name, code, job designation..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3.5 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 sm:text-sm"
@@ -364,6 +401,35 @@ export const StaffManagement = () => {
               <option value="All">All Departments</option>
               {departments.map((department) => <option key={department} value={department}>{department}</option>)}
             </select>
+            <select
+              aria-label="Filter by system role"
+              value={roleFilter}
+              onChange={(event) => setRoleFilter(event.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500 sm:text-sm"
+            >
+              <option value="All">All Roles</option>
+              {directoryRoles.map((directoryRole) => (
+                <option key={directoryRole} value={directoryRole}>{directoryRole}</option>
+              ))}
+            </select>
+            {(isSuperAdmin || isFranchiseOwner) && (
+              <select
+                aria-label="Filter by branch"
+                value={branchFilter}
+                onChange={(event) => setBranchFilter(event.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500 sm:text-sm"
+              >
+                <option value="All">All Branches</option>
+                {scopedBranchOptions.map((branch) => (
+                  <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
+                ))}
+              </select>
+            )}
+            {directoryFiltersActive && (
+              <Button type="button" variant="ghost" size="sm" onClick={resetDirectoryFilters}>
+                Reset Filters
+              </Button>
+            )}
             <Button type="button" variant="secondary" size="sm" icon={RefreshCw} onClick={loadStaff} loading={loading}>
               Refresh
             </Button>
@@ -376,12 +442,9 @@ export const StaffManagement = () => {
           <EmptyState
             title={staffList.length ? 'No staff members found' : 'No staff records in this scope'}
             description={staffList.length
-              ? 'Adjust your search or department filters.'
+              ? 'Adjust your search, department, role, or branch filters.'
               : 'Staff profiles will appear here when the authorized backend scope contains records.'}
-            onReset={staffList.length ? () => {
-              setSearchQuery('');
-              setDeptFilter('All');
-            } : undefined}
+            onReset={staffList.length ? resetDirectoryFilters : undefined}
             actionLabel={!staffList.length && canManageStaff && branchOptions.length ? 'Add Staff Member' : undefined}
             onAction={!staffList.length && canManageStaff && branchOptions.length ? handleOpenAdd : undefined}
           />
@@ -391,7 +454,7 @@ export const StaffManagement = () => {
               <thead className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-semibold">Staff Member</th>
-                  <th className="px-4 py-3 font-semibold">Department & Job Designation</th>
+                  <th className="px-4 py-3 font-semibold">System Role & Job Designation</th>
                   <th className="px-4 py-3 font-semibold">Branch</th>
                   <th className="px-4 py-3 font-semibold">Shift Timing</th>
                   <th className="px-4 py-3 font-semibold">Leave Balance</th>
@@ -402,6 +465,8 @@ export const StaffManagement = () => {
               <tbody className="divide-y divide-slate-100">
                 {filteredStaff.map((staff) => {
                   const active = isRecordActive(staff);
+                  const systemRole = getSystemRoleLabel(staff.role);
+                  const isStaffRecord = systemRole === 'Staff';
                   return (
                     <tr key={staff.id} className="transition-colors hover:bg-slate-50/80">
                       <td className="px-4 py-3.5">
@@ -409,7 +474,10 @@ export const StaffManagement = () => {
                         <span className="text-[10px] text-slate-400">{staff.employee_code || '—'} · {staff.phone || 'No phone'}</span>
                       </td>
                       <td className="px-4 py-3.5">
-                        <span className="block font-medium text-slate-800">{staff.title || '—'}</span>
+                        <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                          <Badge variant={isStaffRecord ? 'primary' : 'warning'} size="sm">{systemRole}</Badge>
+                          <span className="font-medium text-slate-800">{staff.title || '—'}</span>
+                        </div>
                         <span className="text-[11px] text-slate-500">{staff.department || '—'}</span>
                       </td>
                       <td className="px-4 py-3.5 font-medium text-slate-700">{staff.branch_name || '—'}</td>
@@ -432,7 +500,7 @@ export const StaffManagement = () => {
                           >
                             <Eye className="h-4 w-4" />
                           </button>
-                          {canManageStaff && (
+                          {canManageStaff && isStaffRecord && (
                             <>
                               <button
                                 type="button"
@@ -584,6 +652,7 @@ export const StaffManagement = () => {
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">Staff Profile</h4>
               <div className="space-y-2 rounded-xl border border-slate-100 bg-white p-3.5">
                 <div className="flex items-center justify-between gap-3"><span className="text-slate-500">Employee ID:</span><span className="font-mono font-bold text-slate-800">{selectedStaff.employee_code || '—'}</span></div>
+                <div className="flex items-center justify-between gap-3"><span className="text-slate-500">System Role:</span><Badge variant={getSystemRoleLabel(selectedStaff.role) === 'Staff' ? 'primary' : 'warning'} size="sm">{getSystemRoleLabel(selectedStaff.role)}</Badge></div>
                 <div className="flex items-center justify-between gap-3"><span className="text-slate-500">Job Designation:</span><span className="font-semibold text-slate-800">{selectedStaff.title || '—'}</span></div>
                 <div className="flex items-center justify-between gap-3"><span className="text-slate-500">Department:</span><span className="font-semibold text-slate-800">{selectedStaff.department || '—'}</span></div>
                 <div className="flex items-center justify-between gap-3"><span className="text-slate-500"><Building className="mr-1 inline h-3.5 w-3.5" />Branch:</span><span className="text-slate-800">{selectedStaff.branch_name || '—'}</span></div>

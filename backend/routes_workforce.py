@@ -134,6 +134,7 @@ def _get_branch_franchise_id(conn, branch_id: Optional[int]) -> Optional[int]:
 @router.get("/staff")
 def list_staff(
     branch_id: Optional[int] = Query(default=None),
+    include_leadership: bool = Query(default=False),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     role = _role_key(user.get("role"))
@@ -164,29 +165,63 @@ def list_staff(
         """
         params: List[Any] = []
 
-        if role == "super admin":
-            if branch_id is not None:
-                sql += " AND u.branch_id = ?"
-                params.append(branch_id)
-        elif role == "franchise owner":
-            sql += " AND u.franchise_id = ?"
-            params.append(user.get("franchiseId"))
-            if branch_id is not None:
-                b_fran = _get_branch_franchise_id(conn, branch_id)
-                if not can_access_branch(user, branch_id, b_fran):
-                    deny(user, "Branch outside your franchise scope", "branch", branch_id)
-                sql += " AND u.branch_id = ?"
-                params.append(branch_id)
-        elif role == "branch manager":
-            if branch_id is not None and branch_id != user.get("branchId"):
-                b_fran = _get_branch_franchise_id(conn, branch_id)
-                if not can_access_branch(user, branch_id, b_fran):
+        if include_leadership:
+            directory_roles = (
+                " AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) "
+                "IN ('franchise owner', 'branch manager', 'franchise manager', 'staff')"
+            )
+            manager_roles = (
+                " AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) "
+                "IN ('branch manager', 'franchise manager', 'staff')"
+            )
+            if role == "super admin":
+                if branch_id is not None:
+                    sql += " AND u.branch_id = ?"
+                    params.append(branch_id)
+                sql += directory_roles
+            elif role == "franchise owner":
+                sql += " AND u.franchise_id = ?"
+                params.append(user.get("franchiseId"))
+                if branch_id is not None:
+                    b_fran = _get_branch_franchise_id(conn, branch_id)
+                    if not can_access_branch(user, branch_id, b_fran):
+                        deny(user, "Branch outside your franchise scope", "branch", branch_id)
+                    sql += " AND u.branch_id = ?"
+                    params.append(branch_id)
+                sql += directory_roles
+            elif role == "branch manager":
+                if branch_id is not None and branch_id != user.get("branchId"):
                     deny(user, "Branch outside your manager scope", "branch", branch_id)
-            sql += " AND u.branch_id = ?"
-            params.append(user.get("branchId"))
+                sql += " AND u.branch_id = ?"
+                params.append(user.get("branchId"))
+                sql += manager_roles
+            else:
+                sql += " AND u.id = ?"
+                params.append(user.get("userId"))
         else:
-            sql += " AND u.id = ?"
-            params.append(user.get("userId"))
+            if role == "super admin":
+                if branch_id is not None:
+                    sql += " AND u.branch_id = ?"
+                    params.append(branch_id)
+            elif role == "franchise owner":
+                sql += " AND u.franchise_id = ?"
+                params.append(user.get("franchiseId"))
+                if branch_id is not None:
+                    b_fran = _get_branch_franchise_id(conn, branch_id)
+                    if not can_access_branch(user, branch_id, b_fran):
+                        deny(user, "Branch outside your franchise scope", "branch", branch_id)
+                    sql += " AND u.branch_id = ?"
+                    params.append(branch_id)
+            elif role == "branch manager":
+                if branch_id is not None and branch_id != user.get("branchId"):
+                    b_fran = _get_branch_franchise_id(conn, branch_id)
+                    if not can_access_branch(user, branch_id, b_fran):
+                        deny(user, "Branch outside your manager scope", "branch", branch_id)
+                sql += " AND u.branch_id = ?"
+                params.append(user.get("branchId"))
+            else:
+                sql += " AND u.id = ?"
+                params.append(user.get("userId"))
 
         sql += " ORDER BY u.full_name ASC"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]

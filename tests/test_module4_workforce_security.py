@@ -167,6 +167,99 @@ def _login(client: TestClient, email: str) -> dict:
     return {"Authorization": f"Bearer {res.json()['token']}"}
 
 
+def test_staff_directory_leadership_visibility_is_scoped_and_opt_in(isolated_client):
+    client, get_conn = isolated_client
+    conn = get_conn()
+    password_hash = conn.execute("SELECT password_hash FROM users WHERE id = 104").fetchone()[0]
+    conn.execute("UPDATE users SET is_active = 0 WHERE id = 105")
+    conn.execute(
+        """
+        INSERT INTO users
+            (id, email, password_hash, full_name, phone, role, title, franchise_id, branch_id, branch_name, city, is_active)
+        VALUES
+            (107, 'admin2@test.demo', ?, 'Global Admin', '9000000107', 'Super Admin', 'Administrator', NULL, NULL, NULL, 'Mumbai', 1),
+            (108, 'owner2@test.demo', ?, 'Other Franchise Owner', '9000000108', 'Franchise Owner', 'Owner', 2, NULL, NULL, 'Jaipur', 1)
+        """,
+        (password_hash, password_hash),
+    )
+    conn.commit()
+    conn.close()
+
+    super_admin = _login(client, "admin2@test.demo")
+    owner = _login(client, "owner1@test.demo")
+    manager = _login(client, "mgr_mum@test.demo")
+    staff = _login(client, "staff_mum@test.demo")
+
+    default_response = client.get("/api/v1/workforce/staff", headers=owner)
+    explicit_default_response = client.get(
+        "/api/v1/workforce/staff?include_leadership=false",
+        headers=owner,
+    )
+    assert default_response.status_code == 200
+    assert default_response.json() == explicit_default_response.json()
+
+    owner_rows = client.get(
+        "/api/v1/workforce/staff?include_leadership=true",
+        headers=owner,
+    ).json()["staff"]
+    assert {row["role"] for row in owner_rows} == {
+        "Franchise Owner",
+        "Branch Manager",
+        "Staff",
+    }
+    assert all(row["franchise_id"] == 1 for row in owner_rows)
+    assert any(row["id"] == 105 and row["is_active"] == 0 for row in owner_rows)
+
+    manager_rows = client.get(
+        "/api/v1/workforce/staff?include_leadership=true",
+        headers=manager,
+    ).json()["staff"]
+    assert {102, 104}.issubset({row["id"] for row in manager_rows})
+    assert all(row["branch_id"] == 1 for row in manager_rows)
+    assert {row["role"] for row in manager_rows}.issubset({"Branch Manager", "Staff"})
+
+    staff_rows = client.get(
+        "/api/v1/workforce/staff?include_leadership=true",
+        headers=staff,
+    ).json()["staff"]
+    assert [row["id"] for row in staff_rows] == [104]
+
+    admin_rows = client.get(
+        "/api/v1/workforce/staff?include_leadership=true",
+        headers=super_admin,
+    ).json()["staff"]
+    assert {101, 102, 103, 104, 105, 106, 108}.issubset({row["id"] for row in admin_rows})
+    assert 107 not in {row["id"] for row in admin_rows}
+    branch_rows = client.get(
+        "/api/v1/workforce/staff?include_leadership=true&branch_id=1",
+        headers=super_admin,
+    ).json()["staff"]
+    assert {102, 104}.issubset({row["id"] for row in branch_rows})
+    assert all(row["branch_id"] == 1 for row in branch_rows)
+
+    forbidden_branch = client.get(
+        "/api/v1/workforce/staff?include_leadership=true&branch_id=3",
+        headers=owner,
+    )
+    assert forbidden_branch.status_code == 403
+    manager_forbidden_branch = client.get(
+        "/api/v1/workforce/staff?include_leadership=true&branch_id=2",
+        headers=manager,
+    )
+    assert manager_forbidden_branch.status_code == 403
+    required_fields = {
+        "role",
+        "title",
+        "branch_id",
+        "branch_name",
+        "franchise_id",
+        "department",
+        "shift_timing",
+        "is_active",
+    }
+    assert all(required_fields.issubset(row) for row in owner_rows)
+
+
 def test_1_unauthenticated_and_invalid_token_denied(isolated_client):
     client, _ = isolated_client
     assert client.get("/api/v1/workforce/staff").status_code == 401

@@ -166,15 +166,20 @@ const getLeaveDayCount = (leave) => {
 const MANAGER_TOUR_STEPS = (directoryDescription) => [
   { title: 'Workforce Navigation', description: 'Use these role-scoped tabs to switch between Staff Directory, Task Board, Attendance & Shifts, and Employee Productivity.', tab: 'current', targetId: 'tour-tabs' },
   { title: 'Staff Directory Tab', description: 'Open the Staff Directory tab to view and manage workforce profiles.', tab: 'directory', targetId: 'tour-tab-directory' },
-  { title: 'Staff Directory', description: directoryDescription, tab: 'directory', targetId: 'tour-staff-section' },
-  { title: 'Task Board & Assignments Tab', description: 'Open the Task Board & Assignments tab to manage work in your authorized scope.', tab: 'tasks', targetId: 'tour-tab-tasks' },
-  { title: 'Create Tasks & Deadline Reminders', description: 'Use + Add Task to assign work or publish unassigned tasks to the branch pool, send deadline reminders, and review reassignment requests.', tab: 'tasks', targetId: 'tour-task-header' },
-  { title: 'Filter & Manage Assignments', description: 'Narrow tasks by assignment, status, priority, employee, or due date, and reassign work as needed.', tab: 'tasks', targetId: 'tour-task-filters' },
+  { title: 'Directory & Role/Branch Filters', description: directoryDescription, tab: 'directory', targetId: 'tour-staff-section' },
+  { title: 'Task Board Tab', description: 'Open the Task Board & Assignments tab to manage work in your authorized scope.', tab: 'tasks', targetId: 'tour-tab-tasks' },
+  { title: 'Create Tasks & Deadline Reminders', description: 'Use + Add Task and Send Deadline Reminders; flagged reassignment and blocked-task alerts appear below when review is needed.', tab: 'tasks', targetId: 'tour-task-header' },
+  { title: 'Reassignment Requests', description: "Review the staff member's reason and open Reassign Now to assign the task to another employee.", tab: 'tasks', targetId: 'tour-reassignment-section', fallbackTargetId: 'tour-task-table' },
+  { title: 'Blocked / Waiting Tasks', description: 'Review the blocker, then reassign the task or view it and unblock it.', tab: 'tasks', targetId: 'tour-blocked-section', fallbackTargetId: 'tour-task-table' },
+  { title: 'Task Filters & Board', description: 'Narrow tasks by assignment, status, priority, employee, or due date, and manage the assignment table.', tab: 'tasks', targetId: 'tour-task-filters' },
   { title: 'Attendance & Shifts Tab', description: 'Open Attendance & Shifts to record punches, review history, and manage leave.', tab: 'attendance', targetId: 'tour-tab-attendance' },
-  { title: 'Attendance History', description: 'Record your daily punch and switch between Today, Weekly, and Monthly attendance logs.', tab: 'attendance', targetId: 'tour-attendance-section' },
-  { title: 'Leave Reviews', description: 'Review scoped leave requests and approve or reject them with reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
+  { title: 'Daily Attendance Punch', description: 'Record your own daily check-in and check-out.', tab: 'attendance', targetId: 'tour-attendance-punch' },
+  { title: 'Attendance History (Today/Weekly/Monthly)', description: 'Review attendance records and switch between Today, Weekly, and Monthly history.', tab: 'attendance', targetId: 'tour-attendance-records' },
+  { title: 'Leave Management Reviews', description: 'Review scoped leave requests and approve or reject them with reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
   { title: 'Employee Productivity Tab', description: 'Open Employee Productivity to compare workload, risk, and branch performance.', tab: 'productivity', targetId: 'tour-tab-productivity' },
-  { title: 'Productivity Charts & AI Analyst', description: 'Explore interactive workforce charts and ask the AI Workforce Analyst about understaffing risks.', tab: 'productivity', targetId: 'tour-analytics-charts' }
+  { title: 'Role-Scoped Analytics Filters & KPIs', description: 'Choose a date range and scope-specific filters to update the productivity metrics.', tab: 'productivity', targetId: 'tour-analytics-filters' },
+  { title: 'Interactive Recharts Analytics', description: 'Explore task status, workload, priority, leave, and branch or trend charts.', tab: 'productivity', targetId: 'tour-analytics-charts' },
+  { title: 'AI Workforce & Understaffing Analyst', description: 'Ask the AI Workforce Analyst about workload and understaffing risks in your authorized scope.', tab: 'productivity', targetId: 'tour-ai-analyst' }
 ];
 
 const WORKFORCE_TOUR_STEPS = {
@@ -183,15 +188,17 @@ const WORKFORCE_TOUR_STEPS = {
   'Branch Manager': MANAGER_TOUR_STEPS('View your branch staff, manage their designations, and review active status.'),
   Staff: [
     { title: 'Workforce Navigation', description: 'Use these tabs to switch between Branch Task Board, Attendance & Shifts, My Personal Tasks, and My Productivity.', tab: 'current', targetId: 'tour-tabs' },
-    { title: 'Task Board & Assignments Tab', description: 'Open the branch-wide Task Board & Assignments tab.', tab: 'tasks', targetId: 'tour-tab-tasks' },
+    { title: 'Task Board Tab', description: 'Open the branch-wide Task Board & Assignments tab.', tab: 'tasks', targetId: 'tour-tab-tasks' },
     { title: 'Branch Task Board & Claiming', description: 'See who owns each branch task and click Claim Task on open unassigned tasks.', tab: 'tasks', targetId: 'tour-task-table' },
     { title: 'Attendance & Shifts Tab', description: 'Open Attendance & Shifts to record your punches and review history and leave.', tab: 'attendance', targetId: 'tour-tab-attendance' },
-    { title: 'Daily Attendance & History', description: 'Record your shift Punch In/Out and toggle between Today, Weekly, and Monthly attendance history.', tab: 'attendance', targetId: 'tour-attendance-section' },
+    { title: 'Daily Attendance Punch', description: 'Record your shift Punch In/Out for today.', tab: 'attendance', targetId: 'tour-attendance-punch' },
+    { title: 'Attendance History (Today/Weekly/Monthly)', description: 'Review your attendance records and toggle between Today, Weekly, and Monthly history.', tab: 'attendance', targetId: 'tour-attendance-records' },
     { title: 'Apply & Track Leave Requests', description: 'Submit a leave request and track dates, day count, approval status, and reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
     { title: 'My Personal Tasks Tab', description: 'Open My Personal Tasks to focus on work assigned specifically to you.', tab: 'personal', targetId: 'tour-tab-personal' },
     { title: 'My Personal Tasks', description: 'Start, pause or block with a reason, complete, or request reassignment from your manager.', tab: 'personal', targetId: 'tour-task-table' },
     { title: 'My Productivity Tab', description: 'Open your personal productivity view.', tab: 'staff_productivity', targetId: 'tour-tab-staff_productivity' },
-    { title: 'My Productivity', description: 'Track your personal completion rate, task priority mix, and recent activity with interactive charts.', tab: 'staff_productivity', targetId: 'tour-staff-analytics' }
+    { title: 'My Productivity KPIs', description: 'Track your personal task completion and attendance metrics for the selected filters.', tab: 'staff_productivity', targetId: 'tour-staff-kpis' },
+    { title: 'My Personal Charts', description: 'Explore your task status, priority, and daily task and attendance activity charts.', tab: 'staff_productivity', targetId: 'tour-staff-analytics' }
   ]
 };
 
@@ -740,9 +747,14 @@ export const WorkforceTasks = () => {
     removeHighlight();
 
     const timeoutId = window.setTimeout(() => {
-      const target = document.querySelector(`[data-tour-id="${step.targetId}"]`);
+      const targetId = document.querySelector(`[data-tour-id="${step.targetId}"]`)
+        ? step.targetId
+        : step.fallbackTargetId;
+      const target = targetId
+        ? document.querySelector(`[data-tour-id="${targetId}"]`)
+        : null;
       if (!target) return;
-      if (step.targetId.startsWith('tour-tab-')) {
+      if (targetId.startsWith('tour-tab-')) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else {
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1890,7 +1902,7 @@ export const WorkforceTasks = () => {
           </div>
 
           {pendingReassignmentTasks.length > 0 && (
-            <section className="space-y-3 rounded-xl border border-amber-300 border-l-4 border-l-amber-500 bg-amber-50/70 p-4 shadow-sm">
+            <section data-tour-id="tour-reassignment-section" className="space-y-3 rounded-xl border border-amber-300 border-l-4 border-l-amber-500 bg-amber-50/70 p-4 shadow-sm">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                 <div>
@@ -1932,7 +1944,7 @@ export const WorkforceTasks = () => {
           )}
 
           {blockedTasks.length > 0 && (
-            <section className="space-y-3 rounded-xl border border-rose-300 border-l-4 border-l-rose-500 bg-rose-50/70 p-4 shadow-sm">
+            <section data-tour-id="tour-blocked-section" className="space-y-3 rounded-xl border border-rose-300 border-l-4 border-l-rose-500 bg-rose-50/70 p-4 shadow-sm">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
                 <div>
@@ -2502,7 +2514,7 @@ export const WorkforceTasks = () => {
       {/* Tab: Attendance & Shifts */}
       {activeTab === 'attendance' && (
         <div className="space-y-6">
-          <section className="rounded-xl border border-teal-200 bg-gradient-to-br from-white to-teal-50/70 p-5 shadow-sm sm:p-6">
+          <section data-tour-id="tour-attendance-punch" className="rounded-xl border border-teal-200 bg-gradient-to-br from-white to-teal-50/70 p-5 shadow-sm sm:p-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
@@ -2570,6 +2582,7 @@ export const WorkforceTasks = () => {
           </section>
 
           <section data-tour-id="tour-attendance-section" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+            <div data-tour-id="tour-attendance-records">
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
@@ -2661,6 +2674,7 @@ export const WorkforceTasks = () => {
                 </table>
               </div>
             )}
+            </div>
             <p className="mt-3 text-[11px] text-slate-500">
               Shift schedules are not returned by the current attendance API, so no sample roster is shown.
             </p>
@@ -2894,7 +2908,7 @@ export const WorkforceTasks = () => {
               <h2 className="text-lg font-bold text-slate-900">Employee productivity</h2>
               <p className="mt-1 text-xs text-slate-500">Live workforce metrics for {scopeLabel}.</p>
             </div>
-            <div className="flex flex-wrap items-end justify-end gap-2" aria-label="Role-scoped analytics filters">
+            <div data-tour-id="tour-analytics-filters" className="flex flex-wrap items-end justify-end gap-2" aria-label="Role-scoped analytics filters">
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-sm" aria-label="Analytics date range">
                 {ANALYTICS_RANGES.map((range) => (
                   <button
@@ -3258,7 +3272,7 @@ export const WorkforceTasks = () => {
           </div>
 
           {canManageTasks && (
-            <section className="space-y-5 rounded-2xl border border-teal-200 bg-gradient-to-br from-white via-white to-emerald-50/70 p-5 shadow-sm sm:p-6">
+            <section data-tour-id="tour-ai-analyst" className="space-y-5 rounded-2xl border border-teal-200 bg-gradient-to-br from-white via-white to-emerald-50/70 p-5 shadow-sm sm:p-6">
             <div className="flex items-start gap-3">
               <div className="rounded-xl bg-teal-100 p-2.5 text-teal-700">
                 <Sparkles className="h-5 w-5" />
@@ -3381,7 +3395,7 @@ export const WorkforceTasks = () => {
       )}
 
       {activeTab === 'staff_productivity' && isStaff && (
-        <section data-tour-id="tour-staff-analytics" className="space-y-6">
+        <section className="space-y-6">
           <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
             <div>
             <h2 className="text-lg font-bold text-slate-900">My Productivity</h2>
@@ -3437,7 +3451,7 @@ export const WorkforceTasks = () => {
             </p>
           )}
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div data-tour-id="tour-staff-kpis" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard
               title="My Total Tasks"
               value={taskMetricsUnavailable ? '—' : analyticsTasks.length}
@@ -3472,7 +3486,7 @@ export const WorkforceTasks = () => {
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+          <div data-tour-id="tour-staff-analytics" className="grid grid-cols-1 gap-5 xl:grid-cols-2">
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="mb-3">
                 <h3 className="text-sm font-bold text-slate-900">My Task Status Distribution</h3>
