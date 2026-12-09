@@ -688,11 +688,13 @@ export const WorkforceTasks = () => {
   }, [activeTab, handleTabChange, isTourOpen, tourStepIndex, tourSteps]);
 
   const currentUserId = user?.id ?? user?.userId;
-  const ownAttendanceRecord = currentUserId == null
-    ? null
-    : attendanceRecords.find((record) => String(record.user_id) === String(currentUserId));
-  const ownPunchInRecorded = Boolean(ownAttendanceRecord?.punch_in);
-  const ownPunchOutRecorded = Boolean(ownAttendanceRecord?.punch_out);
+  const todayAttendanceRecord = (
+    currentUserId == null
+      ? null
+      : attendanceRecords.find((record) => String(record.user_id) === String(currentUserId))
+  ) || (isStaff && attendanceRecords.length === 1 ? attendanceRecords[0] : null);
+  const ownPunchInRecorded = Boolean(todayAttendanceRecord?.punch_in);
+  const ownPunchOutRecorded = Boolean(todayAttendanceRecord?.punch_out);
   const personalTasks = currentUserId == null
     ? []
     : tasks.filter((task) => String(task.assigned_to) === String(currentUserId));
@@ -1771,15 +1773,24 @@ export const WorkforceTasks = () => {
                   Daily Attendance Punch
                 </h3>
                 <p className="mt-1 text-xs text-slate-600">Record your own check-in and check-out for today.</p>
-                <p className="mt-2 text-xs text-slate-500">
-                  {attendanceError
-                    ? 'Today’s punch status could not be confirmed.'
-                    : ownAttendanceRecord
-                    ? `Punch in: ${ownAttendanceRecord.punch_in || '—'} · Punch out: ${ownAttendanceRecord.punch_out || '—'}`
-                    : loadingAttendance
-                    ? 'Checking your attendance…'
-                    : 'No punch-in has been recorded for your account today.'}
-                </p>
+                <div className="mt-2">
+                  {!todayAttendanceRecord || !todayAttendanceRecord.punch_in ? (
+                    <Badge variant="default" size="sm">Not Punched In</Badge>
+                  ) : todayAttendanceRecord.punch_out ? (
+                    <Badge variant="success" size="sm">
+                      Shift Completed Today (In: {todayAttendanceRecord.punch_in} • Out: {todayAttendanceRecord.punch_out})
+                    </Badge>
+                  ) : (
+                    <Badge variant="primary" size="sm">
+                      Punched In (since {todayAttendanceRecord.punch_in})
+                    </Badge>
+                  )}
+                </div>
+                {ownPunchInRecorded && ownPunchOutRecorded && (
+                  <p className="mt-2 text-xs font-medium text-emerald-700">
+                    Today&apos;s shift punch is already recorded.
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -1787,7 +1798,7 @@ export const WorkforceTasks = () => {
                   size="sm"
                   icon={LogIn}
                   loading={punchLoading}
-                  disabled={ownPunchInRecorded || loadingAttendance}
+                  disabled={punchLoading || loadingAttendance || Boolean(todayAttendanceRecord?.punch_in)}
                   onClick={() => handleAttendancePunch('punch_in')}
                 >
                   Punch In
@@ -1798,7 +1809,11 @@ export const WorkforceTasks = () => {
                   size="sm"
                   icon={LogOut}
                   loading={punchLoading}
-                  disabled={!ownPunchInRecorded || ownPunchOutRecorded || Boolean(attendanceError)}
+                  disabled={
+                    punchLoading
+                    || loadingAttendance
+                    || !(Boolean(todayAttendanceRecord?.punch_in) && !todayAttendanceRecord?.punch_out)
+                  }
                   onClick={() => handleAttendancePunch('punch_out')}
                 >
                   Punch Out
