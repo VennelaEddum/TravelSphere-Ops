@@ -1,0 +1,713 @@
+﻿from datetime import date, datetime
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from backend.security import (
+    can_access_branch,
+    can_access_franchise,
+    client_ip,
+    deny,
+    get_current_user,
+    log_activity,
+    normalize_role,
+    require_roles,
+)
+from backend.services.notification_service import NotificationService
+from backend.workforce_agent import analyze_branch_workload
+from database.db_connection import get_connection
+
+router = APIRouter(prefix="/api/v1/workforce", tags=["Module 4 - Workforce & Tasks"])
+
+
+class StaffProfileUpdate(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    department: Optional[str] = Field(default=None, max_length=80)
+    shift_timing: Optional[str] = Field(default=None, max_length=80)
+
+
+class LeaveCreateRequest(BaseModel):
+    leave_type: str = Field(default="Casual Leave", min_length=2, max_length=60)
+    start_date: str
+    end_date: str
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class LeaveReviewRequest(BaseModel):
+    decision: str
+    review_note: Optional[str] = Field(default=None, max_length=400)
+
+
+class TaskCreateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=160)
+    description: Optional[str] = Field(default="", max_length=1000)
+    assigned_to: Optional[int] = None
+    branch_id: Optional[int] = None
+    due_date: Optional[str] = None
+    priority: str = Field(default="Medium")
+
+
+class TaskUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=2, max_length=160)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    assigned_to: Optional[int] = None
+    due_date: Optional[str] = None
+    priority: Optional[str] = None
+    status: Optional[str] = None
+
+
+class PunchRequest(BaseModel):
+    action: str
+
+
+def _normalize_status(val: Optional[str]) -> str:
+    mapping = {
+        "pending": "Pending",
+        "in_progress": "In Progress",
+        "in progress": "In Progress",
+        "completed": "Completed",
+        "done": "Completed",
+    }
+    if not val:
+        return "Pending"
+    return mapping.get(val.strip().lower(), val.strip())
+
+
+def _normalize_priority(val: Optional[str]) -> str:
+    mapping = {"low": "Low", "medium": "Medium", "high": "High", "urgent": "Urgent"}
+    if not val:
+        return "Medium"
+    return mapping.get(val.strip().lower(), val.strip())
+
+
+def _get_branch_franchise_id(conn, branch_id: Optional[int]) -> Optional[int]:
+    if branch_id is None:
+        return None
+    row = conn.execute("SELECT franchise_id FROM branches WHERE branch_id = ?", (branch_id,)).fetchone()
+    return row["franchise_id"] if row else None
+
+
+@router.get("/staff")
+def list_staff(
+    branch_id: Optional[int] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        sql = """
+            SELECT
+                u.id,
+                u.email,
+                u.full_name,
+                u.phone,
+                u.role,
+                u.title,
+                u.franchise_id,
+                u.branch_id,
+                COALESCE(b.branch_name, u.branch_name) AS branch_name,
+                COALESCE(b.city, u.city) AS city,
+                u.is_active,
+                COALESCE(sp.employee_code, printf('EMP-%03d', u.id)) AS employee_code,
+                COALESCE(sp.department, 'Operations') AS department,
+                COALESCE(sp.shift_timing, '09:30 AM - 06:30 PM') AS shift_timing,
+                COALESCE(sp.leave_balance, 15) AS leave_balance,
+                COALESCE(sp.productivity_score, 85) AS productivity_score
+            FROM users u
+            LEFT JOIN branches b ON u.branch_id = b.branch_id
+            LEFT JOIN staff_profiles sp ON u.id = sp.user_id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+
+        if role == "super_admin":
+            if branch_id is not None:
+                sql += " AND u.branch_id = ?"
+                params.append(branch_id)
+        elif role == "franchise_owner":
+            sql += " AND u.franchise_id = ?"
+            params.append(user.get("franchiseId"))
+            if branch_id is not None:
+                b_fran = _get_branch_franchise_id(conn, branch_id)
+                if not can_access_branch(user, branch_id, b_fran):
+                    deny(user, "Branch outside your franchise scope", "branch", branch_id)
+                sql += " AND u.branch_id = ?"
+                params.append(branch_id)
+        elif role == "branch_manager":
+            if branch_id is not None and branch_id != user.get("branchId"):
+                b_fran = _get_branch_franchise_id(conn, branch_id)
+                if not can_access_branch(user, branch_id, b_fran):
+                    deny(user, "Branch outside your manager scope", "branch", branch_id)
+            sql += " AND u.branch_id = ?"
+            params.append(user.get("branchId"))
+        else:
+            sql += " AND u.id = ?"
+            params.append(user.get("userId"))
+
+        sql += " ORDER BY u.full_name ASC"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return {"staff": rows, "count": len(rows)}
+    finally:
+        conn.close()
+
+
+@router.put("/staff/{target_user_id}")
+def update_staff_profile(
+    target_user_id: int,
+    payload: StaffProfileUpdate,
+    request: Request,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        target = conn.execute(
+            "SELECT id, full_name, phone, franchise_id, branch_id FROM users WHERE id = ?",
+            (target_user_id,),
+        ).fetchone()
+        if not target:
+            raise HTTPException(status_code=404, detail="Staff member not found")
+
+        is_self = target["id"] == user.get("userId")
+        b_fran = _get_branch_franchise_id(conn, target["branch_id"]) or target["franchise_id"]
+        allowed = (
+            role == "super_admin"
+            or (role == "franchise_owner" and can_access_franchise(user, b_fran))
+            or (role == "branch_manager" and can_access_branch(user, target["branch_id"], b_fran))
+            or (is_self and payload.department is None and payload.shift_timing is None)
+        )
+        if not allowed:
+            deny(user, "Not authorized to update this staff profile", "user", target_user_id)
+
+        new_name = payload.full_name.strip() if payload.full_name else target["full_name"]
+        new_phone = payload.phone.strip() if payload.phone is not None else target["phone"]
+
+        conn.execute(
+            "UPDATE users SET full_name = ?, phone = ? WHERE id = ?",
+            (new_name, new_phone, target_user_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO staff_profiles (user_id, department, shift_timing, updated_at)
+            VALUES (?, COALESCE(?, 'Operations'), COALESCE(?, '09:30 AM - 06:30 PM'), CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+                department = COALESCE(?, staff_profiles.department),
+                shift_timing = COALESCE(?, staff_profiles.shift_timing),
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                target_user_id,
+                payload.department,
+                payload.shift_timing,
+                payload.department,
+                payload.shift_timing,
+            ),
+        )
+        conn.commit()
+        log_activity(
+            "WORKFORCE_STAFF_UPDATED",
+            user=user,
+            resource_type="user",
+            resource_id=target_user_id,
+            ip=client_ip(request),
+        )
+        return {"message": "Staff profile updated", "user_id": target_user_id}
+    finally:
+        conn.close()
+
+
+@router.get("/leaves")
+def list_leaves(
+    status: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        sql = """
+            SELECT
+                lr.*,
+                u.full_name AS staff_name,
+                u.email AS staff_email,
+                u.role AS staff_role,
+                COALESCE(b.branch_name, u.branch_name) AS branch_name,
+                rev.full_name AS reviewer_name
+            FROM leave_requests lr
+            JOIN users u ON lr.user_id = u.id
+            LEFT JOIN branches b ON lr.branch_id = b.branch_id
+            LEFT JOIN users rev ON lr.reviewed_by = rev.id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+
+        if role == "super_admin":
+            pass
+        elif role == "franchise_owner":
+            sql += " AND lr.franchise_id = ?"
+            params.append(user.get("franchiseId"))
+        elif role == "branch_manager":
+            sql += " AND lr.branch_id = ?"
+            params.append(user.get("branchId"))
+        else:
+            sql += " AND lr.user_id = ?"
+            params.append(user.get("userId"))
+
+        if status and status.lower() != "all":
+            sql += " AND LOWER(lr.status) = LOWER(?)"
+            params.append(status.strip())
+
+        sql += " ORDER BY lr.created_at DESC, lr.leave_id DESC"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return {"leaves": rows, "count": len(rows)}
+    finally:
+        conn.close()
+
+
+@router.post("/leaves")
+def create_leave(
+    payload: LeaveCreateRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    start_dt = date.fromisoformat(payload.start_date)
+    end_dt = date.fromisoformat(payload.end_date)
+    if end_dt < start_dt:
+        raise HTTPException(status_code=400, detail="end_date cannot be earlier than start_date")
+
+    days_count = (end_dt - start_dt).days + 1
+    conn = get_connection()
+    try:
+        u_row = conn.execute(
+            "SELECT id, full_name, franchise_id, branch_id FROM users WHERE id = ?",
+            (user.get("userId"),),
+        ).fetchone()
+        if not u_row:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        cur = conn.execute(
+            """
+            INSERT INTO leave_requests
+                (user_id, franchise_id, branch_id, leave_type, start_date, end_date, days_count, reason, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending')
+            """,
+            (
+                u_row["id"],
+                u_row["franchise_id"],
+                u_row["branch_id"],
+                payload.leave_type.strip(),
+                start_dt.isoformat(),
+                end_dt.isoformat(),
+                days_count,
+                payload.reason.strip(),
+            ),
+        )
+        leave_id = cur.lastrowid
+        conn.commit()
+
+        if u_row["branch_id"]:
+            NotificationService.send_to_branch(
+                branch_id=u_row["branch_id"],
+                target_role="Branch Manager",
+                title="New Leave Request",
+                message=f"{u_row['full_name']} requested {days_count} day(s) of {payload.leave_type} ({start_dt} to {end_dt}).",
+                category="Workforce",
+                priority="Medium",
+                action_route="/workforce",
+                related_record_type="leave_request",
+                related_record_id=leave_id,
+                idempotency_key=f"leave_created_{leave_id}",
+            )
+
+        log_activity(
+            "WORKFORCE_LEAVE_REQUESTED",
+            user=user,
+            resource_type="leave_request",
+            resource_id=leave_id,
+            ip=client_ip(request),
+        )
+        row = dict(conn.execute("SELECT * FROM leave_requests WHERE leave_id = ?", (leave_id,)).fetchone())
+        return {"leave": row, "leave_id": leave_id}
+    finally:
+        conn.close()
+
+
+@router.put("/leaves/{leave_id}/review")
+def review_leave(
+    leave_id: int,
+    payload: LeaveReviewRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    decision = payload.decision.strip().capitalize()
+    if decision not in {"Approved", "Rejected"}:
+        raise HTTPException(status_code=400, detail="decision must be Approved or Rejected")
+
+    conn = get_connection()
+    try:
+        leave = conn.execute("SELECT * FROM leave_requests WHERE leave_id = ?", (leave_id,)).fetchone()
+        if not leave:
+            raise HTTPException(status_code=404, detail="Leave request not found")
+
+        b_fran = _get_branch_franchise_id(conn, leave["branch_id"]) or leave["franchise_id"]
+        if not can_access_branch(user, leave["branch_id"], b_fran):
+            deny(user, "Cannot review leave request outside your authorized branch/franchise", "leave_request", leave_id)
+
+        conn.execute(
+            """
+            UPDATE leave_requests
+            SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = CURRENT_TIMESTAMP
+            WHERE leave_id = ?
+            """,
+            (decision, user.get("userId"), (payload.review_note or "").strip() or None, leave_id),
+        )
+
+        if decision == "Approved":
+            conn.execute(
+                """
+                UPDATE staff_profiles
+                SET leave_balance = MAX(0, leave_balance - ?), updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = ?
+                """,
+                (leave["days_count"], leave["user_id"]),
+            )
+
+        conn.commit()
+
+        NotificationService.send_to_user(
+            user_id=leave["user_id"],
+            title=f"Leave Request {decision}",
+            message=f"Your {leave['leave_type']} ({leave['start_date']} to {leave['end_date']}) was {decision.lower()}.",
+            category="Workforce",
+            priority="Medium",
+            action_route="/workforce",
+            related_record_type="leave_request",
+            related_record_id=leave_id,
+            idempotency_key=f"leave_{decision.lower()}_{leave_id}",
+        )
+
+        log_activity(
+            f"WORKFORCE_LEAVE_{decision.upper()}",
+            user=user,
+            resource_type="leave_request",
+            resource_id=leave_id,
+            ip=client_ip(request),
+        )
+        updated = dict(conn.execute("SELECT * FROM leave_requests WHERE leave_id = ?", (leave_id,)).fetchone())
+        return {"leave": updated}
+    finally:
+        conn.close()
+
+
+@router.get("/tasks")
+def list_tasks(
+    status: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        sql = """
+            SELECT
+                t.*,
+                u_to.full_name AS assignee_name,
+                u_to.role AS assignee_role,
+                u_by.full_name AS assigned_by_name,
+                COALESCE(b.branch_name, u_to.branch_name) AS branch_name,
+                f.franchise_name
+            FROM tasks t
+            LEFT JOIN users u_to ON t.assigned_to = u_to.id
+            LEFT JOIN users u_by ON t.assigned_by = u_by.id
+            LEFT JOIN branches b ON t.branch_id = b.branch_id
+            LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+
+        if role == "super_admin":
+            pass
+        elif role == "franchise_owner":
+            sql += " AND t.franchise_id = ?"
+            params.append(user.get("franchiseId"))
+        elif role == "branch_manager":
+            sql += " AND t.branch_id = ?"
+            params.append(user.get("branchId"))
+        else:
+            sql += " AND t.assigned_to = ?"
+            params.append(user.get("userId"))
+
+        if status and status.lower() != "all":
+            sql += " AND LOWER(t.status) = LOWER(?)"
+            params.append(_normalize_status(status))
+
+        sql += " ORDER BY t.task_id DESC"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return {"tasks": rows, "count": len(rows)}
+    finally:
+        conn.close()
+
+
+@router.post("/tasks")
+def create_task(
+    payload: TaskCreateRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        target_branch_id = payload.branch_id if payload.branch_id is not None else user.get("branchId")
+        assignee_id = payload.assigned_to
+
+        if assignee_id is not None:
+            assignee = conn.execute(
+                "SELECT id, full_name, branch_id, franchise_id FROM users WHERE id = ?",
+                (assignee_id,),
+            ).fetchone()
+            if not assignee:
+                raise HTTPException(status_code=404, detail="Assigned user not found")
+            if target_branch_id is None:
+                target_branch_id = assignee["branch_id"]
+
+        b_fran = _get_branch_franchise_id(conn, target_branch_id) or user.get("franchiseId")
+        if role != "super_admin" and not can_access_branch(user, target_branch_id, b_fran):
+            deny(user, "Cannot assign tasks outside your authorized branch/franchise", "task", target_branch_id)
+
+        norm_prio = _normalize_priority(payload.priority)
+        cur = conn.execute(
+            """
+            INSERT INTO tasks
+                (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', CURRENT_TIMESTAMP)
+            """,
+            (
+                payload.title.strip(),
+                (payload.description or "").strip(),
+                assignee_id,
+                user.get("userId"),
+                target_branch_id,
+                b_fran,
+                payload.due_date,
+                norm_prio,
+            ),
+        )
+        task_id = cur.lastrowid
+        conn.commit()
+
+        if assignee_id:
+            NotificationService.send_to_user(
+                user_id=assignee_id,
+                title="New Task Assigned",
+                message=f"Task '{payload.title.strip()}' ({norm_prio}) has been assigned to you.",
+                category="Task",
+                priority=norm_prio if norm_prio in {"Low", "Medium", "High"} else "High",
+                action_route="/workforce",
+                related_record_type="task",
+                related_record_id=task_id,
+                idempotency_key=f"task_assigned_{task_id}",
+            )
+
+        log_activity(
+            "WORKFORCE_TASK_CREATED",
+            user=user,
+            resource_type="task",
+            resource_id=task_id,
+            ip=client_ip(request),
+        )
+        row = dict(conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone())
+        return {"task": row, "task_id": task_id}
+    finally:
+        conn.close()
+
+
+@router.put("/tasks/{task_id}")
+def update_task(
+    task_id: int,
+    payload: TaskUpdateRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        task = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+
+        is_assignee = task["assigned_to"] == user.get("userId")
+        b_fran = _get_branch_franchise_id(conn, task["branch_id"]) or task["franchise_id"]
+        is_manager_in_scope = role == "super_admin" or (
+            role in {"franchise_owner", "branch_manager"} and can_access_branch(user, task["branch_id"], b_fran)
+        )
+
+        if not (is_manager_in_scope or is_assignee):
+            deny(user, "Not authorized to modify this task", "task", task_id)
+
+        if not is_manager_in_scope and (payload.assigned_to is not None or payload.title is not None or payload.priority is not None):
+            deny(user, "Staff cannot reassign tasks or change task title/priority", "task", task_id)
+
+        new_title = payload.title.strip() if payload.title else task["title"]
+        new_desc = payload.description.strip() if payload.description is not None else task["description"]
+        new_assigned_to = payload.assigned_to if payload.assigned_to is not None else task["assigned_to"]
+        new_due = payload.due_date if payload.due_date is not None else task["due_date"]
+        new_prio = _normalize_priority(payload.priority) if payload.priority else task["priority"]
+        new_status = _normalize_status(payload.status) if payload.status else task["status"]
+        completed_at = datetime.utcnow().isoformat() if new_status == "Completed" else None
+
+        conn.execute(
+            """
+            UPDATE tasks
+            SET title = ?, description = ?, assigned_to = ?, due_date = ?, priority = ?, status = ?,
+                updated_at = CURRENT_TIMESTAMP, completed_at = COALESCE(?, completed_at)
+            WHERE task_id = ?
+            """,
+            (new_title, new_desc, new_assigned_to, new_due, new_prio, new_status, completed_at, task_id),
+        )
+        conn.commit()
+        log_activity(
+            "WORKFORCE_TASK_UPDATED",
+            user=user,
+            resource_type="task",
+            resource_id=task_id,
+            ip=client_ip(request),
+        )
+        updated = dict(conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone())
+        return {"task": updated}
+    finally:
+        conn.close()
+
+
+@router.get("/attendance")
+def list_attendance(
+    work_date: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    target_date = work_date or date.today().isoformat()
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        sql = """
+            SELECT
+                al.*,
+                u.full_name AS staff_name,
+                u.role AS staff_role,
+                COALESCE(b.branch_name, u.branch_name) AS branch_name
+            FROM attendance_logs al
+            JOIN users u ON al.user_id = u.id
+            LEFT JOIN branches b ON al.branch_id = b.branch_id
+            WHERE al.work_date = ?
+        """
+        params: List[Any] = [target_date]
+
+        if role == "super_admin":
+            pass
+        elif role == "franchise_owner":
+            sql += " AND al.franchise_id = ?"
+            params.append(user.get("franchiseId"))
+        elif role == "branch_manager":
+            sql += " AND al.branch_id = ?"
+            params.append(user.get("branchId"))
+        else:
+            sql += " AND al.user_id = ?"
+            params.append(user.get("userId"))
+
+        sql += " ORDER BY u.full_name ASC"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return {"attendance": rows, "date": target_date, "count": len(rows)}
+    finally:
+        conn.close()
+
+
+@router.post("/attendance/punch")
+def punch_attendance(
+    payload: PunchRequest,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    action = payload.action.strip().lower()
+    if action not in {"punch_in", "punch_out"}:
+        raise HTTPException(status_code=400, detail="action must be punch_in or punch_out")
+
+    today_str = date.today().isoformat()
+    now_time = datetime.now().strftime("%H:%M:%S")
+    conn = get_connection()
+    try:
+        u_row = conn.execute(
+            "SELECT id, franchise_id, branch_id FROM users WHERE id = ?",
+            (user.get("userId"),),
+        ).fetchone()
+        if not u_row:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        existing = conn.execute(
+            "SELECT * FROM attendance_logs WHERE user_id = ? AND work_date = ?",
+            (u_row["id"], today_str),
+        ).fetchone()
+
+        if action == "punch_in":
+            if existing:
+                conn.execute(
+                    "UPDATE attendance_logs SET punch_in = COALESCE(punch_in, ?), status = 'Checked In' WHERE attendance_id = ?",
+                    (now_time, existing["attendance_id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO attendance_logs (user_id, franchise_id, branch_id, work_date, punch_in, status)
+                    VALUES (?, ?, ?, ?, ?, 'Checked In')
+                    """,
+                    (u_row["id"], u_row["franchise_id"], u_row["branch_id"], today_str, now_time),
+                )
+        else:
+            if not existing:
+                raise HTTPException(status_code=400, detail="Punch in before punching out")
+            conn.execute(
+                "UPDATE attendance_logs SET punch_out = ?, status = 'Checked Out' WHERE attendance_id = ?",
+                (now_time, existing["attendance_id"]),
+            )
+
+        conn.commit()
+        row = dict(
+            conn.execute(
+                "SELECT * FROM attendance_logs WHERE user_id = ? AND work_date = ?",
+                (u_row["id"], today_str),
+            ).fetchone()
+        )
+        return {"attendance": row}
+    finally:
+        conn.close()
+
+
+@router.post("/agent/analyze")
+def workforce_agent_analyze(
+    branch_id: Optional[int] = Query(default=None),
+    question: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    role = normalize_role(user.get("role"))
+    conn = get_connection()
+    try:
+        scoped_branch_id = branch_id
+        scoped_franchise_id = user.get("franchiseId")
+
+        if role == "branch_manager":
+            if branch_id is not None and branch_id != user.get("branchId"):
+                b_fran = _get_branch_franchise_id(conn, branch_id)
+                if not can_access_branch(user, branch_id, b_fran):
+                    deny(user, "Cannot analyze workload for another branch", "branch", branch_id)
+            scoped_branch_id = user.get("branchId")
+        elif role == "franchise_owner" and branch_id is not None:
+            b_fran = _get_branch_franchise_id(conn, branch_id)
+            if not can_access_branch(user, branch_id, b_fran):
+                deny(user, "Cannot analyze workload outside your franchise", "branch", branch_id)
+        elif role == "super_admin":
+            scoped_franchise_id = None if branch_id is None else _get_branch_franchise_id(conn, branch_id)
+
+        result = analyze_branch_workload(
+            conn,
+            franchise_id=scoped_franchise_id,
+            branch_id=scoped_branch_id,
+            question=question,
+        )
+        return result
+    finally:
+        conn.close()
