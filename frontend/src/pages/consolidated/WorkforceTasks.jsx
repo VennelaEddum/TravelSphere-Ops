@@ -13,7 +13,6 @@ import {
   Search,
   Plus,
   ArrowUpDown,
-  BarChart3,
   ChevronLeft,
   ChevronRight,
   Play,
@@ -100,6 +99,14 @@ const ANALYTICS_RANGES = [
   { value: '90d', label: '90D' }
 ];
 const TASK_CHART_COLORS = ['#d97706', '#0d9488', '#059669', '#e11d48'];
+const TOUR_HIGHLIGHT_CLASSES = [
+  'ring-4',
+  'ring-teal-500/60',
+  'ring-offset-2',
+  'rounded-xl',
+  'transition-all',
+  'duration-300'
+];
 
 const normalizeLeaveStatus = (status) => String(status || 'Pending').trim().toLowerCase();
 
@@ -136,28 +143,40 @@ const getLeaveDayCount = (leave) => {
 
 const WORKFORCE_TOUR_STEPS = {
   'Super Admin': [
-    { title: 'Global Workforce Overview', description: 'Review workforce records across the network and use the branch scope controls to focus your view.', tab: 'directory' },
-    { title: 'Cross-Branch Task Board & Filters', description: 'Search tasks across branches, combine assignment and status filters, and open task details.', tab: 'tasks' },
-    { title: 'Leave & Attendance Oversight', description: 'Review scoped leave requests and today’s attendance records.', tab: 'attendance' },
-    { title: 'Interactive Recharts Analytics', description: 'Explore task status, staff workload, priority, and leave analytics using the date range controls.', tab: 'productivity' }
+    { title: 'Global Staff Overview', description: 'Review workforce records across the network and focus on the branch or franchise you need.', tab: 'staff', targetId: 'tour-staff-section' },
+    { title: 'Cross-Branch Task Filters', description: 'Combine branch, assignment, status, employee, priority, and due-date filters.', tab: 'tasks', targetId: 'tour-task-filters' },
+    { title: 'Task Assignments', description: 'Review real task records, assignees, priorities, deadlines, and status actions.', tab: 'tasks', targetId: 'tour-task-table' },
+    { title: 'Attendance Oversight', description: 'Inspect today’s attendance records across the authorized network scope.', tab: 'attendance', targetId: 'tour-attendance-section' },
+    { title: 'Leave Oversight', description: 'Filter requests and approve or reject pending leave within the selected scope.', tab: 'attendance', targetId: 'tour-leave-section' },
+    { title: 'Workforce KPIs', description: 'Track live task totals, completion rate, overdue work, and pending leave requests.', tab: 'productivity', targetId: 'tour-analytics-kpis' },
+    { title: 'Interactive Analytics', description: 'Explore task status, staff workload, priority, and leave breakdown charts.', tab: 'productivity', targetId: 'tour-analytics-charts' }
   ],
   'Franchise Owner': [
-    { title: 'Franchise Staff Scope', description: 'Review the staff directory for your franchise and its branches.', tab: 'directory' },
-    { title: 'Franchise Task Monitoring', description: 'Monitor task assignments and progress within your franchise.', tab: 'tasks' },
-    { title: 'Leave Approvals & Attendance', description: 'Review franchise leave requests and attendance records.', tab: 'attendance' },
-    { title: 'Branch Performance Analytics', description: 'Compare task workload and leave trends for your franchise.', tab: 'productivity' }
+    { title: 'Franchise Staff Scope', description: 'Review the staff directory limited to your franchise and its branches.', tab: 'staff', targetId: 'tour-staff-section' },
+    { title: 'Franchise Task Filters', description: 'Filter assignments, employees, priorities, statuses, and due dates within your franchise.', tab: 'tasks', targetId: 'tour-task-filters' },
+    { title: 'Franchise Task Monitoring', description: 'Review task assignments and progress across authorized franchise branches.', tab: 'tasks', targetId: 'tour-task-table' },
+    { title: 'Franchise Attendance', description: 'Inspect live attendance records available in your franchise scope.', tab: 'attendance', targetId: 'tour-attendance-section' },
+    { title: 'Leave Approvals', description: 'Review franchise leave requests and act on pending approvals.', tab: 'attendance', targetId: 'tour-leave-section' },
+    { title: 'Franchise Performance KPIs', description: 'Track live task completion, overdue tasks, and pending leave requests.', tab: 'productivity', targetId: 'tour-analytics-kpis' },
+    { title: 'Branch Performance Charts', description: 'Compare real staff workload and task/leave breakdowns for your franchise.', tab: 'productivity', targetId: 'tour-analytics-charts' }
   ],
   'Branch Manager': [
-    { title: 'Branch Staff Directory', description: 'Find staff and review employee information for your branch.', tab: 'directory' },
-    { title: 'Creating & Reassigning Tasks', description: 'Create assigned tasks and monitor or reassign work within your branch.', tab: 'tasks' },
-    { title: 'Reviewing Branch Leaves & Shifts', description: 'Review leave requests and inspect the branch attendance records.', tab: 'attendance' },
-    { title: 'Team Workload & Analytics', description: 'Compare task completion, active work, and leave requests for your team.', tab: 'productivity' }
+    { title: 'Branch Staff Directory', description: 'Find staff and review employee information for your authorized branch.', tab: 'staff', targetId: 'tour-staff-section' },
+    { title: 'Creating & Reassigning Tasks', description: 'Filter work and create or reassign tasks to staff in this branch.', tab: 'tasks', targetId: 'tour-task-filters' },
+    { title: 'Branch Task Board', description: 'Monitor assigned tasks, status, priority, and deadlines for your team.', tab: 'tasks', targetId: 'tour-task-table' },
+    { title: 'Branch Attendance', description: 'Review actual attendance records for your branch.', tab: 'attendance', targetId: 'tour-attendance-section' },
+    { title: 'Reviewing Branch Leave', description: 'Approve or reject pending requests and include a reviewer note.', tab: 'attendance', targetId: 'tour-leave-section' },
+    { title: 'Team Workload KPIs', description: 'Track task totals, completion rate, overdue work, and pending leave.', tab: 'productivity', targetId: 'tour-analytics-kpis' },
+    { title: 'Team Analytics', description: 'Compare employee workload and explore task-priority or leave-status charts.', tab: 'productivity', targetId: 'tour-analytics-charts' }
   ],
   Staff: [
-    { title: 'My Personal Tasks', description: 'Your personal task list shows only tasks assigned to your account.', tab: 'personal' },
-    { title: 'Updating Task Status & Deadlines', description: 'Use the task board to review deadlines and update your own task status.', tab: 'tasks' },
-    { title: 'Applying for Leave & Tracking Status', description: 'Submit a leave request and follow its status and reviewer notes.', tab: 'attendance' },
-    { title: 'Daily Attendance & Shifts', description: 'Review the attendance information available for your account.', tab: 'attendance' }
+    { title: 'My Personal Tasks', description: 'Your task list contains only tasks assigned to your account.', tab: 'personal', targetId: 'tour-task-table' },
+    { title: 'Find My Tasks', description: 'Search and filter your tasks by status, priority, or due date.', tab: 'personal', targetId: 'tour-task-filters' },
+    { title: 'Task Status & Deadlines', description: 'Review task details and update status using the available actions.', tab: 'tasks', targetId: 'tour-task-table' },
+    { title: 'Workforce Navigation', description: 'Use these tabs to switch between your tasks and attendance/leave information.', tab: 'personal', targetId: 'tour-tabs' },
+    { title: 'Daily Attendance', description: 'Review attendance records returned for your account and today’s date.', tab: 'attendance', targetId: 'tour-attendance-section' },
+    { title: 'Apply for Leave', description: 'Submit a request and follow its status and reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
+    { title: 'Track Leave History', description: 'Check the dates, day count, status, and reviewer notes for your requests.', tab: 'attendance', targetId: 'tour-leave-section' }
   ]
 };
 
@@ -240,6 +259,7 @@ export const WorkforceTasks = () => {
   const taskLoadSequence = useRef(0);
   const leaveLoadSequence = useRef(0);
   const attendanceLoadSequence = useRef(0);
+  const tourHighlightRef = useRef(null);
   const tourStorageKey = role ? `travelsphere_workforce_tour_seen_${role}` : '';
   const tourRole = role === 'Franchise Manager' ? 'Branch Manager' : role;
   const tourSteps = WORKFORCE_TOUR_STEPS[tourRole] || [];
@@ -536,10 +556,11 @@ export const WorkforceTasks = () => {
     }
   }, [activeTab, currentTab, isStaff, setSearchParams]);
 
-  const handleTabChange = (tab) => {
-    setActiveTab(tab);
-    setSearchParams({ tab });
-  };
+  const handleTabChange = useCallback((tab) => {
+    const activeTabValue = tab === 'staff' ? 'directory' : tab;
+    setActiveTab(activeTabValue);
+    setSearchParams({ tab: activeTabValue });
+  }, [setSearchParams]);
 
   const handleLeaveSubmit = async (event) => {
     event.preventDefault();
@@ -613,10 +634,45 @@ export const WorkforceTasks = () => {
     setIsTourOpen(true);
   };
 
-  const openTourStep = () => {
+  useEffect(() => {
+    const removeHighlight = () => {
+      if (!tourHighlightRef.current) return;
+      const { element, addedClasses } = tourHighlightRef.current;
+      element.classList.remove(...addedClasses);
+      tourHighlightRef.current = null;
+    };
+
+    if (!isTourOpen) {
+      removeHighlight();
+      return undefined;
+    }
+
     const step = tourSteps[tourStepIndex];
-    if (step?.tab) handleTabChange(step.tab);
-  };
+    if (!step) {
+      removeHighlight();
+      return undefined;
+    }
+
+    const targetTab = step.tab === 'staff' ? 'directory' : step.tab;
+    if (activeTab !== targetTab) handleTabChange(step.tab);
+    removeHighlight();
+
+    const timeoutId = window.setTimeout(() => {
+      const target = document.querySelector(`[data-tour-id="${step.targetId}"]`);
+      if (!target) return;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const addedClasses = TOUR_HIGHLIGHT_CLASSES.filter(
+        (className) => !target.classList.contains(className)
+      );
+      target.classList.add(...TOUR_HIGHLIGHT_CLASSES);
+      tourHighlightRef.current = { element: target, addedClasses };
+    }, 120);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      removeHighlight();
+    };
+  }, [activeTab, handleTabChange, isTourOpen, tourStepIndex, tourSteps]);
 
   const currentUserId = user?.id ?? user?.userId;
   const personalTasks = currentUserId == null
@@ -976,7 +1032,7 @@ export const WorkforceTasks = () => {
       />
 
       {/* Role Navigation Bar */}
-      <div className="flex border-b border-slate-200 gap-2 overflow-x-auto">
+      <div data-tour-id="tour-tabs" className="flex border-b border-slate-200 gap-2 overflow-x-auto">
         {!isStaff && (
           <button
             onClick={() => handleTabChange('directory')}
@@ -1045,7 +1101,11 @@ export const WorkforceTasks = () => {
       </div>
 
       {/* Tab: Staff Directory (Admin/Owner/Manager) */}
-      {activeTab === 'directory' && !isStaff && <StaffManagement />}
+      {activeTab === 'directory' && !isStaff && (
+        <div data-tour-id="tour-staff-section">
+          <StaffManagement />
+        </div>
+      )}
 
       {/* Tab: Tasks Board or Personal Tasks */}
       {(activeTab === 'tasks' || activeTab === 'personal') && (
@@ -1151,7 +1211,7 @@ export const WorkforceTasks = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div data-tour-id="tour-task-filters" className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-4">
             {isSuperAdmin && (
               <label className="space-y-1 text-[11px] font-semibold text-slate-600">
                 Franchise
@@ -1308,28 +1368,29 @@ export const WorkforceTasks = () => {
             </div>
           </div>
 
-          {loadingTasks || lookupsLoading ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-              Loading authorized tasks...
-            </div>
-          ) : taskDataSource === 'unavailable' ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
-              <AlertCircle className="mx-auto mb-3 h-9 w-9 text-amber-500" />
-              <h3 className="text-sm font-semibold text-slate-800">Task data is unavailable</h3>
-              <p className="mt-1 text-xs text-slate-500">The API error is shown above. No sample tasks have been substituted.</p>
-            </div>
-          ) : displayedTasks.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
-              <CheckCircle2 className="mx-auto mb-3 h-9 w-9 text-slate-400" />
-              <h3 className="text-base font-semibold text-slate-800">No tasks match these filters</h3>
-              <p className="mx-auto mt-1 max-w-2xl text-xs text-slate-500">
-                {assignmentFilter === 'UNASSIGNED'
-                  ? 'The current database requires an assignee, so unassigned task records cannot currently be created.'
-                  : 'Adjust or clear the filters to see other tasks within your authorized scope.'}
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div data-tour-id="tour-task-table">
+            {loadingTasks || lookupsLoading ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                Loading authorized tasks...
+              </div>
+            ) : taskDataSource === 'unavailable' ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+                <AlertCircle className="mx-auto mb-3 h-9 w-9 text-amber-500" />
+                <h3 className="text-sm font-semibold text-slate-800">Task data is unavailable</h3>
+                <p className="mt-1 text-xs text-slate-500">The API error is shown above. No sample tasks have been substituted.</p>
+              </div>
+            ) : displayedTasks.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+                <CheckCircle2 className="mx-auto mb-3 h-9 w-9 text-slate-400" />
+                <h3 className="text-base font-semibold text-slate-800">No tasks match these filters</h3>
+                <p className="mx-auto mt-1 max-w-2xl text-xs text-slate-500">
+                  {assignmentFilter === 'UNASSIGNED'
+                    ? 'The current database requires an assignee, so unassigned task records cannot currently be created.'
+                    : 'Adjust or clear the filters to see other tasks within your authorized scope.'}
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
               <table className="w-full min-w-[880px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                   <tr>
@@ -1420,7 +1481,8 @@ export const WorkforceTasks = () => {
                 </tbody>
               </table>
             </div>
-          )}
+            )}
+          </div>
 
           <Modal
             isOpen={isTaskModalOpen}
@@ -1594,7 +1656,7 @@ export const WorkforceTasks = () => {
       {/* Tab: Attendance & Shifts */}
       {activeTab === 'attendance' && (
         <div className="space-y-6">
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <section data-tour-id="tour-attendance-section" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
@@ -1663,7 +1725,7 @@ export const WorkforceTasks = () => {
             </p>
           </section>
 
-          <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <section data-tour-id="tour-leave-section" className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
@@ -1917,7 +1979,7 @@ export const WorkforceTasks = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div data-tour-id="tour-analytics-kpis" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard
               title="Total Tasks"
               value={taskMetricsUnavailable ? '—' : analyticsTasks.length}
@@ -1952,7 +2014,7 @@ export const WorkforceTasks = () => {
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+          <div data-tour-id="tour-analytics-charts" className="grid grid-cols-1 gap-5 xl:grid-cols-2">
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="mb-3">
                 <h3 className="text-sm font-bold text-slate-900">Task Status Distribution</h3>
@@ -2107,63 +2169,62 @@ export const WorkforceTasks = () => {
         </div>
       )}
 
-      <Modal
-        isOpen={isTourOpen && tourSteps.length > 0}
-        onClose={markTourSeen}
-        title="Workforce quick tour"
-        subtitle={`${roleLabel} walkthrough`}
-        maxWidth="max-w-lg"
-        footer={
-          <>
-            <Button type="button" variant="secondary" size="sm" onClick={markTourSeen}>Skip Tour</Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={tourStepIndex === 0}
-              onClick={() => setTourStepIndex((step) => Math.max(0, step - 1))}
-            >
-              <ChevronLeft className="mr-1 h-4 w-4" />
-              Back
-            </Button>
-            {tourStepIndex >= tourSteps.length - 1 ? (
-              <Button type="button" size="sm" onClick={markTourSeen}>Finish</Button>
-            ) : (
-              <Button type="button" size="sm" onClick={() => setTourStepIndex((step) => step + 1)}>
-                Next
-                <ChevronRight className="ml-1 h-4 w-4" />
-              </Button>
-            )}
-          </>
-        }
-      >
-        {tourSteps[tourStepIndex] && (
-          <div className="space-y-5">
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-              <span>Step {tourStepIndex + 1} of {tourSteps.length}</span>
-              <span>{roleLabel}</span>
-            </div>
-            <div className="flex gap-1.5" aria-label={`Step ${tourStepIndex + 1} of ${tourSteps.length}`}>
-              {tourSteps.map((step, index) => (
-                <span
-                  key={step.title}
-                  className={`h-1.5 flex-1 rounded-full ${index <= tourStepIndex ? 'bg-teal-600' : 'bg-slate-200'}`}
-                />
-              ))}
-            </div>
-            <div className="rounded-xl border border-teal-100 bg-teal-50/70 p-5">
-              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-white text-teal-700 shadow-sm">
-                {tourStepIndex === 3 ? <BarChart3 className="h-5 w-5" /> : <Users className="h-5 w-5" />}
-              </div>
-              <h3 className="text-base font-bold text-slate-900">{tourSteps[tourStepIndex].title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-slate-600">{tourSteps[tourStepIndex].description}</p>
-            </div>
-            <Button type="button" variant="secondary" size="sm" onClick={openTourStep}>
-              Open this section
-            </Button>
+      {isTourOpen && tourSteps[tourStepIndex] && (
+        <aside
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="workforce-tour-title"
+          className="fixed bottom-6 right-6 z-50 w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-teal-300 border-l-4 border-l-teal-600 bg-white shadow-2xl"
+        >
+          <div className="h-1.5 bg-teal-100">
+            <div
+              className="h-full bg-teal-600 transition-all duration-300"
+              style={{ width: `${((tourStepIndex + 1) / tourSteps.length) * 100}%` }}
+            />
           </div>
-        )}
-      </Modal>
+          <div className="space-y-4 p-5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-slate-500">
+                Step {tourStepIndex + 1} of {tourSteps.length}
+              </span>
+              <Badge variant="primary" size="sm">{roleLabel}</Badge>
+            </div>
+            <div>
+              <h2 id="workforce-tour-title" className="text-base font-bold text-slate-900">
+                {tourSteps[tourStepIndex].title}
+              </h2>
+              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                {tourSteps[tourStepIndex].description}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+              <Button type="button" variant="ghost" size="sm" onClick={markTourSeen}>
+                Skip Tour
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={tourStepIndex === 0}
+                  onClick={() => setTourStepIndex((step) => Math.max(0, step - 1))}
+                >
+                  <ChevronLeft className="mr-1 h-4 w-4" />
+                  Back
+                </Button>
+                {tourStepIndex === tourSteps.length - 1 ? (
+                  <Button type="button" size="sm" onClick={markTourSeen}>Finish</Button>
+                ) : (
+                  <Button type="button" size="sm" onClick={() => setTourStepIndex((step) => step + 1)}>
+                    Next
+                    <ChevronRight className="ml-1 h-4 w-4" />
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        </aside>
+      )}
     </div>
   );
 };
