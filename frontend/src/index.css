@@ -26,3 +26,53 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #itinerary-print,
+  #itinerary-print * {
+    visibility: visible !important;
+  }
+
+  #itinerary-print {
+    display: block !important;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    min-height: 100%;
+    padding: 24mm 18mm;
+    color: #142b4a;
+    background: #fff;
+    font-size: 11pt;
+  }
+
+  #itinerary-print header {
+    margin-bottom: 18px;
+    border-bottom: 2px solid #0f9d9a;
+    padding-bottom: 12px;
+  }
+
+  #itinerary-print h1 {
+    margin: 0 0 6px;
+    font-size: 24pt;
+  }
+
+  #itinerary-print h2 {
+    margin: 0 0 8px;
+    font-size: 14pt;
+  }
+
+  #itinerary-print p {
+    margin: 4px 0;
+  }
+
+  #itinerary-print section {
+    break-inside: avoid;
+    margin: 20px 0;
+    border-bottom: 1px solid #cbd5e1;
+    padding-bottom: 12px;
+  }
+}

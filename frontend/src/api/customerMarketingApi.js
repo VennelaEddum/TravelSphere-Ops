@@ -428,13 +428,13 @@ export const customerMarketingAgentApi = {
 // ==========================================
 export const bookingsApi = {
   async getBookings(params = {}) {
-    try {
-      const response = await api.get('/bookings', { params });
-      return response.data;
-    } catch (err) {
-      console.warn('Error fetching bookings from backend:', err.message);
-      return { bookings: [], count: 0 };
-    }
+    const response = await api.get('/bookings', { params });
+    return response.data;
+  },
+
+  async getBooking(bookingId) {
+    const response = await api.get(`/bookings/${bookingId}`);
+    return response.data;
   },
 
   async createBooking(bookingData) {
@@ -455,6 +455,98 @@ export const bookingsApi = {
       console.error('Error updating booking on backend:', err.message);
       throw err;
     }
+  },
+
+  async deleteBooking(bookingId) {
+    const response = await api.delete(`/bookings/${bookingId}`);
+    return response.data;
+  }
+};
+
+// ==========================================
+// 6A. TOUR PACKAGE, PARTNER & ITINERARY APIS
+// ==========================================
+export const packagesApi = {
+  getPackages(params = {}) {
+    return api.get('/packages', { params }).then((response) => response.data);
+  },
+  getPackage(packageId) {
+    return api.get(`/packages/${packageId}`).then((response) => response.data);
+  },
+  getPackageStats() {
+    return api.get('/packages/stats').then((response) => response.data);
+  },
+  createPackage(payload) {
+    return api.post('/packages', payload).then((response) => response.data);
+  },
+  updatePackage(packageId, payload) {
+    return api.put(`/packages/${packageId}`, payload).then((response) => response.data);
+  },
+  setPackageStatus(packageId, status) {
+    return api.patch(`/packages/${packageId}/status`, null, { params: { status } }).then((response) => response.data);
+  },
+  deletePackage(packageId) {
+    return api.delete(`/packages/${packageId}`).then((response) => response.data);
+  }
+};
+
+export const partnersApi = {
+  getPartners(params = {}) {
+    return api.get('/partners', { params }).then((response) => response.data);
+  },
+  getPartner(partnerId) {
+    return api.get(`/partners/${partnerId}`).then((response) => response.data);
+  },
+  getPartnerStats() {
+    return api.get('/partners/stats').then((response) => response.data);
+  },
+  createPartner(payload) {
+    return api.post('/partners', payload).then((response) => response.data);
+  },
+  updatePartner(partnerId, payload) {
+    return api.put(`/partners/${partnerId}`, payload).then((response) => response.data);
+  },
+  setPartnerStatus(partnerId, active) {
+    return api.patch(`/partners/${partnerId}/status`, null, { params: { active } }).then((response) => response.data);
+  },
+  deletePartner(partnerId) {
+    return api.delete(`/partners/${partnerId}`).then((response) => response.data);
+  }
+};
+
+export const itinerariesApi = {
+  getItineraries(params = {}) {
+    return api.get('/itineraries', { params }).then((response) => response.data);
+  },
+  getItinerary(itineraryId) {
+    return api.get(`/itineraries/${itineraryId}`).then((response) => response.data);
+  },
+  createItinerary(payload) {
+    return api.post('/itineraries', payload).then((response) => response.data);
+  },
+  updateItinerary(itineraryId, payload) {
+    return api.put(`/itineraries/${itineraryId}`, payload).then((response) => response.data);
+  },
+  addDay(itineraryId, payload) {
+    return api.post(`/itineraries/${itineraryId}/days`, payload).then((response) => response.data);
+  },
+  updateDay(dayId, payload) {
+    return api.put(`/itinerary-days/${dayId}`, payload).then((response) => response.data);
+  },
+  deleteDay(dayId) {
+    return api.delete(`/itinerary-days/${dayId}`).then((response) => response.data);
+  },
+  deleteItinerary(itineraryId) {
+    return api.delete(`/itineraries/${itineraryId}`).then((response) => response.data);
+  },
+  publishItinerary(itineraryId) {
+    return api.post(`/itineraries/${itineraryId}/publish`).then((response) => response.data);
+  },
+  markReady(itineraryId) {
+    return api.post(`/itineraries/${itineraryId}/ready`).then((response) => response.data);
+  },
+  getHistory(itineraryId) {
+    return api.get(`/itineraries/${itineraryId}/history`).then((response) => response.data);
   }
 };
 

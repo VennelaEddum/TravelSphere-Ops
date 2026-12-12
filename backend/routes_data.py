@@ -8,6 +8,7 @@ from backend.schemas import (
     TaskCreate, TaskUpdate
 )
 from backend.services.notification_service import NotificationService
+from backend.services.itinerary_service import create_booking_itinerary_snapshot
 
 router = APIRouter(tags=["Data & Operations Intelligence"])
 
@@ -382,11 +383,15 @@ def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None
     base_query = """
         SELECT bk.booking_id, bk.booking_reference, bk.customer_id, bk.customer_name, bk.package_name,
                bk.branch_id, bk.franchise_id, bk.assigned_staff_id, bk.travel_date,
-               bk.pax, bk.amount, bk.status, b.branch_name, f.franchise_name,
+               bk.pax, bk.amount, bk.status, bk.package_id, bk.payment_status, bk.special_requests,
+               bk.created_at, bk.updated_at,
+               b.branch_name, f.franchise_name,
+               c.full_name as customer_full_name, c.email as customer_email, c.phone as customer_phone,
                u.full_name as assigned_staff_name
         FROM bookings bk
         LEFT JOIN branches b ON bk.branch_id = b.branch_id
         LEFT JOIN franchises f ON bk.franchise_id = f.franchise_id
+        LEFT JOIN customers c ON bk.customer_id = c.customer_id
         LEFT JOIN users u ON bk.assigned_staff_id = u.id
     """
 
@@ -446,16 +451,47 @@ def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None
 def get_bookings(
     requested_branch_id: Optional[int] = Query(None),
     requested_franchise_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    payment_status: Optional[str] = Query(None),
     authorization: Optional[str] = Header(None)
 ):
     user = get_auth_user(authorization)
     records, scope = query_scoped_bookings(user, requested_branch_id, requested_franchise_id)
+    if search:
+        needle = search.lower()
+        records = [
+            r for r in records
+            if needle in str(r.get("booking_reference", "")).lower()
+            or needle in str(r.get("customer_name", "")).lower()
+            or needle in str(r.get("package_name", "")).lower()
+        ]
+    if status_filter and status_filter != "All":
+        records = [r for r in records if str(r.get("status", "")).lower() == status_filter.lower()]
+    if payment_status and payment_status != "All":
+        records = [r for r in records if str(r.get("payment_status", "Pending")).lower() == payment_status.lower()]
     return {
         "bookings": records,
         "count": len(records),
         "data_scope": scope,
         "authorized_role": user.get("role")
     }
+
+@router.get("/bookings/{booking_identifier}")
+def get_booking_detail(booking_identifier: str, authorization: Optional[str] = Header(None)):
+    user = get_auth_user(authorization)
+    records, _ = query_scoped_bookings(user)
+    booking = next(
+        (
+            record for record in records
+            if str(record.get("booking_id")) == booking_identifier
+            or str(record.get("booking_reference")) == booking_identifier
+        ),
+        None
+    )
+    if not booking:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
+    return booking
 
 @router.post("/bookings", status_code=status.HTTP_201_CREATED)
 def create_booking(payload: BookingCreate, authorization: Optional[str] = Header(None)):
@@ -472,7 +508,9 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
     user_franchise_id = user.get("franchiseId")
 
     conn = get_connection()
+    conn.execute("BEGIN IMMEDIATE")
     cursor = conn.cursor()
+    cursor.execute("PRAGMA foreign_keys = ON")
 
     # 1. Validate Customer
     cursor.execute("SELECT * FROM customers WHERE customer_id = ?", (payload.customerId,))
@@ -530,20 +568,99 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
 
     assigned_staff = payload.assignedStaffId or (user_id if role == "Staff" else cust_dict.get("assigned_staff_id") or 4)
 
-    # 4. Generate unique booking reference
+    # 4. Resolve and validate the real tour package
+    package = None
+    if payload.packageId:
+        cursor.execute("SELECT * FROM tour_packages WHERE package_id=?", (payload.packageId,))
+        package = cursor.fetchone()
+    if not package:
+        cursor.execute("""
+            SELECT * FROM tour_packages
+            WHERE LOWER(name)=LOWER(?) OR LOWER(package_id)=LOWER(?)
+            LIMIT 1
+        """, (payload.packageName.strip(), payload.packageName.strip()))
+        package = cursor.fetchone()
+    if not package:
+        legacy_aliases = {
+            "goa": "Goa",
+            "kerala": "Kerala",
+            "himachal": "Himachal",
+            "kashmir": "Kashmir",
+            "rajasthan": "Rajasthan",
+            "andaman": "Andaman",
+            "golden triangle": "Rajasthan",
+        }
+        alias_destination = next((value for key, value in legacy_aliases.items() if key in payload.packageName.lower()), None)
+        if alias_destination:
+            cursor.execute(
+                "SELECT * FROM tour_packages WHERE LOWER(destinations) LIKE ? OR LOWER(name) LIKE ? LIMIT 1",
+                (f"%{alias_destination.lower()}%", f"%{alias_destination.lower()}%")
+            )
+            package = cursor.fetchone()
+    if not package:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected tour package not found.")
+    package = dict(package)
+    package_status = (package.get("status") or ("Active" if package.get("is_active") else "Seasonal")).title()
+    if package_status != "Active":
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This package is inactive and cannot accept new bookings.")
+    minimum_group_size = int(package.get("minimum_group_size") or 1)
+    maximum_group_size = int(package.get("maximum_group_size") or 100)
+    if not minimum_group_size <= payload.pax <= maximum_group_size:
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Passenger count must be between {minimum_group_size} and {maximum_group_size} for this package.",
+        )
+
+    try:
+        travel_date = datetime.strptime(payload.travelDate, "%Y-%m-%d").date()
+    except ValueError:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Travel date must be a valid YYYY-MM-DD date.")
+    if travel_date < datetime.now().date():
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Travel date cannot be in the past.")
+
+    cursor.execute(
+        "SELECT COALESCE(SUM(pax), 0) AS booked FROM bookings WHERE package_id=? AND LOWER(status)<> 'cancelled'",
+        (package["package_id"],)
+    )
+    existing_booked = cursor.fetchone()["booked"]
+    total_slots = int(package.get("total_slots") or 0)
+    available_slots = max(total_slots - int(existing_booked), 0)
+    if payload.pax > available_slots:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Not enough package slots. Only {available_slots} slots available.")
+
+    trusted_amount = round(float(package["base_price"]) * payload.pax, 2)
+    allowed_payments = ("Pending", "Paid", "Partially Paid", "Refunded")
+    payment_status = (payload.paymentStatus or "Pending").strip().title()
+    if payment_status == "Partially Paid":
+        payment_status = "Partially Paid"
+    if payment_status not in allowed_payments:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment status must be Pending, Paid, Partially Paid, or Refunded.")
+
+    # 5. Generate unique booking reference
     cursor.execute("SELECT MAX(booking_id) as max_id FROM bookings")
     max_id_row = cursor.fetchone()
     next_num = 901 + (max_id_row["max_id"] if max_id_row and max_id_row["max_id"] else 0)
     booking_ref = f"TS-BK-2026-{next_num}"
 
-    # 5. Insert Booking
-    booking_status = payload.status or "Confirmed"
+    # 6. Insert Booking
+    booking_status = payload.status or "Pending"
+    if booking_status not in ("Confirmed", "Pending", "Completed", "Cancelled"):
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid booking status.")
     cursor.execute("""
         INSERT INTO bookings (
             booking_reference, customer_id, customer_name, package_name,
             branch_id, franchise_id, assigned_staff_id, travel_date,
-            pax, amount, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            pax, amount, status, package_id, payment_status,
+            special_requests, inventory_restored, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     """, (
         booking_ref,
         payload.customerId,
@@ -554,10 +671,35 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
         assigned_staff,
         payload.travelDate,
         payload.pax,
-        payload.amount,
-        booking_status
+        trusted_amount,
+        booking_status,
+        package["package_id"],
+        payment_status,
+        payload.specialRequests,
+        datetime.now().isoformat()
     ))
     new_booking_id = cursor.lastrowid
+    create_booking_itinerary_snapshot(cursor, new_booking_id, package["package_id"])
+    cursor.execute(
+        "SELECT COALESCE(SUM(pax), 0) AS booked FROM bookings WHERE package_id=? AND LOWER(status)<> 'cancelled'",
+        (package["package_id"],)
+    )
+    new_booked = cursor.fetchone()["booked"]
+    cursor.execute(
+        "UPDATE tour_packages SET booked_slots=?, available_slots=?, updated_at=? WHERE package_id=?",
+        (int(new_booked), max(total_slots - int(new_booked), 0), datetime.now().isoformat(), package["package_id"])
+    )
+    if booking_status == "Confirmed":
+        create_booking_itinerary_snapshot(cursor, new_booking_id, package["package_id"])
+    cursor.execute("""
+        INSERT INTO booking_audit (booking_id, actor_id, actor_name, action, old_value, new_value)
+        VALUES (?, ?, ?, 'Created', NULL, ?)
+    """, (
+        new_booking_id,
+        user_id,
+        user.get("name") or user.get("sub") or user.get("role"),
+        booking_status,
+    ))
     conn.commit()
 
     # 6. Event Notification: Confirmation Thank-You Notification
@@ -601,6 +743,79 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
     conn.close()
 
     return created_booking
+
+@router.delete("/bookings/{booking_id}")
+def delete_booking(booking_id: int, authorization: Optional[str] = Header(None)):
+    user = get_auth_user(authorization)
+    role = user.get("role")
+    if role not in ("Super Admin", "Franchise Owner", "Branch Manager"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to delete bookings.")
+
+    conn = get_connection()
+    conn.execute("BEGIN IMMEDIATE")
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM bookings WHERE booking_id=?", (booking_id,))
+    existing = cursor.fetchone()
+    if not existing:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
+    booking = dict(existing)
+
+    if role == "Franchise Owner" and booking.get("franchise_id") != user.get("franchiseId"):
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to bookings outside your franchise.")
+    if role == "Branch Manager" and booking.get("branch_id") != user.get("branchId"):
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to bookings outside your assigned branch.")
+    if str(booking.get("status", "")).title() != "Pending":
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only pending bookings can be deleted. Cancel confirmed bookings to preserve their reservation history.",
+        )
+    if str(booking.get("payment_status", "Pending")).title() not in ("Pending", ""):
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking has payment activity and cannot be deleted. Keep it for financial records.",
+        )
+
+    dependent_tables = (
+        ("booking_payments", "payment"),
+        ("booking_invoices", "invoice"),
+        ("booking_cancellations", "cancellation"),
+        ("booking_audit", "audit history"),
+        ("booking_itinerary_snapshots", "itinerary snapshot"),
+    )
+    for table_name, description in dependent_tables:
+        cursor.execute(f"SELECT COUNT(*) AS count FROM {table_name} WHERE booking_id=?", (booking_id,))
+        if cursor.fetchone()["count"]:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"This booking has {description} records and cannot be deleted.",
+            )
+
+    package_id = booking.get("package_id")
+    cursor.execute("DELETE FROM bookings WHERE booking_id=?", (booking_id,))
+    if package_id:
+        cursor.execute("SELECT total_slots FROM tour_packages WHERE package_id=?", (package_id,))
+        package = cursor.fetchone()
+        if package:
+            cursor.execute(
+                "SELECT COALESCE(SUM(pax),0) AS booked FROM bookings WHERE package_id=? AND LOWER(status)<>'cancelled'",
+                (package_id,),
+            )
+            booked = int(cursor.fetchone()["booked"])
+            total_slots = int(package["total_slots"] or 0)
+            cursor.execute(
+                "UPDATE tour_packages SET booked_slots=?, available_slots=?, updated_at=? WHERE package_id=?",
+                (booked, max(total_slots - booked, 0), datetime.now().isoformat(), package_id),
+            )
+    conn.commit()
+    conn.close()
+    return {"success": True, "message": "Pending booking deleted."}
+
 
 @router.put("/bookings/{booking_id}")
 def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optional[str] = Header(None)):
@@ -659,7 +874,7 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
         conn.close()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized role.")
 
-    # Determine update values
+    # Determine update values and validate package/inventory/status
     new_customer_name = payload.customerName if payload.customerName is not None else booking["customer_name"]
     new_package = payload.packageName if payload.packageName is not None else booking["package_name"]
     new_travel_date = payload.travelDate if payload.travelDate is not None else booking["travel_date"]
@@ -669,23 +884,153 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
     new_franchise_id = payload.franchiseId if payload.franchiseId is not None else booking["franchise_id"]
     new_staff_id = payload.assignedStaffId if payload.assignedStaffId is not None else booking["assigned_staff_id"]
     new_status = payload.status if payload.status is not None else prev_status
+    new_status = new_status.strip().title()
+
+    allowed_transitions = {
+        "Pending": {"Confirmed", "Cancelled", "Completed"},
+        "Confirmed": {"Cancelled", "Completed"},
+        "Completed": set(),
+        "Cancelled": set(),
+    }
+    if new_status != prev_status and new_status not in allowed_transitions.get(prev_status, set()):
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid booking status transition from {prev_status} to {new_status}.")
+
+    package_id = payload.packageId
+    if not package_id:
+        cursor.execute("SELECT package_id FROM tour_packages WHERE LOWER(name)=LOWER(?)", (new_package,))
+        package_row = cursor.fetchone()
+        package_id = package_row["package_id"] if package_row else booking.get("package_id")
+    if not package_id:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected tour package not found.")
+    cursor.execute("SELECT * FROM tour_packages WHERE package_id=?", (package_id,))
+    package_row = cursor.fetchone()
+    if not package_row:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected tour package not found.")
+    package = dict(package_row)
+    package_status = (package.get("status") or ("Active" if package.get("is_active") else "Seasonal")).title()
+    if new_status != "Cancelled" and package_status != "Active":
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This package is inactive and cannot accept bookings.")
+    minimum_group_size = int(package.get("minimum_group_size") or 1)
+    maximum_group_size = int(package.get("maximum_group_size") or 100)
+    if new_status != "Cancelled" and not minimum_group_size <= new_pax <= maximum_group_size:
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Passenger count must be between {minimum_group_size} and {maximum_group_size} for this package.",
+        )
+    try:
+        updated_travel_date = datetime.strptime(new_travel_date, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Travel date must be a valid YYYY-MM-DD date.")
+    if new_status != "Cancelled" and updated_travel_date < datetime.now().date():
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Travel date cannot be in the past.")
+
+    if payload.pax is not None or payload.packageId is not None or payload.packageName is not None:
+        cursor.execute(
+            "SELECT COALESCE(SUM(pax), 0) AS booked FROM bookings WHERE package_id=? AND LOWER(status)<> 'cancelled' AND booking_id<>?",
+            (package_id, booking_id)
+        )
+        other_booked = cursor.fetchone()["booked"]
+        if new_status != "Cancelled" and int(other_booked) + new_pax > int(package.get("total_slots") or 0):
+            conn.close()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Not enough package slots for this booking update.")
+
+    trusted_amount = round(float(package["base_price"]) * new_pax, 2)
+    new_amount = trusted_amount
+    new_payment_status = payload.paymentStatus if payload.paymentStatus is not None else booking.get("payment_status") or "Pending"
+    new_payment_status = new_payment_status.strip().title()
+    if new_payment_status == "Partially paid":
+        new_payment_status = "Partially Paid"
+    if new_payment_status not in ("Pending", "Paid", "Partially Paid", "Refunded"):
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid payment status.")
+
+    status_changed = new_status.strip().title() != prev_status.strip().title()
 
     cursor.execute("""
         UPDATE bookings
         SET customer_name = ?, package_name = ?, travel_date = ?, pax = ?,
             amount = ?, branch_id = ?, franchise_id = ?, assigned_staff_id = ?,
-            status = ?
+            status = ?, package_id = ?, payment_status = ?, updated_at = ?
+            , special_requests = ?
         WHERE booking_id = ?
     """, (
         new_customer_name, new_package, new_travel_date, new_pax,
         new_amount, new_branch_id, new_franchise_id, new_staff_id,
-        new_status, booking_id
+        new_status, package_id, new_payment_status, datetime.now().isoformat(),
+        payload.specialRequests if payload.specialRequests is not None else booking.get("special_requests"),
+        booking_id
     ))
+    if payload.paymentStatus is not None and new_payment_status != (booking.get("payment_status") or "Pending"):
+        cursor.execute("""
+            INSERT INTO booking_audit (
+                booking_id, actor_id, actor_name, action, old_value, new_value
+            ) VALUES (?, ?, ?, 'Payment Updated', ?, ?)
+        """, (
+            booking_id,
+            user_id,
+            user.get("name") or user.get("sub") or user.get("role"),
+            booking.get("payment_status") or "Pending",
+            new_payment_status,
+        ))
+    if status_changed:
+        cursor.execute("""
+            INSERT INTO booking_audit (
+                booking_id, actor_id, actor_name, action, old_value, new_value, reason
+            ) VALUES (?, ?, ?, 'Status Changed', ?, ?, ?)
+        """, (
+            booking_id,
+            user_id,
+            user.get("name") or user.get("sub") or user.get("role"),
+            prev_status,
+            new_status,
+            payload.specialRequests if payload.specialRequests is not None else None,
+        ))
+    if new_status == "Cancelled" and prev_status != "Cancelled":
+        cursor.execute("""
+            INSERT INTO booking_cancellations (
+                booking_id, requested_by, requested_by_name, reason, status
+            )
+            SELECT ?, ?, ?, 'Cancelled from booking management', 'Approved'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM booking_cancellations WHERE booking_id=? AND status='Approved'
+            )
+        """, (
+            booking_id,
+            user_id,
+            user.get("name") or user.get("sub") or user.get("role"),
+            booking_id,
+        ))
+    inventory_restored = 1 if new_status == "Cancelled" else (booking.get("inventory_restored") or 0)
+    cursor.execute("UPDATE bookings SET inventory_restored=? WHERE booking_id=?", (inventory_restored, booking_id))
+    if new_status == "Confirmed":
+        create_booking_itinerary_snapshot(cursor, booking_id, package_id)
+
+    # Recompute inventory for old and new packages from active booking records.
+    package_ids = {package_id}
+    if booking.get("package_id"):
+        package_ids.add(booking["package_id"])
+    for pid in package_ids:
+        cursor.execute("SELECT total_slots FROM tour_packages WHERE package_id=?", (pid,))
+        prow = cursor.fetchone()
+        if not prow:
+            continue
+        cursor.execute("SELECT COALESCE(SUM(pax),0) AS booked FROM bookings WHERE package_id=? AND LOWER(status)<> 'cancelled'", (pid,))
+        booked_count = cursor.fetchone()["booked"]
+        total_slots = int(prow["total_slots"] or 0)
+        cursor.execute(
+            "UPDATE tour_packages SET booked_slots=?, available_slots=?, updated_at=? WHERE package_id=?",
+            (int(booked_count), max(total_slots-int(booked_count), 0), datetime.now().isoformat(), pid)
+        )
     conn.commit()
 
     # Event Notifications
-    status_changed = (new_status.strip().title() != prev_status.strip().title())
-
     # 1. Did status become Confirmed?
     if status_changed and new_status.strip().title() == "Confirmed":
         thank_you_msg = (

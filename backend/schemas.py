@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Any, Dict, Union
+from urllib.parse import urlparse
 import re
 
 EMAIL_REGEX = r"^[\w\.-]+@[\w\.-]+\.\w+$"
@@ -395,13 +396,201 @@ class OfferValidateResponse(BaseModel):
 # BOOKING CREATION & UPDATE SCHEMAS
 # ==============================================================================
 
+def _validate_image_url(value: Optional[str]) -> Optional[str]:
+    if value is None or not value.strip():
+        return None
+    clean = value.strip()
+    try:
+        parsed = urlparse(clean)
+    except ValueError as exc:
+        raise ValueError("Package image URLs must be valid HTTPS URLs.") from exc
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Package image URLs must use HTTPS.")
+    return clean
+
+
+def _normalize_package_code(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    clean = value.strip()
+    return clean or None
+
+
+class PackageCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=150)
+    code: Optional[str] = None
+    destination: str = Field(..., min_length=2, max_length=150)
+    category: Optional[str] = "General"
+    description: Optional[str] = None
+    duration: Optional[str] = "5 Days / 4 Nights"
+    numberOfDays: Optional[int] = Field(None, ge=1)
+    price: float = Field(..., ge=0)
+    totalSlots: int = Field(..., gt=0)
+    bookedSlots: Optional[int] = Field(0, ge=0)
+    status: Optional[str] = "Active"
+    nextDeparture: Optional[str] = None
+    image: Optional[str] = None
+    galleryImages: Optional[List[str]] = None
+    highlights: Optional[List[str]] = None
+    inclusions: Optional[List[str]] = None
+    exclusions: Optional[List[str]] = None
+    termsConditions: Optional[str] = None
+    cancellationPolicy: Optional[str] = None
+    accommodationCategory: Optional[str] = None
+    mealPlan: Optional[str] = None
+    transportationDetails: Optional[str] = None
+    minimumGroupSize: int = Field(1, ge=1)
+    maximumGroupSize: int = Field(100, ge=1)
+
+    @field_validator("code")
+    @classmethod
+    def normalize_code(cls, value: Optional[str]) -> Optional[str]:
+        return _normalize_package_code(value)
+
+    @field_validator("image")
+    @classmethod
+    def validate_image(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_image_url(value)
+
+    @field_validator("galleryImages")
+    @classmethod
+    def validate_gallery_images(cls, values: Optional[List[str]]) -> Optional[List[str]]:
+        if values is None:
+            return None
+        if len(values) > 12:
+            raise ValueError("A package can have at most 12 gallery images.")
+        return [_validate_image_url(value) for value in values if value and value.strip()]
+
+    @model_validator(mode="after")
+    def validate_group_size(self):
+        if self.minimumGroupSize > self.maximumGroupSize:
+            raise ValueError("Minimum group size cannot exceed maximum group size.")
+        return self
+
+class PackageUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=2, max_length=150)
+    code: Optional[str] = None
+    destination: Optional[str] = Field(None, min_length=2, max_length=150)
+    category: Optional[str] = None
+    description: Optional[str] = None
+    duration: Optional[str] = None
+    numberOfDays: Optional[int] = Field(None, ge=1)
+    price: Optional[float] = Field(None, ge=0)
+    totalSlots: Optional[int] = Field(None, ge=0)
+    status: Optional[str] = None
+    nextDeparture: Optional[str] = None
+    image: Optional[str] = None
+    galleryImages: Optional[List[str]] = None
+    highlights: Optional[List[str]] = None
+    inclusions: Optional[List[str]] = None
+    exclusions: Optional[List[str]] = None
+    termsConditions: Optional[str] = None
+    cancellationPolicy: Optional[str] = None
+    accommodationCategory: Optional[str] = None
+    mealPlan: Optional[str] = None
+    transportationDetails: Optional[str] = None
+    minimumGroupSize: Optional[int] = Field(None, ge=1)
+    maximumGroupSize: Optional[int] = Field(None, ge=1)
+
+    @field_validator("code")
+    @classmethod
+    def normalize_code(cls, value: Optional[str]) -> Optional[str]:
+        return _normalize_package_code(value)
+
+    @field_validator("image")
+    @classmethod
+    def validate_image(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_image_url(value)
+
+    @field_validator("galleryImages")
+    @classmethod
+    def validate_gallery_images(cls, values: Optional[List[str]]) -> Optional[List[str]]:
+        if values is None:
+            return None
+        if len(values) > 12:
+            raise ValueError("A package can have at most 12 gallery images.")
+        return [_validate_image_url(value) for value in values if value and value.strip()]
+
+class PartnerCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=150)
+    category: str = Field(..., min_length=2, max_length=100)
+    location: Optional[str] = None
+    contactPerson: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    commissionRate: Optional[float] = Field(0, ge=0, le=100)
+    commissionLabel: Optional[str] = None
+    contractStatus: Optional[str] = "Active"
+    contractExpiry: Optional[str] = None
+    rating: Optional[float] = Field(0, ge=0, le=5)
+    tripsHandled: Optional[int] = Field(0, ge=0)
+    branchId: Optional[int] = None
+    franchiseId: Optional[int] = None
+
+    @field_validator("email")
+    @classmethod
+    def validate_partner_email(cls, v: Optional[str]):
+        if v is None or not v.strip():
+            return None
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v.strip()):
+            raise ValueError("Invalid partner email format.")
+        return v.strip().lower()
+
+class PartnerUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=2, max_length=150)
+    category: Optional[str] = Field(None, min_length=2, max_length=100)
+    location: Optional[str] = None
+    contactPerson: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    commissionRate: Optional[float] = Field(None, ge=0, le=100)
+    commissionLabel: Optional[str] = None
+    contractStatus: Optional[str] = None
+    contractExpiry: Optional[str] = None
+    rating: Optional[float] = Field(None, ge=0, le=5)
+    tripsHandled: Optional[int] = Field(None, ge=0)
+    isActive: Optional[bool] = None
+
+class ItineraryDayCreate(BaseModel):
+    dayNumber: int = Field(..., ge=1)
+    dayTitle: Optional[str] = None
+    destination: Optional[str] = None
+    activities: Optional[str] = None
+    sightseeing: Optional[str] = None
+    breakfast: Optional[str] = None
+    lunch: Optional[str] = None
+    dinner: Optional[str] = None
+    accommodation: Optional[str] = None
+    additionalNotes: Optional[str] = None
+    departureTime: Optional[str] = None
+    departureLocation: Optional[str] = None
+    arrivalLocation: Optional[str] = None
+    transport: Optional[str] = None
+    guideContact: Optional[str] = None
+    emergencyContact: Optional[str] = None
+
+class ItineraryCreate(BaseModel):
+    packageId: str
+    title: str = Field(..., min_length=2, max_length=150)
+    description: Optional[str] = None
+    numberOfDays: int = Field(..., ge=1)
+    days: Optional[List[ItineraryDayCreate]] = None
+
+class ItineraryUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=2, max_length=150)
+    description: Optional[str] = None
+    numberOfDays: Optional[int] = Field(None, ge=1)
+
 class BookingCreate(BaseModel):
     customerId: int
     customerName: Optional[str] = None
     packageName: str = Field(..., min_length=2, max_length=150)
+    packageId: Optional[str] = None
     travelDate: str = Field(..., description="YYYY-MM-DD")
     pax: int = Field(..., ge=1, le=100)
-    amount: float = Field(..., gt=0)
+    amount: Optional[float] = Field(None, ge=0)
+    paymentStatus: Optional[str] = "Pending"
+    specialRequests: Optional[str] = None
     branchId: Optional[int] = None
     franchiseId: Optional[int] = None
     assignedStaffId: Optional[int] = None
@@ -429,6 +618,7 @@ class BookingCreate(BaseModel):
 class BookingUpdate(BaseModel):
     customerName: Optional[str] = None
     packageName: Optional[str] = None
+    packageId: Optional[str] = None
     travelDate: Optional[str] = None
     pax: Optional[int] = Field(None, ge=1, le=100)
     amount: Optional[float] = Field(None, gt=0)
@@ -436,6 +626,8 @@ class BookingUpdate(BaseModel):
     franchiseId: Optional[int] = None
     assignedStaffId: Optional[int] = None
     status: Optional[str] = None
+    paymentStatus: Optional[str] = None
+    specialRequests: Optional[str] = None
 
     @field_validator("travelDate")
     @classmethod

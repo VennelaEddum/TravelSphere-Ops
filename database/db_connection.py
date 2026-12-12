@@ -12,4 +12,5 @@ DB_PATH = os.path.join(BASE_DIR, "database", "travelspere.db")
 def get_connection():
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
     return connection

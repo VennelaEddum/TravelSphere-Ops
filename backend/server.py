@@ -17,6 +17,7 @@ from database.migrate_four_roles_hierarchy import migrate_database
 from database.migrate_milestone2_customer_marketing import migrate_milestone2
 from database.migrate_milestone2_phase1_foundation import migrate_milestone2_phase1_foundation
 from database.migrate_milestone2_phase2_tour_packages import migrate_tour_packages
+from database.migrate_milestone3_module3 import migrate_module3
 from database.db_connection import get_connection
 
 from datetime import datetime, date
@@ -31,6 +32,7 @@ from backend.routes_notifications import router as notifications_router
 from backend.routes_feedback import router as feedback_router
 from backend.routes_agent import router as agent_router
 from backend.routes_offers import router as offers_router
+from backend.routes_module3 import router as module3_router
 from backend.services.travel_reminder_service import (
     start_travel_reminder_scheduler,
     stop_travel_reminder_scheduler,
@@ -48,6 +50,7 @@ async def lifespan(app: FastAPI):
         migrate_milestone2()
         migrate_milestone2_phase1_foundation()
         migrate_tour_packages()
+        migrate_module3()
         print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, Milestone 2 Phase 1 & 2, and verified.")
     except Exception as e:
         print(f"Warning during DB startup migration: {e}")
@@ -95,6 +98,7 @@ for prefix in ["/api/v1", "/api"]:
     app.include_router(feedback_router, prefix=prefix)
     app.include_router(agent_router, prefix=prefix)
     app.include_router(offers_router, prefix=prefix)
+    app.include_router(module3_router, prefix=prefix)
 
 @app.post("/api/v1/reminders/evaluate")
 @app.post("/api/reminders/evaluate")
