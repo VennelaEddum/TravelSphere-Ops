@@ -188,13 +188,23 @@ const getLeaveDayCount = (leave) => {
   return Math.floor((end - start) / 86400000) + 1;
 };
 
-const exportCsv = (filename, headers, rows) => {
+const exportCsv = (filename, headers, rows, metadata) => {
   const escapeCell = (value) => {
-    let text = String(value ?? '');
+    let text = String(value ?? '').trim() ? String(value) : '—';
     if (/^\s*[=+\-@]/.test(text)) text = `'${text}`;
     return `"${text.replace(/"/g, '""')}"`;
   };
+  const metadataRows = [
+    [metadata.title],
+    ['Generated At', metadata.generatedAt],
+    ['Exported By', metadata.exportedBy],
+    ['Authorized Scope', metadata.scope],
+    ['Applied Filters', metadata.filters],
+    ['Summary', metadata.summary],
+    []
+  ];
   const csv = [
+    ...metadataRows.map((row) => row.map(escapeCell).join(',')),
     headers.map(escapeCell).join(','),
     ...rows.map((row) => row.map(escapeCell).join(','))
   ].join('\r\n');
@@ -206,20 +216,33 @@ const exportCsv = (filename, headers, rows) => {
   URL.revokeObjectURL(url);
 };
 
+const getLocalTimestamp = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+};
+
+const getLocalDateKey = () => getLocalTimestamp().slice(0, 10);
+
+const getCsvScopeSlug = (scope) => String(scope || 'authorized-scope')
+  .toLowerCase()
+  .replace(/[^a-z0-9]+/g, '-')
+  .replace(/^-|-$/g, '') || 'authorized-scope';
+
 const MANAGER_TOUR_STEPS = (directoryDescription) => [
   { title: 'Workforce Navigation', description: 'Use these role-scoped tabs to switch between Staff Directory, Task Board, Checklists, Attendance & Shifts, and Employee Productivity.', tab: 'current', targetId: 'tour-tabs' },
   { title: 'Staff Directory Tab', description: 'Open the Staff Directory tab to view and manage workforce profiles.', tab: 'directory', targetId: 'tour-tab-directory' },
   { title: 'Directory & Role/Branch Filters', description: directoryDescription, tab: 'directory', targetId: 'tour-staff-section' },
   { title: 'Task Board Tab', description: 'Open the Task Board & Assignments tab to manage work in your authorized scope.', tab: 'tasks', targetId: 'tour-tab-tasks' },
   { title: 'Create Tasks & Deadline Reminders', description: 'Use + Add Task and Send Deadline Reminders; flagged reassignment and blocked-task alerts appear below when review is needed.', tab: 'tasks', targetId: 'tour-task-header' },
-  { title: 'Blocked / Waiting Tasks', description: 'Review the blocker, then reassign the task or view it and unblock it.', tab: 'tasks', targetId: 'tour-blocked-section', fallbackTargetId: 'tour-task-table' },
-  { title: 'Task Filters & Board', description: 'Narrow tasks by assignment, status, priority, employee, or due date, and manage the assignment table.', tab: 'tasks', targetId: 'tour-task-filters' },
+  { title: 'Search & Filter Tasks', description: 'Search and filter the task board by branch, assignment, status, priority, employee, or due date.', tab: 'tasks', targetId: 'tour-task-filters' },
   { title: 'Reassignment Requests', description: "Review the staff member's reason and open Reassign Now to assign the task to another employee.", tab: 'tasks', targetId: 'tour-reassignment-section', fallbackTargetId: 'tour-task-table' },
-  { title: 'Checklist Runs', description: 'Open Checklists to launch a branch preset and expand each run to review tracked evidence.', tab: 'checklists', targetId: 'tour-tab-checklists' },
+  { title: 'Blocked / Waiting Tasks', description: 'Review the blocker, then reassign the task or view it and unblock it.', tab: 'tasks', targetId: 'tour-blocked-section', fallbackTargetId: 'tour-task-table' },
+  { title: 'Task Table', description: 'Review task owners, branches, priorities, due dates, statuses, and available task actions.', tab: 'tasks', targetId: 'tour-task-table' },
   { title: 'Attendance & Shifts Tab', description: 'Open Attendance & Shifts to record punches, review history, and manage leave.', tab: 'attendance', targetId: 'tour-tab-attendance' },
   { title: 'Daily Attendance Punch', description: 'Record your own daily check-in and check-out.', tab: 'attendance', targetId: 'tour-attendance-punch' },
   { title: 'Attendance History (Today/Weekly/Monthly)', description: 'Review attendance records and switch between Today, Weekly, and Monthly history.', tab: 'attendance', targetId: 'tour-attendance-records' },
   { title: 'Leave Management Reviews', description: 'Review scoped leave requests and approve or reject them with reviewer notes.', tab: 'attendance', targetId: 'tour-leave-section' },
+  { title: 'Checklist Runs', description: 'Open Checklists to launch a branch preset and expand each run to review tracked evidence.', tab: 'checklists', targetId: 'tour-tab-checklists' },
   { title: 'Employee Productivity Tab', description: 'Open Employee Productivity to compare workload, risk, and branch performance.', tab: 'productivity', targetId: 'tour-tab-productivity' },
   { title: 'Role-Scoped Analytics Filters & KPIs', description: 'Choose a date range and scope-specific filters to update the productivity metrics.', tab: 'productivity', targetId: 'tour-analytics-filters' },
   { title: 'Interactive Recharts Analytics', description: 'Explore task status, workload, priority, leave, and branch or trend charts.', tab: 'productivity', targetId: 'tour-analytics-charts' },
@@ -2002,8 +2025,8 @@ export const WorkforceTasks = () => {
                 icon={Download}
                 disabled={!displayedTasks.length}
                 onClick={() => exportCsv(
-                  'workforce-tasks.csv',
-                  ['Task ID', 'Title', 'Description', 'Assignee', 'Branch', 'Priority', 'Due Date', 'Status'],
+                  `travelsphere-tasks-${getCsvScopeSlug(scopeLabel)}-${getLocalDateKey()}.csv`,
+                  ['Task ID', 'Title', 'Description', 'Assignee', 'Branch', 'Priority', 'Due Date', 'Overdue', 'Status', 'Blocker Reason', 'Source'],
                   displayedTasks.map((task) => [
                     task.task_id,
                     task.title,
@@ -2012,8 +2035,34 @@ export const WorkforceTasks = () => {
                     task.branch_name || scopeLabel,
                     task.priority,
                     task.due_date,
-                    task.status
-                  ])
+                    isTaskOverdue(task) ? 'Yes' : 'No',
+                    displayTaskStatus(task.status),
+                    task.blocked_reason,
+                    task.source || task.source_type || (task.source_recommendation_id ? `Recommendation ${task.source_recommendation_id}` : '')
+                  ]),
+                  {
+                    title: 'TravelSphere Ops — Workforce Task Board Report',
+                    generatedAt: getLocalTimestamp(),
+                    exportedBy: `${user?.fullName || user?.full_name || user?.name || 'Authorized User'} (${roleLabel})`,
+                    scope: scopeLabel,
+                    filters: [
+                      `Search: ${taskSearch.trim() || 'None'}`,
+                      `Status: ${statusFilter === 'ALL' ? 'All' : statusFilter}`,
+                      `Priority: ${priorityFilter === 'ALL' ? 'All' : priorityFilter}`,
+                      `Branch: ${branchFilter === 'ALL' ? 'All authorized branches' : activeBranchOptions.find((branch) => String(branch.branch_id) === branchFilter)?.branch_name || branchFilter}`,
+                      `Assignment: ${assignmentFilter === 'ALL' ? 'All' : assignmentFilter}`,
+                      `Employee: ${assigneeFilter === 'ALL' ? 'All' : employees.find((employee) => String(employee.id) === assigneeFilter)?.full_name || assigneeFilter}`,
+                      `Due: ${dueFromFilter || 'Any'} to ${dueToFilter || 'Any'}`
+                    ].join(' | '),
+                    summary: [
+                      `Total: ${displayedTasks.length}`,
+                      `Pending: ${displayedTasks.filter((task) => normalizeTaskStatus(task.status) === 'pending').length}`,
+                      `In Progress: ${displayedTasks.filter((task) => normalizeTaskStatus(task.status) === 'in progress').length}`,
+                      `Blocked: ${displayedTasks.filter((task) => normalizeTaskStatus(task.status) === 'blocked').length}`,
+                      `Completed: ${displayedTasks.filter((task) => normalizeTaskStatus(task.status) === 'completed').length}`,
+                      `Overdue: ${displayedTasks.filter(isTaskOverdue).length}`
+                    ].join(', ')
+                  }
                 )}
               >
                 Export CSV
@@ -3064,17 +3113,40 @@ export const WorkforceTasks = () => {
                   icon={Download}
                   disabled={!visibleAttendanceRecords.length}
                   onClick={() => exportCsv(
-                    'workforce-attendance.csv',
-                    ['Employee', 'Role', 'Branch', 'Work Date', 'Punch In', 'Punch Out', 'Status'],
+                    `travelsphere-attendance-${getCsvScopeSlug(scopeLabel)}-${getLocalDateKey()}.csv`,
+                    ['Date', 'Employee', 'Role', 'Branch', 'Shift', 'Punch In', 'Punch Out', 'Status'],
                     visibleAttendanceRecords.map((record) => [
+                      record.work_date,
                       record.staff_name,
                       displayRole(record.role || record.user_role || record.staff_role),
                       record.branch_name,
-                      record.work_date,
+                      record.shift_timing,
                       record.punch_in,
                       record.punch_out,
                       record.status
-                    ])
+                    ]),
+                    {
+                      title: 'TravelSphere Ops — Workforce Attendance Report',
+                      generatedAt: getLocalTimestamp(),
+                      exportedBy: `${user?.fullName || user?.full_name || user?.name || 'Authorized User'} (${roleLabel})`,
+                      scope: scopeLabel,
+                      filters: [
+                        `Period: ${ATTENDANCE_RANGES.find((range) => range.value === attendanceRangeMode)?.title || 'Today'}`,
+                        `Status: ${attendanceStatusFilter === 'ALL' ? 'All' : attendanceStatusFilter}`,
+                        `Branch: ${attendanceBranchFilter === 'ALL' ? 'All authorized branches' : attendanceBranchOptions.find((branch) => String(branch.branch_id) === attendanceBranchFilter)?.branch_name || attendanceBranchFilter}`,
+                        `Role: ${attendanceRoleFilter === 'ALL' ? 'All' : displayRole(attendanceRoleFilter)}`,
+                        `Search: ${attendanceSearch.trim() || 'None'}`
+                      ].join(' | '),
+                      summary: ['Present', 'Late', 'Half Day', 'Absent', 'On Leave'].map((status) => {
+                        const count = visibleAttendanceRecords.filter(
+                          (record) => getAttendanceFilterStatus(record) === status.toLowerCase()
+                        ).length;
+                        return `${status}: ${count}`;
+                      }).reduce(
+                        (summary, statusCount) => `${summary}, ${statusCount}`,
+                        `Total: ${visibleAttendanceRecords.length}`
+                      )
+                    }
                   )}
                 >
                   Export CSV
@@ -3291,8 +3363,8 @@ export const WorkforceTasks = () => {
                 icon={Download}
                 disabled={!visibleLeaves.length}
                 onClick={() => exportCsv(
-                  'workforce-leave-requests.csv',
-                  ['Leave ID', 'Employee', 'Role', 'Branch', 'Leave Type', 'Start Date', 'End Date', 'Days', 'Status', 'Reason', 'Review Note'],
+                  `travelsphere-leaves-${getCsvScopeSlug(scopeLabel)}-${getLocalDateKey()}.csv`,
+                  ['Leave ID', 'Employee', 'Role', 'Branch', 'Leave Type', 'Start Date', 'End Date', 'Days', 'Status', 'Coverage Risk', 'Reason', 'Review Note'],
                   visibleLeaves.map((leave) => [
                     leave.leave_id,
                     leave.staff_name,
@@ -3303,9 +3375,31 @@ export const WorkforceTasks = () => {
                     leave.end_date,
                     getLeaveDayCount(leave),
                     leave.status,
+                    leave.coverage_warning ? leave.coverage_warning_message || 'Warning' : 'None',
                     leave.reason,
                     leave.review_note
-                  ])
+                  ]),
+                  {
+                    title: 'TravelSphere Ops — Workforce Leave Management Report',
+                    generatedAt: getLocalTimestamp(),
+                    exportedBy: `${user?.fullName || user?.full_name || user?.name || 'Authorized User'} (${roleLabel})`,
+                    scope: scopeLabel,
+                    filters: [
+                      `From: ${leaveFromDate || 'Any'}`,
+                      `To: ${leaveToDate || 'Any'}`,
+                      `Status: ${leaveStatusFilter}`,
+                      `Branch: ${leaveBranchFilter === 'ALL' ? 'All authorized branches' : attendanceBranchOptions.find((branch) => String(branch.branch_id) === leaveBranchFilter)?.branch_name || leaveBranchFilter}`,
+                      `Role: ${leaveRoleFilter === 'ALL' ? 'All' : displayRole(leaveRoleFilter)}`,
+                      `Search: ${leaveSearch.trim() || 'None'}`
+                    ].join(' | '),
+                    summary: [
+                      `Total: ${visibleLeaves.length}`,
+                      `Pending: ${visibleLeaves.filter((leave) => normalizeLeaveStatus(leave.status) === 'pending').length}`,
+                      `Approved: ${visibleLeaves.filter((leave) => normalizeLeaveStatus(leave.status) === 'approved').length}`,
+                      `Rejected: ${visibleLeaves.filter((leave) => normalizeLeaveStatus(leave.status) === 'rejected').length}`,
+                      `Total Days: ${visibleLeaves.reduce((total, leave) => total + getLeaveDayCount(leave), 0)}`
+                    ].join(', ')
+                  }
                 )}
               >
                 Export CSV
@@ -4088,7 +4182,26 @@ export const WorkforceTasks = () => {
                     </Badge>
                   </div>
                 </div>
-                <p className="text-xs leading-relaxed text-slate-600">{analysisResult.answer || analysisResult.summary}</p>
+                <section className="rounded-xl border border-teal-200 bg-teal-50/60 p-4">
+                  <h4 className="text-sm font-bold text-teal-950">
+                    {analysisResult.answer_title || 'Workforce Answer'}
+                  </h4>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-700">{analysisResult.summary}</p>
+                  {analysisResult.key_findings?.length > 0 && (
+                    <ul className="mt-3 list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-700">
+                      {analysisResult.key_findings.map((finding, index) => (
+                        <li key={`${index}-${finding}`}>{finding}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {analysisResult.recommended_actions?.length > 0 && (
+                    <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs leading-relaxed text-teal-950">
+                      {analysisResult.recommended_actions.map((action, index) => (
+                        <li key={`${index}-${action}`}>{action}</li>
+                      ))}
+                    </ol>
+                  )}
+                </section>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {[
                     ['Active staff', analysisResult.metrics.active_staff],
@@ -4123,7 +4236,9 @@ export const WorkforceTasks = () => {
                     <div className="mt-2 grid gap-1 sm:grid-cols-2">
                       {analysisResult.workload_radar.map((staff) => (
                         <div key={staff.staff_id} className="flex items-center justify-between rounded bg-white/80 px-2 py-1.5 text-[10px]">
-                          <span className="font-medium text-slate-700">{staff.staff_name}</span>
+                          <span className="font-medium text-slate-700">
+                            {staff.staff_name}{staff.designation ? ` (${staff.designation})` : ''}
+                          </span>
                           <span className="text-slate-500">
                             Index {staff.workload_index} · {staff.open_tasks} open · {staff.overdue_tasks} overdue · {staff.blocked_tasks} blocked
                           </span>
@@ -4141,13 +4256,11 @@ export const WorkforceTasks = () => {
                     </div>
                   )}
                 </div>
-                <div className="rounded-lg border border-teal-100 bg-teal-50/70 p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-teal-800">Recommendation</p>
-                  <p className="mt-1 text-xs leading-relaxed text-teal-950">{analysisResult.recommendation}</p>
-                  {analysisResult.ai_narrative && analysisResult.ai_mode === 'gemini_live' && (
-                    <p className="mt-2 border-t border-teal-100 pt-2 text-xs leading-relaxed text-slate-600">{analysisResult.ai_narrative}</p>
-                  )}
-                </div>
+                {analysisResult.ai_narrative && analysisResult.ai_mode === 'gemini_live' && (
+                  <p className="rounded-lg border border-teal-100 bg-teal-50/70 p-3 text-xs leading-relaxed text-slate-600">
+                    {analysisResult.ai_narrative}
+                  </p>
+                )}
               </div>
             ) : !analysisError && (
               <p className="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-5 text-center text-xs text-slate-500">

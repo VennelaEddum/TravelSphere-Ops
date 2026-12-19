@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from datetime import date, datetime, time, timedelta
@@ -6,6 +7,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database.db_connection import get_connection
+from backend.services.checklist_service import launch_checklist
 
 
 STAFF_SPECS = [
@@ -62,6 +64,53 @@ STAFF_SPECS = [
         "city": "Bengaluru",
         "department": "Customer Relations",
         "leave_balance": 17,
+    },
+    {
+        "name": "Aarav Kulkarni",
+        "email": "aarav.kulkarni@travelsphere.demo",
+        "phone": "9000000111",
+        "title": "Senior Travel Consultant",
+        "city": "Mumbai",
+        "department": "Tours & Packages",
+        "leave_balance": 15,
+    },
+    {
+        "name": "Sneha Rao",
+        "email": "sneha.rao@travelsphere.demo",
+        "phone": "9000000112",
+        "title": "Travel Consultant",
+        "city": "Mumbai",
+        "department": "Visa & Immigration",
+        "leave_balance": 15,
+    },
+    {
+        "name": "Kabir Shah",
+        "email": "kabir.shah@travelsphere.demo",
+        "phone": "9000000113",
+        "title": "Tour Operations Executive",
+        "city": "Mumbai",
+        "department": "Tours & Packages",
+        "leave_balance": 15,
+    },
+    {
+        "name": "Isha Menon",
+        "email": "isha.menon@travelsphere.demo",
+        "phone": "9000000114",
+        "title": "Travel Consultant",
+        "city": "Mumbai",
+        "department": "Customer Relations",
+        "leave_balance": 15,
+        "work_capabilities": {"claim_unassigned_pool": True, "handle_urgent_vip_escalations": True},
+    },
+    {
+        "name": "Neel Patil",
+        "email": "neel.patil@travelsphere.demo",
+        "phone": "9000000115",
+        "title": "Holiday Packages Advisor",
+        "city": "Mumbai",
+        "department": "Holiday Packages",
+        "leave_balance": 15,
+        "work_capabilities": {"claim_unassigned_pool": True, "handle_urgent_vip_escalations": True},
     },
 ]
 
@@ -130,6 +179,24 @@ def _get_or_create_staff(conn, branches, demo_staff_hash):
                 branch["franchise_id"],
                 spec["department"],
                 spec["leave_balance"],
+            ),
+        )
+        conn.execute(
+            "UPDATE staff_profiles SET work_capabilities = ? WHERE user_id = ?",
+            (
+                json.dumps(
+                    spec.get(
+                        "work_capabilities",
+                        {
+                            "claim_unassigned_pool": True,
+                            "handle_urgent_vip_escalations": False,
+                            "execute_branch_audit_checklists": False,
+                        },
+                    ),
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                user_id,
             ),
         )
         user_ids[spec["email"]] = user_id
@@ -299,6 +366,75 @@ def _task_rows(today, branches, user_ids):
             "reassignment_reason": item.get("reassignment_reason"),
         }
 
+    mumbai_workloads = {
+        "aarav.kulkarni@travelsphere.demo": [
+            ("Urgent Schengen visa application review", -2, "Pending", "Urgent", None),
+            ("Resolve London family visa document discrepancy", -2, "Blocked", "High", "Awaiting the updated passport scan from the traveller before the VFS appointment."),
+            ("Reissue Singapore group e-tickets after name correction", -1, "In Progress", "High", None),
+            ("Confirm Dubai hotel allotment and airport transfer", 0, "Blocked", "Urgent", "Hotel has not confirmed connecting rooms for the family booking."),
+            ("Reconcile Thailand package supplier invoice", 1, "In Progress", "Medium", None),
+            ("Prepare Switzerland winter itinerary options", 4, "Pending", "Medium", None),
+        ],
+        "sneha.rao@travelsphere.demo": [
+            ("Submit Japan visa file before VFS cutoff", -2, "Pending", "Urgent", None),
+            ("Correct passenger details on Dubai booking", -1, "Blocked", "High", "Airline ticketing portal is holding the correction pending supervisor approval."),
+            ("Confirm Goa group departure rooming list", 0, "In Progress", "High", None),
+            ("Prepare Bali honeymoon package vouchers", 3, "Pending", "Medium", None),
+            ("Follow up on Singapore travel insurance certificates", 5, "Pending", "Low", None),
+        ],
+        "kabir.shah@travelsphere.demo": [
+            ("Confirm Kerala tour operator vehicle roster", 2, "In Progress", "Medium", None),
+            ("Send Jaipur weekend itinerary to client", 4, "Pending", "Medium", None),
+            ("Verify Andaman ferry timings for group tour", 5, "Pending", "Low", None),
+        ],
+        "isha.menon@travelsphere.demo": [
+            ("Handle urgent Maldives resort availability check", 3, "Pending", "Urgent", None),
+        ],
+        "neel.patil@travelsphere.demo": [],
+    }
+    for email, tasks in mumbai_workloads.items():
+        for index, (title, due_offset, status, priority, blocked_reason) in enumerate(tasks):
+            created_date = today - timedelta(days=max(1, -due_offset + 1))
+            yield {
+                "title": title,
+                "description": "Coordinate the traveller, supplier, and booking documents; record the operational outcome.",
+                "assigned_to": user_ids[email],
+                "branch": _find_branch(branches, "Mumbai"),
+                "due_date": (today + timedelta(days=due_offset)).isoformat(),
+                "priority": priority,
+                "status": status,
+                "created_at": datetime.combine(
+                    created_date, time(9, 15 + index)
+                ).isoformat(sep=" "),
+                "completed_at": None,
+                "blocked_reason": blocked_reason,
+                "reassignment_requested": 0,
+                "reassignment_reason": None,
+            }
+
+    pune_tasks = [
+        ("rohan.deshmukh@travelsphere.demo", "Review Pune corporate traveller visa checklist", -1, "In Progress", "High"),
+        ("rohan.deshmukh@travelsphere.demo", "Confirm Pune group fare ticketing deadline", 1, "Pending", "Medium"),
+        ("ananya.joshi@travelsphere.demo", "Update Pune weekend package supplier rates", 2, "In Progress", "Medium"),
+        ("ananya.joshi@travelsphere.demo", "Prepare Pune family tour proposal options", 4, "Pending", "Low"),
+    ]
+    for index, (email, title, due_offset, status, priority) in enumerate(pune_tasks):
+        created_date = today - timedelta(days=2)
+        yield {
+            "title": title,
+            "description": "Check current supplier availability and share a complete, dated travel option with the customer.",
+            "assigned_to": user_ids[email],
+            "branch": _find_branch(branches, "Pune"),
+            "due_date": (today + timedelta(days=due_offset)).isoformat(),
+            "priority": priority,
+            "status": status,
+            "created_at": datetime.combine(created_date, time(10, 0 + index)).isoformat(sep=" "),
+            "completed_at": None,
+            "blocked_reason": None,
+            "reassignment_requested": 0,
+            "reassignment_reason": None,
+        }
+
     pool_tasks = [
         ("Prepare {city} weekend getaway quotations for family enquiry", "Compile options with hotel, transport, and sightseeing inclusions."),
         ("Confirm {city} airport transfer vendor availability", "Check vehicle availability, pickup windows, and supplier rates."),
@@ -334,10 +470,36 @@ def _seed_tasks(conn, today, branches, user_ids):
             "SELECT task_id FROM tasks WHERE lower(title) = lower(?) LIMIT 1",
             (item["title"],),
         ).fetchone()
+        branch = item["branch"]
         if existing:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET description = ?, assigned_to = ?, assigned_by = ?, branch_id = ?,
+                    franchise_id = ?, due_date = ?, priority = ?, status = ?,
+                    created_at = ?, updated_at = CURRENT_TIMESTAMP, completed_at = ?,
+                    reassignment_requested = ?, reassignment_reason = ?, blocked_reason = ?
+                WHERE task_id = ?
+                """,
+                (
+                    item["description"],
+                    item["assigned_to"],
+                    _manager_for_branch(conn, branch),
+                    branch["branch_id"],
+                    branch["franchise_id"],
+                    item["due_date"],
+                    item["priority"],
+                    item["status"],
+                    item["created_at"],
+                    item["completed_at"],
+                    item["reassignment_requested"],
+                    item["reassignment_reason"],
+                    item["blocked_reason"],
+                    existing["task_id"],
+                ),
+            )
             continue
 
-        branch = item["branch"]
         conn.execute(
             """
             INSERT INTO tasks
@@ -371,8 +533,7 @@ def _seed_attendance(conn, today):
     workdays = []
     candidate = today
     while len(workdays) < 14:
-        if candidate.weekday() < 5:
-            workdays.append(candidate)
+        workdays.append(candidate)
         candidate -= timedelta(days=1)
     workdays.reverse()
 
@@ -392,6 +553,17 @@ def _seed_attendance(conn, today):
         for day_index, workday in enumerate(workdays):
             work_date = workday.isoformat()
             status = ("Present", "Late", "Half Day", "Absent", "On Leave")[day_index % 5]
+            approved_leave = conn.execute(
+                """
+                SELECT 1 FROM leave_requests
+                WHERE user_id = ? AND status = 'Approved'
+                  AND start_date <= ? AND end_date >= ?
+                LIMIT 1
+                """,
+                (worker["id"], work_date, work_date),
+            ).fetchone()
+            if approved_leave:
+                status = "On Leave"
             punch_in = None
             punch_out = None
             if status == "Present":
@@ -564,6 +736,15 @@ def _seed_leaves(conn, today, branches, user_ids):
             "review_note": "Approved. Please share the handover notes with the Pune team.",
         },
         {
+            "email": "priya.nair@travelsphere.demo",
+            "start_offset": -1,
+            "end_offset": 1,
+            "leave_type": "Casual Leave",
+            "reason": "Approved family commitment; handover completed with the Mumbai team.",
+            "status": "Approved",
+            "review_note": "Approved with Mumbai branch coverage confirmed.",
+        },
+        {
             "email": "meera.iyer@travelsphere.demo",
             "start_offset": 4,
             "end_offset": 6,
@@ -580,6 +761,46 @@ def _seed_leaves(conn, today, branches, user_ids):
             "reason": "Family function in Hyderabad",
             "status": "Pending",
         },
+        {
+            "email": "aarav.kulkarni@travelsphere.demo",
+            "start_offset": 3,
+            "end_offset": 4,
+            "leave_type": "Casual Leave",
+            "reason": "Planned family commitment; handover details are ready.",
+            "status": "Pending",
+        },
+        {
+            "email": "sneha.rao@travelsphere.demo",
+            "start_offset": 3,
+            "end_offset": 4,
+            "leave_type": "Casual Leave",
+            "reason": "Personal appointment; requesting two days away.",
+            "status": "Pending",
+        },
+        {
+            "email": "kabir.shah@travelsphere.demo",
+            "start_offset": 3,
+            "end_offset": 4,
+            "leave_type": "Earned Leave",
+            "reason": "Planned personal leave; can complete urgent handovers first.",
+            "status": "Pending",
+        },
+        {
+            "email": "isha.menon@travelsphere.demo",
+            "start_offset": 3,
+            "end_offset": 4,
+            "leave_type": "Casual Leave",
+            "reason": "Requesting two days for a family commitment.",
+            "status": "Pending",
+        },
+        {
+            "email": "neel.patil@travelsphere.demo",
+            "start_offset": 3,
+            "end_offset": 4,
+            "leave_type": "Casual Leave",
+            "reason": "Requesting planned leave for a family event.",
+            "status": "Pending",
+        },
     ]
     inserted = 0
     reviewed_at = datetime.now().isoformat(timespec="seconds")
@@ -587,15 +808,14 @@ def _seed_leaves(conn, today, branches, user_ids):
         user_id = user_ids[spec["email"]]
         start_date = (today + timedelta(days=spec["start_offset"])).isoformat()
         end_date = (today + timedelta(days=spec["end_offset"])).isoformat()
-        exists = conn.execute(
+        existing = conn.execute(
             """
-            SELECT 1 FROM leave_requests
-            WHERE user_id = ? AND start_date = ? AND end_date = ?
+            SELECT leave_id FROM leave_requests
+            WHERE user_id = ? AND reason = ?
+            ORDER BY leave_id LIMIT 1
             """,
-            (user_id, start_date, end_date),
+            (user_id, spec["reason"]),
         ).fetchone()
-        if exists:
-            continue
 
         user_row = conn.execute(
             "SELECT branch_id, franchise_id FROM users WHERE id = ?",
@@ -606,6 +826,32 @@ def _seed_leaves(conn, today, branches, user_ids):
             if int(branch["branch_id"]) == int(user_row["branch_id"])
         )
         reviewed = spec["status"] != "Pending"
+        values = (
+            user_row["franchise_id"],
+            user_row["branch_id"],
+            spec["leave_type"],
+            start_date,
+            end_date,
+            (today + timedelta(days=spec["end_offset"])
+             - (today + timedelta(days=spec["start_offset"]))).days + 1,
+            spec["status"],
+            _manager_for_branch(conn, branch) if reviewed else None,
+            spec.get("review_note"),
+            reviewed_at if reviewed else None,
+        )
+        if existing:
+            conn.execute(
+                """
+                UPDATE leave_requests
+                SET franchise_id = ?, branch_id = ?, leave_type = ?, start_date = ?,
+                    end_date = ?, days_count = ?, status = ?, reviewed_by = ?,
+                    review_note = ?, reviewed_at = ?
+                WHERE leave_id = ?
+                """,
+                (*values, existing["leave_id"]),
+            )
+            continue
+
         conn.execute(
             """
             INSERT INTO leave_requests
@@ -631,6 +877,37 @@ def _seed_leaves(conn, today, branches, user_ids):
         )
         inserted += 1
     return inserted
+
+
+def _seed_checklist_runs(conn, branches, user_ids):
+    branch = _find_branch(branches, "Mumbai")
+    manager_id = _manager_for_branch(conn, branch)
+    checklist_specs = (
+        ("monthly_branch_audit", user_ids["aarav.kulkarni@travelsphere.demo"]),
+        ("new_staff_onboarding", user_ids["isha.menon@travelsphere.demo"]),
+    )
+    launched = 0
+    for template_key, assignee_id in checklist_specs:
+        latest = conn.execute(
+            """
+            SELECT status FROM checklist_runs
+            WHERE branch_id = ? AND template_key = ?
+            ORDER BY created_at DESC, id DESC LIMIT 1
+            """,
+            (branch["branch_id"], template_key),
+        ).fetchone()
+        if latest and str(latest["status"] or "").strip().lower().replace("_", " ") == "in progress":
+            continue
+        launch_checklist(
+            conn,
+            template_key=template_key,
+            branch_id=branch["branch_id"],
+            franchise_id=branch["franchise_id"],
+            created_by=manager_id,
+            assignee_id=assignee_id,
+        )
+        launched += 1
+    return launched
 
 
 def run_seed():
@@ -670,8 +947,9 @@ def run_seed():
         user_ids["staff@travelsphere.demo"] = demo_staff["id"]
         today = date.today()
         task_count = _seed_tasks(conn, today, branches, user_ids)
-        attendance_count = _seed_attendance(conn, today)
         leave_count = _seed_leaves(conn, today, branches, user_ids)
+        attendance_count = _seed_attendance(conn, today)
+        checklist_run_count = _seed_checklist_runs(conn, branches, user_ids)
         performance_count, daily_target_count = _seed_finance_targets(conn, today, branch_rows)
         conn.commit()
         return {
@@ -679,6 +957,7 @@ def run_seed():
             "tasks_added": task_count,
             "attendance_added": attendance_count,
             "leaves_added": leave_count,
+            "checklist_runs_added": checklist_run_count,
             "performance_records_added": performance_count,
             "daily_targets_added": daily_target_count,
         }

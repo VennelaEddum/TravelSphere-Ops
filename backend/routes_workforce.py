@@ -2367,6 +2367,7 @@ def workforce_agent_analyze(
     question: Optional[str] = Query(default=None, max_length=300),
     user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
 ):
+    question = (question or "").strip() or None
     role = _role_key(user.get("role"))
     conn = get_connection()
     try:

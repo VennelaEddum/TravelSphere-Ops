@@ -3,7 +3,7 @@ import os
 import re
 import sqlite3
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from typing import Any, Dict, Optional
 
 
@@ -15,97 +15,266 @@ def _scope_clause(branch_id: Optional[int], franchise_id: Optional[int], prefix:
     return "1 = 1", []
 
 
+def _redact_contact_details(value: Any) -> str:
+    text = str(value or "")
+    text = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email redacted]", text, flags=re.IGNORECASE)
+    return re.sub(r"(?<!\w)\+?\d[\d\s()-]{7,}\d(?!\w)", "[phone redacted]", text)
+
+
 def _question_answer(
     question: Optional[str],
     *,
     scope_label: str,
-    status_flag: str,
     metrics: Dict[str, Any],
     task_counts: Dict[str, int],
-    attendance_counts: Dict[str, int],
     leave_counts: Dict[str, int],
     checklist_counts: Dict[str, int],
     workload_radar: list[Dict[str, Any]],
-) -> tuple[str, str]:
+    attendance_7d_counts: Dict[str, int],
+    attendance_30d_counts: Dict[str, int],
+    repeated_attendance: list[Dict[str, Any]],
+    risk_tasks: list[Dict[str, Any]],
+    pending_leaves: list[Dict[str, Any]],
+    urgent_candidates: list[Dict[str, Any]],
+    priority_counts: Dict[str, int],
+) -> tuple[str, str, str, list[str], list[str]]:
     text = (question or "").strip().lower()
-    if any(word in text for word in ("overload", "urgent task", "underutilized", "under-utilized", "workload")):
-        overloaded = [member["staff_name"] for member in workload_radar if member["classification"] == "overloaded"]
-        available = sorted(
-            (member for member in workload_radar if member["classification"] != "overloaded"),
-            key=lambda member: (member["workload_index"], member["staff_name"]),
+
+    def named_task(task: Dict[str, Any]) -> str:
+        return f"{task['title']} (due {task['due_date'] or 'date not set'})"
+
+    def status_totals(counts: Dict[str, int], days: int) -> str:
+        total = sum(counts.values())
+        statuses = ("present", "late", "half day", "absent", "on leave")
+        return f"{days}D: " + ", ".join(
+            f"{status.title()} {counts[status]} ({round(counts[status] * 100 / total) if total else 0}%)"
+            for status in statuses
         )
-        if any(word in text for word in ("who should", "next urgent", "assign", "assignee")):
-            answer = (
-                f"In {scope_label}, {available[0]['staff_name']} has the lowest workload index "
-                f"({available[0]['workload_index']}) and is the best next urgent-task candidate."
-                if available
-                else f"In {scope_label}, no active staff member is available for another urgent task."
+
+    def format_leave_summary(leave: Dict[str, Any]) -> str:
+        summary = (
+            f"{leave['staff_name']} ({leave['branch_name']}): {leave['start_date']} to {leave['end_date']}, "
+            f"coverage {leave['coverage_percent']}% on {leave['risk_date']}"
+        )
+        if leave["coverage_percent"] < 50:
+            summary += " — below 50%"
+        if leave["booking_collision"]:
+            summary += f" — active bookings on {', '.join(leave['booking_dates'])}"
+        return summary
+
+    actions: list[str]
+    if any(word in text for word in ("who should", "next urgent", "assign", "assignee")):
+        answer_title = "Next Urgent Task Recommendation"
+        candidates = urgent_candidates[:2]
+        candidate_text = "; ".join(
+            f"#{index} {member['staff_name']} ({member['designation']}) — workload index "
+            f"{member['workload_index']}, {member['open_tasks']} open, {member['overdue_tasks']} overdue, "
+            f"{member['blocked_tasks']} blocked, urgent escalations "
+            f"{'enabled' if member['urgent_escalations'] else 'not enabled'}"
+            for index, member in enumerate(candidates, start=1)
+        ) or "No eligible staff are available today."
+        answer = f"For {scope_label}, rank eligible staff by current workload and urgent-escalation capability."
+        findings = [
+            f"Today: {metrics['available_staff']} of {metrics['active_staff']} staff are available; {metrics['on_leave_today']} are on approved leave.",
+            f"Best available candidates: {candidate_text}.",
+            f"Current workload is {metrics['open_tasks']} open tasks and {metrics['active_bookings']} confirmed active bookings ({metrics['workload_per_available_staff']} workload units per available staff member).",
+        ]
+        actions = [
+            f"Assign the next urgent task to {candidates[0]['staff_name']} ({candidates[0]['designation']}) based on the ranked workload." if candidates else "Restore shift coverage before assigning another urgent task.",
+            f"Keep {candidates[1]['staff_name']} ({candidates[1]['designation']}) as the backup." if len(candidates) > 1 else "Review availability again after the next attendance update.",
+        ]
+        if candidates and candidates[0]["urgent_escalations"]:
+            findings.append(f"{candidates[0]['staff_name']} has urgent_escalations enabled, a tie-breaking capability for urgent work.")
+        return answer_title, answer, "Use the available-staff ranking and capability flag before assignment.", findings, actions
+
+    if any(word in text for word in ("overload", "underutilized", "under-utilized", "workload")):
+        ranked = sorted(workload_radar, key=lambda member: (-member["workload_index"], member["staff_name"]))
+        requested_member = next(
+            (member for member in workload_radar if member["staff_name"].casefold() in text),
+            None,
+        )
+        if requested_member:
+            member_rank = next(
+                (index for index, member in enumerate(ranked, start=1) if member["staff_id"] == requested_member["staff_id"]),
+                0,
             )
-        elif overloaded:
+            member_tasks = [
+                task for task in risk_tasks
+                if task["assignee_name"] == requested_member["staff_name"]
+            ]
+            answer_title = f"Workload Snapshot: {requested_member['staff_name']}"
+            findings = [
+                f"{requested_member['staff_name']} ({requested_member['designation']}) has workload index {requested_member['workload_index']} and ranks #{member_rank} in scope.",
+                f"Current counts: {requested_member['open_tasks']} open, {requested_member['overdue_tasks']} overdue, and {requested_member['blocked_tasks']} blocked tasks; classification is {requested_member['classification']}.",
+                "Relevant at-risk work: " + (", ".join(named_task(task) for task in member_tasks[:5]) or "no overdue or due-soon tasks."),
+            ]
             answer = (
-                f"In {scope_label}, overloaded team members: {', '.join(overloaded)}. "
-                f"{metrics['underutilized_staff_count']} are underutilized; workload index weights open tasks, "
-                "overdue tasks, and blocked tasks."
+                f"{requested_member['staff_name']} has workload index {requested_member['workload_index']} "
+                f"({requested_member['open_tasks']} open, {requested_member['overdue_tasks']} overdue, "
+                f"{requested_member['blocked_tasks']} blocked) and ranks #{member_rank} in {scope_label}."
             )
-        else:
-            answer = (
-                f"In {scope_label}, no staff member meets the overloaded threshold; "
-                f"{metrics['underutilized_staff_count']} are underutilized and "
-                f"{metrics['overloaded_staff_count']} are overloaded."
-            )
-        return answer, "Prioritize urgent work for the lowest-index active team member and rebalance blocked or overdue assignments."
+            actions = [
+                f"Review {member_tasks[0]['title']} with {requested_member['staff_name']} first." if member_tasks else f"Review {requested_member['staff_name']}'s open task list before adding work.",
+                f"Rebalance suitable tasks toward {urgent_candidates[0]['staff_name']} if {requested_member['staff_name']} is unavailable or overloaded." if urgent_candidates and requested_member["classification"] == "overloaded" else f"Check {requested_member['staff_name']}'s next due date before reallocating work.",
+            ]
+            return answer_title, answer, "Use the per-person workload counts to guide task assignment.", findings, actions
+
+        answer_title = "Workload Balance by Staff Member"
+        ranking = "; ".join(
+            f"#{index} {member['staff_name']} ({member['designation']}): index {member['workload_index']}, "
+            f"{member['open_tasks']} open / {member['overdue_tasks']} overdue / {member['blocked_tasks']} blocked"
+            for index, member in enumerate(ranked[:5], start=1)
+        ) or "No active staff workload records."
+        findings = [
+            f"Highest workload ranking: {ranking}.",
+            f"{metrics['overloaded_staff_count']} staff are overloaded, {metrics['underutilized_staff_count']} underutilized, and {metrics['active_staff']} staff are active in scope.",
+            f"Across {scope_label}, {task_counts['open']} tasks remain open; {task_counts['overdue']} are overdue and {task_counts['blocked']} are blocked.",
+        ]
+        answer = f"Staff are ranked by workload index (open + 2×overdue + 1.5×blocked): {ranking}."
+        answer += (
+            f" {metrics['overloaded_staff_count']} overloaded and "
+            f"{metrics['underutilized_staff_count']} underutilized."
+        )
+        actions = [
+            f"Rebalance overdue or blocked work from {ranked[0]['staff_name']} first." if ranked else "Review task ownership before redistributing work.",
+            f"Offer the next suitable task to {ranked[-1]['staff_name']} ({ranked[-1]['designation']})." if ranked else "Check the staff roster for available assignees.",
+        ]
+        return answer_title, answer, "Rebalance the highest-index workload before adding new work.", findings, actions
 
     if any(word in text for word in ("overdue", "blocked", "unassigned", "reassignment", "pending task")):
+        answer_title = "Overdue, Blocked & Unassigned Task Review"
+        overdue_tasks = [task for task in risk_tasks if task["overdue"]]
+        blocked_tasks = [task for task in risk_tasks if task["status"].lower() == "blocked"]
+        unassigned_tasks = [task for task in risk_tasks if task["assignee_name"] == "Unassigned"]
+        reassignment_tasks = [task for task in risk_tasks if task["reassignment_requested"]]
+        findings = [
+            f"{task_counts['overdue']} overdue and {task_counts['sla_due_soon']} due within 24 hours: "
+            + (", ".join(named_task(task) for task in (overdue_tasks + [task for task in risk_tasks if task["due_soon"]])[:5]) or "none."),
+            f"{task_counts['blocked']} blocked tasks: "
+            + (", ".join(f"{task['title']} — {task['blocked_reason'] or 'blocker not recorded'}" for task in blocked_tasks[:5]) or "none."),
+            f"{task_counts['unassigned']} unassigned tasks: "
+            + (", ".join(task["title"] for task in unassigned_tasks[:5]) or "none."),
+            f"{task_counts['reassignment']} pending reassignment requests: "
+            + (", ".join(f"{task['title']} ({task['assignee_name']})" for task in reassignment_tasks[:5]) or "none."),
+        ]
         answer = (
-            f"In {scope_label}, open task counts are {task_counts['open']} total, "
-            f"{task_counts['overdue']} overdue, {task_counts['blocked']} blocked, "
-            f"{task_counts['unassigned']} unassigned, and {task_counts['reassignment']} awaiting reassignment."
+            f"In {scope_label}, there are {task_counts['open']} open tasks, {task_counts['overdue']} overdue, "
+            f"{task_counts['blocked']} blocked, {task_counts['unassigned']} unassigned, and "
+            f"{task_counts['reassignment']} awaiting reassignment."
         )
-        recommendation = (
-            "Review overdue and blocked tasks first, then assign unowned work and resolve outstanding reassignment requests."
-        )
-        return answer, recommendation
+        actions = [
+            f"Review {overdue_tasks[0]['title']} first; it was due {overdue_tasks[0]['due_date']}." if overdue_tasks else "Assign an owner to the oldest unassigned task.",
+            f"Resolve the blocker on {blocked_tasks[0]['title']} ({blocked_tasks[0]['blocked_reason'] or 'reason needs review'})." if blocked_tasks else "Review the next task approaching its due date.",
+            f"Review {reassignment_tasks[0]['assignee_name']}'s request for {reassignment_tasks[0]['title']}." if reassignment_tasks else "Confirm task ownership after the priority work is assigned.",
+        ]
+        return answer_title, answer, "Clear overdue and blocked work, then resolve unassigned and reassignment queues.", findings, actions
 
     if any(word in text for word in ("attendance", "late", "half day", "half-day", "absent", "absence")):
-        answer = (
-            f"In {scope_label}, the last 30 days show {attendance_counts['late']} late, "
-            f"{attendance_counts['half day']} half-day, {attendance_counts['absent']} absent, "
-            f"{attendance_counts['on leave']} on-leave, and {attendance_counts['present']} present records."
-        )
-        return answer, "Review repeated late arrivals and absences with the branch manager and check upcoming shift coverage."
+        answer_title = "Attendance Trends & Repeated Exceptions"
+        repeated = ", ".join(
+            f"{member['staff_name']} ({member['late']} late, {member['absent']} absent)"
+            for member in repeated_attendance[:5]
+        ) or "No staff have repeated late or absent records."
+        findings = [
+            status_totals(attendance_7d_counts, 7),
+            status_totals(attendance_30d_counts, 30),
+            f"Repeated exceptions in the last 30 days: {repeated}.",
+        ]
+        answer = f"Attendance in {scope_label}: {status_totals(attendance_30d_counts, 30).replace('Half Day', 'Half-day')}."
+        actions = [
+            f"Discuss repeated attendance exceptions with {repeated_attendance[0]['staff_name']} and their branch manager." if repeated_attendance else "Continue monitoring attendance exceptions at the next weekly review.",
+            "Check upcoming shift coverage against approved leave before approving further requests.",
+        ]
+        return answer_title, answer, "Address repeated attendance exceptions and confirm coverage for upcoming shifts.", findings, actions
 
     if any(word in text for word in ("leave", "coverage", "availability")):
+        answer_title = "Pending Leave & Branch Coverage Risk"
+        leave_details_summary = "; ".join(
+            format_leave_summary(leave) for leave in pending_leaves[:5]
+        ) or "No pending leave requests in scope."
+        findings = [
+            f"{leave_counts['pending']} pending requests; {metrics['on_leave_today']} staff are on approved leave today.",
+            f"Pending leave dates and projected branch coverage: {leave_details_summary}.",
+            f"Today, {metrics['available_staff']} of {metrics['active_staff']} active staff are available ({metrics['today_coverage_percent']}% coverage).",
+        ]
+        answer = f"{leave_counts['pending']} leave requests are pending in {scope_label}; {leave_details_summary}."
+        actions = [
+            f"Review {pending_leaves[0]['staff_name']}'s request for {pending_leaves[0]['start_date']} to {pending_leaves[0]['end_date']} against the flagged coverage date." if pending_leaves else "Review the leave queue before approving additional requests.",
+            f"Arrange backup coverage for {pending_leaves[0]['branch_name']} on {pending_leaves[0]['risk_date']}." if pending_leaves else "Maintain minimum staffing for confirmed bookings.",
+        ]
+        return answer_title, answer, "Resolve pending leave decisions using the per-date coverage and booking warnings.", findings, actions
+
+    if any(word in text for word in ("understaff", "capacity", "staffing", "branch risk")):
+        answer_title = "Today's Staffing & Workload Risk"
+        bottlenecks = ", ".join(named_task(task) for task in risk_tasks[:3]) or "No overdue or due-soon bottleneck tasks."
+        findings = [
+            f"{metrics['available_staff']} of {metrics['active_staff']} active staff are available today; {metrics['on_leave_today']} are on approved leave.",
+            f"{metrics['open_tasks']} open tasks and {metrics['active_bookings']} confirmed active bookings create {metrics['workload_per_available_staff']} workload units per available staff member.",
+            f"Top overdue, blocked, or due-soon bottlenecks: {bottlenecks}.",
+            f"Projected staff coverage today is {metrics['today_coverage_percent']}%.",
+        ]
         answer = (
-            f"In {scope_label}, {leave_counts['pending']} leave requests are pending, "
-            f"{leave_counts['approved']} are approved in the last 30 days, and "
-            f"{metrics['on_leave_today']} staff are on approved leave today; "
-            f"{metrics['available_staff']} of {metrics['active_staff']} are available."
+            f"In {scope_label}, {metrics['available_staff']} of {metrics['active_staff']} staff are available for "
+            f"{metrics['open_tasks']} open tasks and {metrics['active_bookings']} active bookings "
+            f"({metrics['workload_per_available_staff']} workload units per available staff member)."
         )
-        return answer, "Review pending requests against the available-staff count before approving additional leave."
+        actions = [
+            f"Prioritize {risk_tasks[0]['title']} ({risk_tasks[0]['due_date'] or 'no due date'}) as the leading bottleneck." if risk_tasks else "Review the task queue for new urgent deadlines.",
+            f"Shift suitable work to {urgent_candidates[0]['staff_name']} ({urgent_candidates[0]['designation']})." if urgent_candidates else "Restore shift coverage before taking additional urgent work.",
+        ]
+        return answer_title, answer, "Protect minimum shift coverage and rebalance open tasks before accepting additional urgent work.", findings, actions
 
     if any(word in text for word in ("checklist", "audit", "sop")):
+        answer_title = "Checklist & Audit Progress"
+        findings = [
+            f"{checklist_counts['completed']} checklist items completed, {checklist_counts['open']} open, and {checklist_counts['overdue']} overdue in {scope_label}.",
+            f"There are {task_counts['open']} open workforce tasks, including {task_counts['blocked']} blocked.",
+            f"{metrics['active_staff']} active staff are in scope; {metrics['pending_leave_requests']} leave requests are pending.",
+        ]
         answer = (
             f"In {scope_label}, tracked checklist items show {checklist_counts['completed']} completed "
             f"and {checklist_counts['open']} still open; {checklist_counts['overdue']} are overdue."
         )
-        return answer, "Assign owners to overdue checklist items and capture evidence notes when each item is completed."
+        actions = [
+            f"Assign an owner to {checklist_counts['overdue']} overdue checklist item(s)." if checklist_counts["overdue"] else "Continue evidence capture on the in-progress checklist runs.",
+            "Capture evidence notes before marking each audit or onboarding item complete.",
+        ]
+        return answer_title, answer, "Assign overdue checklist items and record evidence as work is completed.", findings, actions
 
-    if any(word in text for word in ("understaff", "capacity", "staffing", "branch risk")):
-        answer = (
-            f"In {scope_label}, workforce capacity is {status_flag.replace('_', ' ').lower()}: "
-            f"{metrics['available_staff']} of {metrics['active_staff']} staff are available for "
-            f"{metrics['open_tasks']} open tasks and {metrics['active_bookings']} active bookings "
-            f"({metrics['workload_per_available_staff']} workload units per available staff member)."
-        )
-        return answer, "Protect minimum shift coverage and rebalance open tasks before accepting additional urgent work."
+    if "priority" in text:
+        answer_title = "Task Priority Counts"
+        priority_summary = ", ".join(
+            f"{priority}: {count}"
+            for priority, count in sorted(priority_counts.items(), key=lambda item: item[0].casefold())
+        ) or "No task priority records."
+        findings = [
+            f"Live task counts by priority in {scope_label}: {priority_summary}.",
+            f"{task_counts['open']} tasks are open; {task_counts['overdue']} are overdue and {task_counts['blocked']} are blocked.",
+            f"{metrics['sla_at_risk_task_count']} open tasks are overdue or due within 24 hours.",
+        ]
+        answer = f"Current task priority counts in {scope_label}: {priority_summary}."
+        actions = [
+            "Review urgent and critical tasks first, then confirm owners and deadlines.",
+            f"Assign the next urgent task to {urgent_candidates[0]['staff_name']}." if urgent_candidates else "Confirm staff availability before assigning urgent work.",
+        ]
+        return answer_title, answer, "Prioritize urgent work and check the owner and deadline for each high-risk task.", findings, actions
 
+    answer_title = "Workforce Operations Snapshot"
+    findings = [
+        f"{metrics['active_staff']} active staff; {metrics['available_staff']} available today and {metrics['on_leave_today']} on approved leave.",
+        f"{metrics['open_tasks']} open tasks, {task_counts['overdue']} overdue, and {metrics['sla_at_risk_task_count']} due within 24 hours.",
+        f"{metrics['active_bookings']} confirmed active bookings and {checklist_counts['open']} open checklist items.",
+    ]
     answer = (
-        f"In {scope_label}, there are {metrics['active_staff']} active staff, "
-        f"{metrics['open_tasks']} open tasks, {metrics['sla_at_risk_task_count']} SLA-risk tasks, "
-        f"{metrics['pending_leave_requests']} pending leave requests, and "
-        f"{checklist_counts['open']} open checklist items."
+        f"In {scope_label}, there are {metrics['active_staff']} active staff, {metrics['open_tasks']} open tasks, "
+        f"{metrics['sla_at_risk_task_count']} SLA-risk tasks, {metrics['pending_leave_requests']} pending leave requests, "
+        f"and {checklist_counts['open']} open checklist items."
     )
-    return answer, "Address SLA-risk work and pending leave decisions, then reassess branch capacity."
+    actions = [
+        f"Review {risk_tasks[0]['title']} ({risk_tasks[0]['due_date'] or 'no due date'}) for SLA exposure." if risk_tasks else "Review the workforce task queue for new SLA exposure.",
+        "Resolve pending leave decisions after confirming minimum branch coverage.",
+    ]
+    return answer_title, answer, "Address SLA-risk work and pending leave decisions, then reassess branch capacity.", findings, actions
 
 
 def analyze_branch_workload(
@@ -133,6 +302,7 @@ def analyze_branch_workload(
     today_key = date.today().isoformat()
     start_key = (date.today() - timedelta(days=29)).isoformat()
     leave_scope, leave_params = _scope_clause(branch_id, franchise_id)
+    pending_leave_scope, pending_leave_params = _scope_clause(branch_id, franchise_id, "lr.")
     leave_row = conn.execute(
         f"""
         SELECT
@@ -173,6 +343,7 @@ def analyze_branch_workload(
         "blocked": int(task_row["blocked_count"] or 0),
         "unassigned": int(task_row["unassigned_count"] or 0),
         "reassignment": int(task_row["reassignment_count"] or 0),
+        "sla_due_soon": 0,
     }
 
     booking_scope, booking_params = _scope_clause(branch_id, franchise_id)
@@ -188,7 +359,8 @@ def analyze_branch_workload(
 
     staff_rows = conn.execute(
         f"""
-        SELECT u.id, u.full_name,
+        SELECT u.id, u.full_name, u.title,
+               COALESCE(sp.work_capabilities, '{{}}') AS work_capabilities,
                SUM(CASE WHEN LOWER(COALESCE(t.status, '')) != 'completed'
                         THEN 1 ELSE 0 END) AS open_tasks,
                SUM(CASE WHEN LOWER(COALESCE(t.status, '')) != 'completed'
@@ -197,6 +369,7 @@ def analyze_branch_workload(
                SUM(CASE WHEN LOWER(COALESCE(t.status, '')) = 'blocked'
                         THEN 1 ELSE 0 END) AS blocked_tasks
         FROM users u
+        LEFT JOIN staff_profiles sp ON sp.user_id = u.id
         LEFT JOIN tasks t ON t.assigned_to = u.id AND t.branch_id = u.branch_id
         WHERE {staff_scope}
           AND COALESCE(u.is_active, 1) = 1
@@ -212,15 +385,19 @@ def analyze_branch_workload(
         for row in conn.execute(
             f"""
             SELECT full_name FROM users u
-            WHERE {staff_scope} AND COALESCE(u.is_active, 1) = 1
+            WHERE {staff_scope}
             """,
             staff_params,
         ).fetchall()
         if row["full_name"]
     ]
-    for index, row in enumerate(staff_rows, start=1):
+    for row in staff_rows:
         if row["full_name"]:
             employee_names.append(str(row["full_name"]).strip())
+        try:
+            capabilities = json.loads(row["work_capabilities"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            capabilities = {}
         open_count = int(row["open_tasks"] or 0)
         overdue_count = int(row["overdue_tasks"] or 0)
         blocked_count = int(row["blocked_tasks"] or 0)
@@ -228,11 +405,13 @@ def analyze_branch_workload(
         workload_radar.append(
             {
                 "staff_id": int(row["id"]),
-                "staff_name": f"Team member {index}",
+                "staff_name": _redact_contact_details(row["full_name"] or "Unknown staff member"),
+                "designation": _redact_contact_details(row["title"] or "Staff"),
                 "open_tasks": open_count,
                 "overdue_tasks": overdue_count,
                 "blocked_tasks": blocked_count,
                 "workload_index": workload_index,
+                "urgent_escalations": bool(capabilities.get("handle_urgent_vip_escalations", False)),
                 "classification": (
                     "overloaded" if workload_index >= 5
                     else "underutilized" if workload_index <= 1
@@ -240,6 +419,53 @@ def analyze_branch_workload(
                 ),
             }
         )
+
+    tomorrow_key = (date.today() + timedelta(days=1)).isoformat()
+    task_join_scope, task_join_params = _scope_clause(branch_id, franchise_id, "t.")
+    task_rows = conn.execute(
+        f"""
+        SELECT t.task_id, t.title, t.due_date, t.status, t.priority, t.blocked_reason,
+               t.assigned_to, COALESCE(u.full_name, 'Unassigned') AS assignee_name,
+               COALESCE(t.reassignment_requested, 0) AS reassignment_requested
+        FROM tasks t
+        LEFT JOIN users u ON u.id = t.assigned_to
+        WHERE LOWER(COALESCE(t.status, '')) != 'completed'
+          AND {task_join_scope}
+        ORDER BY CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date, t.task_id
+        """,
+        task_join_params,
+    ).fetchall()
+    risk_tasks = []
+    for row in task_rows:
+        due_date = str(row["due_date"] or "")[:10]
+        overdue = bool(due_date and due_date < today_key)
+        due_soon = bool(due_date and today_key <= due_date <= tomorrow_key)
+        task = {
+            "task_id": int(row["task_id"]),
+            "title": _redact_contact_details(row["title"] or f"Task #{row['task_id']}"),
+            "due_date": due_date or None,
+            "status": str(row["status"] or "Pending"),
+            "priority": str(row["priority"] or "Medium"),
+            "blocked_reason": _redact_contact_details(row["blocked_reason"] or ""),
+            "assignee_name": _redact_contact_details(row["assignee_name"] or "Unassigned"),
+            "reassignment_requested": bool(row["reassignment_requested"]),
+            "overdue": overdue,
+            "due_soon": due_soon,
+        }
+        if overdue or due_soon or task["status"].lower() == "blocked" or task["assignee_name"] == "Unassigned" or task["reassignment_requested"]:
+            risk_tasks.append(task)
+    task_counts["sla_due_soon"] = sum(1 for task in risk_tasks if task["due_soon"])
+    priority_rows = conn.execute(
+        f"""
+        SELECT COALESCE(priority, 'Medium') AS priority, COUNT(*) AS cnt
+        FROM tasks
+        WHERE {scope_sql}
+        GROUP BY COALESCE(priority, 'Medium')
+        ORDER BY COALESCE(priority, 'Medium')
+        """,
+        scope_params,
+    ).fetchall()
+    priority_counts = {str(row["priority"]): int(row["cnt"] or 0) for row in priority_rows}
 
     attendance_scope, attendance_params = _scope_clause(branch_id, franchise_id, "al.")
     attendance_rows = conn.execute(
@@ -265,6 +491,47 @@ def analyze_branch_workload(
         if status in attendance_counts:
             attendance_counts[status] = int(row["cnt"] or 0)
 
+    attendance_7d_counts = {status: 0 for status in attendance_counts}
+    attendance_7d_start = (date.today() - timedelta(days=6)).isoformat()
+    attendance_7d_rows = conn.execute(
+        f"""
+        SELECT LOWER(al.status) AS status, COUNT(*) AS cnt
+        FROM attendance_logs al
+        WHERE {attendance_scope} AND al.work_date BETWEEN ? AND ?
+        GROUP BY LOWER(al.status)
+        """,
+        [*attendance_params, attendance_7d_start, today_key],
+    ).fetchall()
+    for row in attendance_7d_rows:
+        status = row["status"]
+        if status in {"checked in", "checked out", "recorded"}:
+            status = "present"
+        if status in attendance_7d_counts:
+            attendance_7d_counts[status] = int(row["cnt"] or 0)
+
+    repeated_attendance_rows = conn.execute(
+        f"""
+        SELECT u.full_name,
+               SUM(CASE WHEN LOWER(al.status) = 'late' THEN 1 ELSE 0 END) AS late_count,
+               SUM(CASE WHEN LOWER(al.status) = 'absent' THEN 1 ELSE 0 END) AS absent_count
+        FROM attendance_logs al
+        JOIN users u ON u.id = al.user_id
+        WHERE {attendance_scope} AND al.work_date BETWEEN ? AND ?
+        GROUP BY u.id
+        HAVING late_count > 1 OR absent_count > 1
+        ORDER BY late_count + absent_count DESC, u.full_name
+        """,
+        [*attendance_params, start_key, today_key],
+    ).fetchall()
+    repeated_attendance = [
+        {
+            "staff_name": str(row["full_name"] or "Unknown staff member"),
+            "late": int(row["late_count"] or 0),
+            "absent": int(row["absent_count"] or 0),
+        }
+        for row in repeated_attendance_rows
+    ]
+
     checklist_scope, checklist_params = _scope_clause(branch_id, franchise_id, "t.")
     checklist_row = conn.execute(
         f"""
@@ -284,28 +551,115 @@ def analyze_branch_workload(
         "overdue": int(checklist_row["overdue"] or 0),
     }
 
-    due_by = (datetime.now(timezone.utc) + timedelta(hours=24)).date().isoformat()
-    sla_scope, sla_params = _scope_clause(branch_id, franchise_id)
-    sla_rows = conn.execute(
+    pending_leave_rows = conn.execute(
         f"""
-        SELECT task_id, status, due_date, priority
-        FROM tasks
-        WHERE LOWER(COALESCE(status, '')) != 'completed'
-          AND due_date <= ? AND {sla_scope}
-        ORDER BY due_date ASC, task_id ASC
+        SELECT lr.leave_id, lr.user_id, lr.branch_id, lr.start_date, lr.end_date,
+               u.full_name AS staff_name, COALESCE(b.branch_name, u.branch_name) AS branch_name
+        FROM leave_requests lr
+        JOIN users u ON u.id = lr.user_id
+        LEFT JOIN branches b ON b.branch_id = lr.branch_id
+        WHERE {pending_leave_scope} AND LOWER(lr.status) = 'pending'
+        ORDER BY lr.start_date, lr.leave_id
         """,
-        [due_by, *sla_params],
+        pending_leave_params,
     ).fetchall()
+    coverage_staff_rows = conn.execute(
+        f"""
+        SELECT u.branch_id, COUNT(*) AS staff_count
+        FROM users u
+        WHERE {staff_scope} AND COALESCE(u.is_active, 1) = 1
+          AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) IN ('staff', 'branch manager')
+        GROUP BY u.branch_id
+        """,
+        staff_params,
+    ).fetchall()
+    coverage_staff = {
+        int(row["branch_id"]): int(row["staff_count"])
+        for row in coverage_staff_rows if row["branch_id"] is not None
+    }
+    pending_leave_details = []
+    for leave in pending_leave_rows:
+        branch_key = int(leave["branch_id"] or 0)
+        total_on_branch = coverage_staff.get(branch_key, 0)
+        first_date = date.fromisoformat(str(leave["start_date"]))
+        last_date = date.fromisoformat(str(leave["end_date"]))
+        check_end = min(last_date, first_date + timedelta(days=59))
+        lowest_coverage = 100 if total_on_branch else 0
+        risk_date = first_date.isoformat()
+        booking_collision = False
+        booking_dates = []
+        coverage_day = first_date
+        while coverage_day <= check_end:
+            day_key = coverage_day.isoformat()
+            on_leave = conn.execute(
+                """
+                SELECT COUNT(DISTINCT user_id) AS cnt
+                FROM leave_requests
+                WHERE branch_id = ? AND LOWER(status) IN ('approved', 'pending')
+                  AND start_date <= ? AND end_date >= ?
+                """,
+                (branch_key, day_key, day_key),
+            ).fetchone()
+            available_on_day = max(0, total_on_branch - int(on_leave["cnt"] or 0))
+            coverage_percent = round(available_on_day * 100 / total_on_branch) if total_on_branch else 0
+            booking_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(bookings), 0) AS booking_count
+                FROM performance_records
+                WHERE branch_id = ? AND record_date = ?
+                """,
+                (branch_key, day_key),
+            ).fetchone()
+            if coverage_percent < lowest_coverage:
+                lowest_coverage = coverage_percent
+                risk_date = day_key
+            if int(booking_row["booking_count"] or 0) > 0:
+                booking_collision = True
+                booking_dates.append(day_key)
+            coverage_day += timedelta(days=1)
+        pending_leave_details.append(
+            {
+                "leave_id": int(leave["leave_id"]),
+                "user_id": int(leave["user_id"]),
+                "branch_id": branch_key,
+                "staff_name": _redact_contact_details(leave["staff_name"] or "Unknown staff member"),
+                "branch_name": _redact_contact_details(leave["branch_name"] or f"Branch {branch_key}"),
+                "start_date": str(leave["start_date"]),
+                "end_date": str(leave["end_date"]),
+                "coverage_percent": lowest_coverage,
+                "risk_date": risk_date,
+                "booking_collision": booking_collision,
+                "booking_dates": booking_dates,
+            }
+        )
+
+    on_leave_today_rows = conn.execute(
+        f"""
+        SELECT DISTINCT lr.user_id
+        FROM leave_requests lr
+        WHERE {leave_scope} AND LOWER(lr.status) = 'approved'
+          AND lr.start_date <= ? AND lr.end_date >= ?
+        """,
+        [*leave_params, today_key, today_key],
+    ).fetchall()
+    on_leave_user_ids = {int(row["user_id"]) for row in on_leave_today_rows}
+    urgent_candidates = sorted(
+        (
+            {
+                **staff,
+                "priority_index": round(
+                    max(0, staff["workload_index"] - (0.5 if staff["urgent_escalations"] else 0)),
+                    2,
+                ),
+            }
+            for staff in workload_radar
+            if staff["staff_id"] not in on_leave_user_ids
+        ),
+        key=lambda staff: (staff["priority_index"], staff["workload_index"], staff["staff_name"]),
+    )
+
     sla_at_risk_tasks = [
-        {
-            "task_id": int(row["task_id"]),
-            "title": f"Task #{int(row['task_id'])}",
-            "status": row["status"],
-            "due_date": row["due_date"],
-            "priority": row["priority"],
-            "overdue": row["due_date"] < today_key,
-        }
-        for row in sla_rows
+        task for task in risk_tasks if task["overdue"] or task["due_soon"]
     ]
 
     workload_load = task_counts["open"] + active_bookings
@@ -331,18 +685,26 @@ def analyze_branch_workload(
         "underutilized_staff_count": sum(1 for staff in workload_radar if staff["classification"] == "underutilized"),
         "sla_at_risk_task_count": len(sla_at_risk_tasks),
         "pending_leave_requests": pending_leaves,
+        "today_coverage_percent": round(available_staff * 100 / active_staff) if active_staff else 0,
     }
-    scope = scope_label or (f"Branch {branch_id}" if branch_id is not None else f"Franchise {franchise_id}")
-    answer, question_recommendation = _question_answer(
+    scope = _redact_contact_details(
+        scope_label or (f"Branch {branch_id}" if branch_id is not None else f"Franchise {franchise_id}")
+    )
+    answer_title, answer, question_recommendation, key_findings, recommended_actions = _question_answer(
         question,
         scope_label=scope,
-        status_flag=status_flag,
         metrics=metrics,
         task_counts=task_counts,
-        attendance_counts=attendance_counts,
         leave_counts={"pending": pending_leaves, "approved": approved_leaves},
         checklist_counts=checklist_counts,
         workload_radar=workload_radar,
+        attendance_7d_counts=attendance_7d_counts,
+        attendance_30d_counts=attendance_counts,
+        repeated_attendance=repeated_attendance,
+        risk_tasks=risk_tasks,
+        pending_leaves=pending_leave_details,
+        urgent_candidates=urgent_candidates,
+        priority_counts=priority_counts,
     )
     summary = (
         f"Status: {status_flag}. {available_staff}/{active_staff} staff available today "
@@ -358,14 +720,16 @@ def analyze_branch_workload(
         "checklists": checklist_counts,
         "team_workload": [
             {
-                "label": staff["staff_name"],
+                "rank": index,
                 "workload_index": staff["workload_index"],
                 "open_tasks": staff["open_tasks"],
                 "overdue_tasks": staff["overdue_tasks"],
                 "blocked_tasks": staff["blocked_tasks"],
                 "classification": staff["classification"],
             }
-            for staff in workload_radar
+            for index, staff in enumerate(
+                sorted(workload_radar, key=lambda member: -member["workload_index"]), start=1
+            )
         ],
     }
     gemini_question = question or ""
@@ -401,11 +765,15 @@ def analyze_branch_workload(
         snapshot=snapshot,
         fallback=answer,
     )
+    ai_narrative = _redact_contact_details(ai_narrative)
 
     return {
         "status": status_flag,
         "summary": summary,
         "answer": answer,
+        "answer_title": answer_title,
+        "key_findings": key_findings,
+        "recommended_actions": recommended_actions,
         "recommendation": question_recommendation or recommendation,
         "ai_narrative": ai_narrative,
         "ai_mode": ai_mode,
@@ -415,8 +783,12 @@ def analyze_branch_workload(
         "overloaded_staff": [staff for staff in workload_radar if staff["classification"] == "overloaded"],
         "underutilized_staff": [staff for staff in workload_radar if staff["classification"] == "underutilized"],
         "task_counts": task_counts,
+        "task_priority_counts": priority_counts,
         "attendance_counts": attendance_counts,
+        "attendance_last_7_days": attendance_7d_counts,
+        "attendance_last_30_days": attendance_counts,
         "leave_counts": {"pending": pending_leaves, "approved": approved_leaves},
+        "pending_leave_risks": pending_leave_details,
         "checklist_counts": checklist_counts,
         "sla_at_risk_tasks": sla_at_risk_tasks,
     }

@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+import json
+import re
 from threading import Barrier
 
 import pytest
@@ -488,6 +490,14 @@ def test_workforce_analyst_answers_scoped_questions_distinctly(isolated_client, 
     _create_task(client, manager, title="Analyst unassigned task")
 
     conn = get_conn()
+    contact_values = [
+        str(value)
+        for row in conn.execute(
+            "SELECT email, phone FROM users WHERE branch_id = 1"
+        ).fetchall()
+        for value in (row["email"], row["phone"])
+        if value
+    ]
     for offset, status in ((2, "Late"), (3, "Half Day")):
         work_date = (date.today() - timedelta(days=offset)).isoformat()
         conn.execute(
@@ -517,6 +527,24 @@ def test_workforce_analyst_answers_scoped_questions_distinctly(isolated_client, 
     assert "overloaded" in answers[0].lower()
     assert "overdue" in answers[1].lower() and "blocked" in answers[1].lower()
     assert "late" in answers[2].lower() and "half-day" in answers[2].lower()
+    answer_titles = [response.json()["answer_title"] for response in responses]
+    assert len(set(answer_titles)) == 3
+    for response in responses:
+        body = response.json()
+        assert 3 <= len(body["key_findings"]) <= 5
+        assert 2 <= len(body["recommended_actions"]) <= 3
+        assert all(isinstance(item, str) and item.strip() for item in body["key_findings"])
+        assert all(isinstance(item, str) and item.strip() for item in body["recommended_actions"])
+        assert not re.search(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", response.text, re.IGNORECASE)
+        assert all(contact not in response.text for contact in contact_values)
+    workload_member = next(
+        member for member in responses[0].json()["workload_radar"]
+        if member["staff_id"] == 104
+    )
+    assert workload_member["staff_name"] != "Team member 1"
+    assert workload_member["designation"]
+    assert "Analyst workload task 0" in " ".join(responses[1].json()["key_findings"])
+    assert "Waiting for required documents" in " ".join(responses[1].json()["key_findings"])
     assert responses[0].json()["ai_mode"] == "rule_based_fallback"
     assert responses[0].json()["scope"].startswith("Branch:")
     cross_branch = client.post(
@@ -525,6 +553,70 @@ def test_workforce_analyst_answers_scoped_questions_distinctly(isolated_client, 
         params={"question": "Show staffing risk for branch 2"},
     )
     assert cross_branch.status_code == 403
+
+
+def test_workforce_analyst_redacts_staff_pii_from_gemini_payload(isolated_client, monkeypatch):
+    client, get_conn = isolated_client
+    manager = _login(client, "mgr_mum@test.demo")
+    staff = _login(client, "staff_mum@test.demo")
+    conn = get_conn()
+    staff_row = conn.execute(
+        "SELECT full_name, email, phone FROM users WHERE id = 104"
+    ).fetchone()
+    conn.close()
+    private_reason = "PrivateLeaveReasonSentinel"
+    start_date = (date.today() + timedelta(days=20)).isoformat()
+    leave = client.post(
+        "/api/v1/workforce/leaves",
+        headers=staff,
+        json={
+            "leave_type": "Casual Leave",
+            "start_date": start_date,
+            "end_date": start_date,
+            "reason": private_reason,
+        },
+    )
+    assert leave.status_code == 200, leave.text
+
+    captured_payloads = []
+
+    class MockGeminiResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "candidates": [{"content": {"parts": [{"text": "Scoped summary."}]}}]
+            }).encode("utf-8")
+
+    def fake_urlopen(request, timeout):
+        assert timeout == 4
+        captured_payloads.append(request.data.decode("utf-8"))
+        return MockGeminiResponse()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-key")
+    monkeypatch.setattr("backend.workforce_agent.urllib.request.urlopen", fake_urlopen)
+    question = (
+        f"Review {staff_row['full_name']} {staff_row['email']} {staff_row['phone']} "
+        f"and {private_reason} workload."
+    )
+    response = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=manager,
+        params={"question": question},
+    )
+    assert response.status_code == 200, response.text
+    assert len(captured_payloads) == 1
+    payload = captured_payloads[0]
+    assert staff_row["full_name"] not in payload
+    assert staff_row["email"] not in payload
+    assert str(staff_row["phone"]) not in payload
+    assert private_reason not in payload
+    assert staff_row["email"] not in response.text
+    assert str(staff_row["phone"]) not in response.text
 
 
 def test_finance_recommendation_task_closed_loop(isolated_client, monkeypatch):
