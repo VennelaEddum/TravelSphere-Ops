@@ -1,7 +1,7 @@
 import sqlite3
 import os
 import bcrypt
-from datetime import datetime
+from datetime import datetime, timezone
 from database.db_connection import get_connection, DB_PATH
 
 def create_auth_tables():
@@ -156,7 +156,7 @@ def create_auth_tables():
             None,
             demo_pending_pwd,
             "PENDING",
-            datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         ))
 
     connection.commit()

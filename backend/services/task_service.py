@@ -16,6 +16,9 @@ def insert_task_record(
     status: str = "Pending",
     created_at: Optional[str] = None,
     update_timestamp: bool = False,
+    source_recommendation_id: Optional[int] = None,
+    checklist_run_id: Optional[int] = None,
+    checklist_category: Optional[str] = None,
 ) -> int:
     columns = [
         "title",
@@ -40,6 +43,19 @@ def insert_task_record(
         status,
     ]
     placeholders = ["?"] * len(values)
+
+    if source_recommendation_id is not None:
+        columns.append("source_recommendation_id")
+        values.append(source_recommendation_id)
+        placeholders.append("?")
+    if checklist_run_id is not None:
+        columns.append("checklist_run_id")
+        values.append(checklist_run_id)
+        placeholders.append("?")
+    if checklist_category is not None:
+        columns.append("checklist_category")
+        values.append(checklist_category)
+        placeholders.append("?")
 
     if created_at is not None:
         columns.append("created_at")

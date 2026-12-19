@@ -1,9 +1,11 @@
 import re
 import secrets
-from datetime import date, datetime, timedelta
+import json
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.auth_utils import hash_password
 from backend.security import (
@@ -17,11 +19,25 @@ from backend.security import (
     require_roles,
 )
 from backend.services.notification_service import NotificationService
+from backend.services.checklist_service import (
+    get_checklist_templates,
+    launch_checklist,
+    notify_checklist_assignee,
+)
 from backend.services.task_service import insert_task_record
 from backend.workforce_agent import analyze_branch_workload
 from database.db_connection import get_connection
 
 router = APIRouter(prefix="/api/v1/workforce", tags=["Module 4 - Workforce & Tasks"])
+
+
+def _normalize_staff_phone(value: Optional[str]) -> Optional[str]:
+    if value is None or not value.strip():
+        return None
+    normalized = re.sub(r"[\s-]", "", value)
+    if not (re.fullmatch(r"[6-9]\d{9}", normalized) or re.fullmatch(r"\+[1-9]\d{9,14}", normalized)):
+        raise ValueError("Phone must be a 10-digit Indian mobile or valid E.164 number.")
+    return normalized
 
 
 class StaffProfileUpdate(BaseModel):
@@ -32,9 +48,24 @@ class StaffProfileUpdate(BaseModel):
     shift_timing: Optional[str] = Field(default=None, max_length=80)
     is_active: Optional[bool] = None
 
+    @field_validator("full_name")
+    @classmethod
+    def validate_profile_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z\s.\-']{1,79}", normalized):
+            raise ValueError("Full name must be 2-80 letters and common name punctuation.")
+        return normalized
+
+    @field_validator("phone")
+    @classmethod
+    def normalize_profile_phone(cls, value: Optional[str]) -> Optional[str]:
+        return _normalize_staff_phone(value)
+
 
 class StaffCreateRequest(BaseModel):
-    full_name: str = Field(min_length=2, max_length=120)
+    full_name: str = Field(min_length=2, max_length=80)
     email: str = Field(min_length=5, max_length=150)
     phone: Optional[str] = Field(default=None, max_length=30)
     title: str = Field(default="Travel Consultant", min_length=1, max_length=100)
@@ -42,6 +73,80 @@ class StaffCreateRequest(BaseModel):
     department: Optional[str] = Field(default="Operations", max_length=80)
     shift_timing: Optional[str] = Field(default="09:30 AM - 06:30 PM", max_length=80)
     password: Optional[str] = Field(default=None, min_length=8, max_length=72)
+    employee_code: Optional[str] = Field(default=None, min_length=2, max_length=40)
+    work_capabilities: Dict[str, bool] = Field(
+        default_factory=lambda: {
+            "claim_unassigned_pool": True,
+            "handle_urgent_vip_escalations": False,
+            "execute_branch_audit_checklists": False,
+        }
+    )
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z\s.\-']{1,79}", normalized):
+            raise ValueError("Full name must be 2-80 letters and common name punctuation.")
+        return normalized
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("A valid email address is required.")
+        return normalized
+
+    @field_validator("phone")
+    @classmethod
+    def normalize_phone(cls, value: Optional[str]) -> Optional[str]:
+        return _normalize_staff_phone(value)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_strength(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or value == "":
+            return None
+        if (
+            len(value) < 8
+            or re.search(r"\s", value)
+            or not re.search(r"[A-Z]", value)
+            or not re.search(r"[a-z]", value)
+            or not re.search(r"\d", value)
+            or not re.search(r"[^A-Za-z0-9]", value)
+        ):
+            raise ValueError(
+                "Password must be 8+ characters with uppercase, lowercase, a digit, "
+                "a symbol, and no spaces."
+            )
+        return value
+
+    @field_validator("work_capabilities")
+    @classmethod
+    def validate_work_capabilities(cls, value: Dict[str, bool]) -> Dict[str, bool]:
+        allowed = {
+            "claim_unassigned_pool",
+            "handle_urgent_vip_escalations",
+            "execute_branch_audit_checklists",
+        }
+        if set(value) - allowed:
+            raise ValueError("Unknown operational capability.")
+        return {
+            "claim_unassigned_pool": value.get("claim_unassigned_pool", True),
+            "handle_urgent_vip_escalations": value.get("handle_urgent_vip_escalations", False),
+            "execute_branch_audit_checklists": value.get("execute_branch_audit_checklists", False),
+        }
+
+    @field_validator("employee_code")
+    @classmethod
+    def normalize_employee_code(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        normalized = value.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", normalized):
+            raise ValueError("employee_code may contain only letters, numbers, and hyphens.")
+        return normalized
 
 
 class LeaveCreateRequest(BaseModel):
@@ -50,10 +155,34 @@ class LeaveCreateRequest(BaseModel):
     end_date: str
     reason: str = Field(min_length=3, max_length=500)
 
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def validate_iso_date(cls, value: str) -> str:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError("Dates must use YYYY-MM-DD format.")
+        try:
+            date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("Date must be a valid calendar date.") from exc
+        return value
+
+    @model_validator(mode="after")
+    def validate_date_range(self):
+        if date.fromisoformat(self.end_date) < date.fromisoformat(self.start_date):
+            raise ValueError("end_date cannot be earlier than start_date.")
+        return self
+
 
 class LeaveReviewRequest(BaseModel):
     decision: str
-    review_note: Optional[str] = Field(default=None, max_length=400)
+    review_note: Optional[str] = Field(default=None, max_length=300)
+
+    @field_validator("decision", mode="before")
+    @classmethod
+    def validate_decision(cls, value: Any) -> str:
+        if not isinstance(value, str) or value.strip().lower() not in {"approved", "rejected"}:
+            raise ValueError("decision must be Approved or Rejected.")
+        return value.strip().capitalize()
 
 
 class TaskCreateRequest(BaseModel):
@@ -81,6 +210,9 @@ class TaskUpdateRequest(BaseModel):
     priority: Optional[str] = None
     status: Optional[str] = None
     status_note: Optional[str] = Field(default=None, max_length=300)
+    blocked_reason: Optional[str] = Field(default=None, max_length=300)
+    outcome_notes: Optional[str] = Field(default=None, max_length=1000)
+    evidence_note: Optional[str] = Field(default=None, max_length=1000)
 
 
 class TaskReassignmentRequest(BaseModel):
@@ -89,6 +221,54 @@ class TaskReassignmentRequest(BaseModel):
 
 class PunchRequest(BaseModel):
     action: str
+
+    @field_validator("action", mode="before")
+    @classmethod
+    def validate_action(cls, value: Any) -> str:
+        if not isinstance(value, str) or value.strip().lower() not in {"punch_in", "punch_out"}:
+            raise ValueError("action must be punch_in or punch_out.")
+        return value.strip().lower()
+
+class AttendanceStatusUpdate(BaseModel):
+    status: str
+    user_id: Optional[int] = Field(default=None, ge=1)
+    work_date: Optional[str] = None
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def validate_status(cls, value: Any) -> str:
+        allowed = {"present", "late", "half day", "absent", "on leave"}
+        if not isinstance(value, str) or value.strip().lower() not in allowed:
+            raise ValueError("status must be Present, Late, Half Day, Absent, or On Leave.")
+        return " ".join(part.capitalize() for part in value.strip().split())
+
+    @field_validator("work_date")
+    @classmethod
+    def validate_work_date(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError("work_date must use YYYY-MM-DD format.")
+        try:
+            date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("work_date must be a valid calendar date.") from exc
+        return value
+
+
+class ChecklistLaunchRequest(BaseModel):
+    template_key: str = Field(min_length=1, max_length=80)
+    branch_id: int = Field(ge=1)
+    assignee_id: Optional[int] = Field(default=None, ge=1)
+    approved: bool = True
+
+
+def _sanitize_note(value: Optional[str], limit: int = 300) -> Optional[str]:
+    if not value:
+        return None
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    return " ".join(cleaned.split())[:limit] or None
+
 
 
 def _role_key(raw_role: Optional[str]) -> str:
@@ -131,10 +311,72 @@ def _get_branch_franchise_id(conn, branch_id: Optional[int]) -> Optional[int]:
     return row["franchise_id"] if row else None
 
 
+def _coverage_warning(conn, leave: Dict[str, Any]) -> Dict[str, Any]:
+    branch_id = leave.get("branch_id")
+    if branch_id is None:
+        return {"coverage_warning": False, "coverage_warning_message": None}
+    staff = conn.execute(
+        """
+        SELECT COUNT(*) AS active_count
+        FROM users
+        WHERE branch_id = ? AND LOWER(COALESCE(role, '')) = 'staff'
+          AND COALESCE(is_active, 1) = 1
+        """,
+        (branch_id,),
+    ).fetchone()
+    active_count = int(staff["active_count"] or 0)
+    approved = conn.execute(
+        """
+        SELECT COUNT(DISTINCT user_id) AS leave_count
+        FROM leave_requests
+        WHERE branch_id = ? AND status = 'Approved'
+          AND start_date <= ? AND end_date >= ?
+        """,
+        (branch_id, leave["end_date"], leave["start_date"]),
+    ).fetchone()
+    leaves_count = int(approved["leave_count"] or 0)
+    target_is_already_approved = str(leave.get("status", "")).lower() == "approved"
+    if not target_is_already_approved:
+        leaves_count += 1
+    available_after = max(0, active_count - leaves_count)
+    availability_ratio = available_after / active_count if active_count else 0
+    bookings = conn.execute(
+        """
+        SELECT COALESCE(SUM(bookings), 0) AS booking_count
+        FROM performance_records
+        WHERE branch_id = ? AND record_date BETWEEN ? AND ?
+        """,
+        (branch_id, leave["start_date"], leave["end_date"]),
+    ).fetchone()
+    high_booking_volume = int(bookings["booking_count"] or 0) >= 10
+    warning = active_count > 0 and availability_ratio < 0.5 or high_booking_volume
+    if not warning:
+        message = None
+    elif high_booking_volume and (active_count == 0 or availability_ratio >= 0.5):
+        message = "High recorded booking volume overlaps these leave dates."
+    else:
+        message = (
+            f"Approving this leave would leave {available_after} of {active_count} active "
+            "branch staff available (below 50%)."
+        )
+        if high_booking_volume:
+            message += " High recorded booking volume also overlaps these dates."
+    return {
+        "coverage_warning": warning,
+        "coverage_warning_message": message,
+        "available_staff_after_approval": available_after,
+        "active_branch_staff": active_count,
+        "booking_volume": int(bookings["booking_count"] or 0),
+    }
+
+
 @router.get("/staff")
 def list_staff(
     branch_id: Optional[int] = Query(default=None),
     include_leadership: bool = Query(default=False),
+    role_filter: Optional[str] = Query(default=None, alias="role"),
+    department: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None, max_length=120),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     role = _role_key(user.get("role"))
@@ -223,6 +465,19 @@ def list_staff(
                 sql += " AND u.id = ?"
                 params.append(user.get("userId"))
 
+        if role_filter and role_filter.strip().lower() != "all":
+            sql += " AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) = LOWER(?)"
+            params.append(role_filter.strip())
+        if department and department.strip().lower() != "all":
+            sql += " AND LOWER(COALESCE(sp.department, 'Operations')) = LOWER(?)"
+            params.append(department.strip())
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            sql += (
+                " AND (u.full_name LIKE ? OR u.email LIKE ? OR u.title LIKE ? "
+                "OR COALESCE(sp.employee_code, '') LIKE ? OR COALESCE(sp.department, '') LIKE ?)"
+            )
+            params.extend([like] * 5)
         sql += " ORDER BY u.full_name ASC"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
         return {"staff": rows, "count": len(rows)}
@@ -238,13 +493,9 @@ def create_staff_profile(
         require_roles("Super Admin", "Franchise Owner", "Branch Manager")
     ),
 ):
-    email = payload.email.strip().lower()
-    full_name = payload.full_name.strip()
+    email = payload.email
+    full_name = payload.full_name
     title = payload.title.strip()
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-        raise HTTPException(status_code=422, detail="A valid email address is required.")
-    if not full_name:
-        raise HTTPException(status_code=422, detail="A staff member name is required.")
     if not title:
         raise HTTPException(status_code=422, detail="A job designation is required.")
 
@@ -265,16 +516,28 @@ def create_staff_profile(
         ):
             deny(user, "Cannot create staff outside your authorized branch/franchise", "branch", payload.branch_id)
 
+        conn.execute("BEGIN IMMEDIATE")
         if conn.execute(
             "SELECT 1 FROM users WHERE LOWER(email) = ?", (email,)
         ).fetchone():
             raise HTTPException(status_code=409, detail="An account with this email already exists.")
+        employee_code = payload.employee_code or None
+        if employee_code and conn.execute(
+            """
+            SELECT 1 FROM staff_profiles
+            WHERE franchise_id = ? AND UPPER(employee_code) = ?
+            """,
+            (branch["franchise_id"], employee_code),
+        ).fetchone():
+            raise HTTPException(status_code=409, detail="employee_code already exists in this franchise.")
 
         temporary_password = None
         password = payload.password
+        onboarding_token = None
         if not password:
-            temporary_password = secrets.token_urlsafe(9) + "Aa1"
+            temporary_password = secrets.token_urlsafe(9) + "Aa1!"
             password = temporary_password
+            onboarding_token = secrets.token_urlsafe(32)
 
         cursor = conn.execute(
             """
@@ -299,20 +562,27 @@ def create_staff_profile(
         conn.execute(
             """
             INSERT INTO staff_profiles
-                (user_id, employee_code, department, shift_timing, leave_balance, updated_at)
-            VALUES (?, ?, ?, ?, 15, CURRENT_TIMESTAMP)
+                (user_id, employee_code, franchise_id, department, shift_timing,
+                 work_capabilities, onboarding_token, leave_balance, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 15, CURRENT_TIMESTAMP)
             ON CONFLICT(user_id) DO UPDATE SET
                 employee_code = excluded.employee_code,
+                franchise_id = excluded.franchise_id,
                 department = excluded.department,
                 shift_timing = excluded.shift_timing,
+                work_capabilities = excluded.work_capabilities,
+                onboarding_token = excluded.onboarding_token,
                 leave_balance = 15,
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
                 user_id,
-                f"EMP-{user_id:03d}",
+                employee_code or f"EMP-{user_id:03d}",
+                branch["franchise_id"],
                 (payload.department or "").strip() or "Operations",
                 (payload.shift_timing or "").strip() or "09:30 AM - 06:30 PM",
+                json.dumps(payload.work_capabilities, separators=(",", ":"), sort_keys=True),
+                onboarding_token,
             ),
         )
         conn.commit()
@@ -330,7 +600,14 @@ def create_staff_profile(
         }
         if temporary_password:
             response["temporaryPassword"] = temporary_password
+            response["inviteUrl"] = f"/login?invite={onboarding_token}"
         return response
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=409, detail="A conflicting staff account or employee_code already exists.") from exc
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -414,6 +691,7 @@ def update_staff_profile(
 
 
 @router.get("/leaves")
+@router.get("/leave-requests")
 def list_leaves(
     status: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
@@ -456,6 +734,9 @@ def list_leaves(
 
         sql += " ORDER BY lr.created_at DESC, lr.leave_id DESC"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        if role in {"super admin", "franchise owner", "branch manager"}:
+            for row in rows:
+                row.update(_coverage_warning(conn, row))
         return {"leaves": rows, "count": len(rows)}
     finally:
         conn.close()
@@ -469,18 +750,30 @@ def create_leave(
 ):
     start_dt = date.fromisoformat(payload.start_date)
     end_dt = date.fromisoformat(payload.end_date)
-    if end_dt < start_dt:
-        raise HTTPException(status_code=400, detail="end_date cannot be earlier than start_date")
-
     days_count = (end_dt - start_dt).days + 1
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         u_row = conn.execute(
             "SELECT id, full_name, franchise_id, branch_id FROM users WHERE id = ?",
             (user.get("userId"),),
         ).fetchone()
         if not u_row:
             raise HTTPException(status_code=404, detail="User not found")
+        overlap = conn.execute(
+            """
+            SELECT leave_id FROM leave_requests
+            WHERE user_id = ? AND status IN ('Pending', 'Approved')
+              AND start_date <= ? AND end_date >= ?
+            LIMIT 1
+            """,
+            (u_row["id"], end_dt.isoformat(), start_dt.isoformat()),
+        ).fetchone()
+        if overlap:
+            raise HTTPException(
+                status_code=409,
+                detail="This leave request overlaps an existing pending or approved leave.",
+            )
 
         cur = conn.execute(
             """
@@ -525,6 +818,9 @@ def create_leave(
         )
         row = dict(conn.execute("SELECT * FROM leave_requests WHERE leave_id = ?", (leave_id,)).fetchone())
         return {"leave": row, "leave_id": leave_id}
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -536,31 +832,33 @@ def review_leave(
     request: Request,
     user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
 ):
-    decision = payload.decision.strip().capitalize()
-    if decision not in {"Approved", "Rejected"}:
-        raise HTTPException(status_code=400, detail="decision must be Approved or Rejected")
+    decision = payload.decision
+    sanitized_note = _sanitize_note(payload.review_note)
 
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         leave = conn.execute("SELECT * FROM leave_requests WHERE leave_id = ?", (leave_id,)).fetchone()
         if not leave:
             raise HTTPException(status_code=404, detail="Leave request not found")
 
         if (leave["status"] or "").lower() != "pending":
-            raise HTTPException(status_code=400, detail=f"Leave request is already {leave['status']}")
+            raise HTTPException(status_code=409, detail=f"Leave request is already {leave['status']}")
 
         b_fran = _get_branch_franchise_id(conn, leave["branch_id"]) or leave["franchise_id"]
         if not can_access_branch(user, leave["branch_id"], b_fran):
             deny(user, "Cannot review leave request outside your authorized branch/franchise", "leave_request", leave_id)
 
-        conn.execute(
+        updated_count = conn.execute(
             """
             UPDATE leave_requests
             SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = CURRENT_TIMESTAMP
-            WHERE leave_id = ?
+            WHERE leave_id = ? AND status = 'Pending'
             """,
-            (decision, user.get("userId"), (payload.review_note or "").strip() or None, leave_id),
-        )
+            (decision, user.get("userId"), sanitized_note, leave_id),
+        ).rowcount
+        if updated_count != 1:
+            raise HTTPException(status_code=409, detail="Leave request was already reviewed.")
 
         if decision == "Approved":
             conn.execute(
@@ -571,6 +869,34 @@ def review_leave(
                 """,
                 (leave["days_count"], leave["user_id"]),
             )
+            attendance_target = conn.execute(
+                """
+                SELECT u.franchise_id, u.branch_id, sp.shift_timing
+                FROM users u LEFT JOIN staff_profiles sp ON sp.user_id = u.id
+                WHERE u.id = ?
+                """,
+                (leave["user_id"],),
+            ).fetchone()
+            leave_day = date.fromisoformat(leave["start_date"])
+            leave_end = date.fromisoformat(leave["end_date"])
+            while leave_day <= leave_end:
+                work_date = leave_day.isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO attendance_logs
+                        (user_id, franchise_id, branch_id, work_date, shift_timing, status)
+                    VALUES (?, ?, ?, ?, ?, 'On Leave')
+                    ON CONFLICT(user_id, work_date) DO UPDATE SET status = 'On Leave'
+                    """,
+                    (
+                        leave["user_id"],
+                        attendance_target["franchise_id"],
+                        attendance_target["branch_id"],
+                        work_date,
+                        attendance_target["shift_timing"] or "09:30 AM - 06:30 PM",
+                    ),
+                )
+                leave_day += timedelta(days=1)
 
         conn.commit()
 
@@ -591,10 +917,15 @@ def review_leave(
             user=user,
             resource_type="leave_request",
             resource_id=leave_id,
+            details=f"decision={decision}; note={sanitized_note or ''}",
             ip=client_ip(request),
         )
         updated = dict(conn.execute("SELECT * FROM leave_requests WHERE leave_id = ?", (leave_id,)).fetchone())
-        return {"leave": updated}
+        updated.update(_coverage_warning(conn, updated))
+        return {"leave": updated, **_coverage_warning(conn, updated)}
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -776,6 +1107,8 @@ def create_task(
         norm_status = _normalize_status(payload.status)
         if norm_status not in {"Pending", "In Progress", "Completed", "Blocked"}:
             raise HTTPException(status_code=422, detail="Invalid task status.")
+        if norm_status != "Pending":
+            raise HTTPException(status_code=422, detail="New tasks must start in Pending status.")
 
         task_id = insert_task_record(
             conn,
@@ -907,6 +1240,44 @@ def claim_task(
         conn.close()
 
 
+@router.get("/tasks/{task_id}/timeline")
+def task_timeline(
+    task_id: int,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    role = _role_key(user.get("role"))
+    conn = get_connection()
+    try:
+        task = conn.execute(
+            "SELECT task_id, branch_id, franchise_id, assigned_to FROM tasks WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found.")
+        branch_franchise_id = _get_branch_franchise_id(conn, task["branch_id"]) or task["franchise_id"]
+        allowed = role == "super admin"
+        if role == "franchise owner":
+            allowed = can_access_branch(user, task["branch_id"], branch_franchise_id)
+        elif role == "branch manager":
+            allowed = can_access_branch(user, task["branch_id"], branch_franchise_id)
+        elif role == "staff":
+            allowed = task["branch_id"] == user.get("branchId")
+        if not allowed:
+            deny(user, "Cannot access task timeline outside your authorized scope", "task", task_id)
+        rows = conn.execute(
+            """
+            SELECT action, user_id, role, outcome, details, created_at
+            FROM activity_logs
+            WHERE resource_type = 'task' AND resource_id = ?
+            ORDER BY created_at ASC, log_id ASC
+            """,
+            (str(task_id),),
+        ).fetchall()
+        return {"task_id": task_id, "timeline": [dict(row) for row in rows]}
+    finally:
+        conn.close()
+
+
 @router.put("/tasks/{task_id}")
 def update_task(
     task_id: int,
@@ -917,6 +1288,7 @@ def update_task(
     role = _role_key(user.get("role"))
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         task = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
         if not task:
             raise HTTPException(status_code=404, detail="Task not found")
@@ -945,13 +1317,39 @@ def update_task(
         new_due = requested_due if requested_due is not None else task["due_date"]
         new_prio = _normalize_priority(payload.priority) if payload.priority else task["priority"]
         new_status = _normalize_status(payload.status) if payload.status else task["status"]
-        status_note = (payload.status_note or "").strip() or None
+        status_note = (payload.blocked_reason or payload.status_note or "").strip() or None
         if payload.status_note is not None and not status_note:
             raise HTTPException(status_code=422, detail="status_note cannot be blank.")
+        if payload.blocked_reason is not None and not status_note:
+            raise HTTPException(status_code=422, detail="blocked_reason cannot be blank.")
         if new_prio not in {"Low", "Medium", "High", "Critical", "Urgent"}:
             raise HTTPException(status_code=422, detail="Invalid task priority.")
         if new_status not in {"Pending", "In Progress", "Completed", "Blocked"}:
             raise HTTPException(status_code=422, detail="Invalid task status.")
+        old_status = _normalize_status(task["status"])
+        if payload.status is not None and new_status != old_status:
+            transitions = {
+                "Pending": {"In Progress", "Blocked"},
+                "In Progress": {"Blocked", "Completed"},
+                "Blocked": {"In Progress", "Completed"},
+                "Completed": set(),
+            }
+            if old_status == "Completed" and new_status == "Pending" and is_manager_in_scope:
+                if not status_note or len(status_note) < 5:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="A manager reopening a completed task must provide a reason of at least 5 characters.",
+                    )
+            elif new_status not in transitions.get(old_status, set()):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Invalid task status transition: {old_status} to {new_status}.",
+                )
+            if new_status == "Blocked" and (not status_note or len(status_note) < 5):
+                raise HTTPException(
+                    status_code=422,
+                    detail="A blocker reason of at least 5 characters is required.",
+                )
         if requested_due is not None:
             try:
                 datetime.strptime(requested_due, "%Y-%m-%d")
@@ -964,7 +1362,8 @@ def update_task(
             (is_manager_in_scope and new_assigned_to != task["assigned_to"])
             or new_status == "Completed"
         )
-        completed_at = datetime.utcnow().isoformat() if new_status == "Completed" else None
+        completed_at = datetime.now(timezone.utc).isoformat() if new_status == "Completed" else None
+        outcome_notes = (payload.outcome_notes or "").strip() or None
 
         conn.execute(
             """
@@ -977,6 +1376,8 @@ def update_task(
                 END,
                 reassignment_requested = CASE WHEN ? THEN 0 ELSE reassignment_requested END,
                 reassignment_reason = CASE WHEN ? THEN NULL ELSE reassignment_reason END,
+                outcome_notes = CASE WHEN ? = 'Completed' THEN COALESCE(?, outcome_notes) ELSE outcome_notes END,
+                evidence_note = COALESCE(?, evidence_note),
                 blocked_reason = CASE
                     WHEN ? = 'Blocked' THEN COALESCE(?, blocked_reason)
                     ELSE NULL
@@ -995,10 +1396,69 @@ def update_task(
                 int(clear_reassignment),
                 int(clear_reassignment),
                 new_status,
+                outcome_notes,
+                (payload.evidence_note or "").strip() or None,
+                new_status,
                 status_note,
                 task_id,
             ),
         )
+        linked_recommendation_updated = False
+        if new_status == "Completed" and task["source_recommendation_id"] is not None:
+            recommendation_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'finance_recommendations'"
+            ).fetchone()
+            if recommendation_table:
+                updated_recommendation = conn.execute(
+                    """
+                    UPDATE finance_recommendations
+                    SET status = 'COMPLETED'
+                    WHERE recommendation_id = ? AND status = 'APPROVED'
+                    """,
+                    (task["source_recommendation_id"],),
+                )
+                linked_recommendation_updated = updated_recommendation.rowcount == 1
+                activity_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'finance_activity_log'"
+                ).fetchone()
+                if linked_recommendation_updated and activity_table:
+                    conn.execute(
+                        """
+                        INSERT INTO finance_activity_log
+                            (recommendation_id, branch_id, user_id, action, details)
+                        VALUES (?, ?, ?, 'WORKFORCE_TASK_COMPLETED', ?)
+                        """,
+                        (
+                            task["source_recommendation_id"],
+                            task["branch_id"],
+                            user.get("userId"),
+                            json.dumps({"task_id": task_id, "outcome_notes": outcome_notes}),
+                        ),
+                    )
+        if task["checklist_run_id"] is not None:
+            conn.execute(
+                    """
+                    UPDATE checklist_runs
+                    SET status = CASE
+                            WHEN NOT EXISTS (
+                                SELECT 1 FROM tasks
+                                WHERE checklist_run_id = ?
+                                  AND LOWER(status) != 'completed'
+                            ) THEN 'Completed'
+                            ELSE 'In Progress'
+                        END,
+                        completed_at = CASE
+                            WHEN NOT EXISTS (
+                                SELECT 1 FROM tasks
+                                WHERE checklist_run_id = ?
+                                  AND LOWER(status) != 'completed'
+                            ) THEN COALESCE(completed_at, CURRENT_TIMESTAMP)
+                            ELSE NULL
+                        END
+                    WHERE id = ?
+                    """,
+                    (task["checklist_run_id"], task["checklist_run_id"], task["checklist_run_id"]),
+            )
         conn.commit()
 
         if new_assigned_to != task["assigned_to"]:
@@ -1015,6 +1475,37 @@ def update_task(
             )
 
         if new_status.lower() != task["status"].lower():
+            transition_details = f"from={old_status}; to={new_status}"
+            if status_note:
+                transition_details += f"; note={status_note}"
+            if outcome_notes:
+                transition_details += f"; outcome={outcome_notes}"
+            log_activity(
+                "WORKFORCE_TASK_STATUS_CHANGED",
+                user=user,
+                resource_type="task",
+                resource_id=task_id,
+                details=transition_details,
+                ip=client_ip(request),
+            )
+            if new_status == "Blocked":
+                log_activity(
+                    "WORKFORCE_TASK_BLOCKED",
+                    user=user,
+                    resource_type="task",
+                    resource_id=task_id,
+                    details=f"reason={status_note}",
+                    ip=client_ip(request),
+                )
+            if new_status == "Completed":
+                log_activity(
+                    "WORKFORCE_TASK_COMPLETED",
+                    user=user,
+                    resource_type="task",
+                    resource_id=task_id,
+                    details=f"outcome={outcome_notes or ''}",
+                    ip=client_ip(request),
+                )
             status_message = f"Task '{new_title}' status updated from '{task['status']}' to '{new_status}'."
             if new_status == "Blocked":
                 if status_note:
@@ -1076,6 +1567,14 @@ def update_task(
             audit_details.append(f"status_note={status_note}")
         if new_assigned_to != task["assigned_to"]:
             audit_details.append(f"assigned_to={new_assigned_to}")
+            log_activity(
+                "WORKFORCE_TASK_REASSIGNED",
+                user=user,
+                resource_type="task",
+                resource_id=task_id,
+                details=f"assigned_to={new_assigned_to}",
+                ip=client_ip(request),
+            )
 
         log_activity(
             "WORKFORCE_TASK_UPDATED",
@@ -1097,7 +1596,14 @@ def update_task(
             """,
             (task_id,),
         ).fetchone())
-        return {**updated, "task": updated}
+        return {
+            **updated,
+            "task": updated,
+            "linked_recommendation_updated": linked_recommendation_updated,
+        }
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -1192,6 +1698,14 @@ def request_task_reassignment(
             details=f"reason={reason}",
             ip=client_ip(request),
         )
+        log_activity(
+            "WORKFORCE_TASK_REASSIGNMENT_REQUESTED",
+            user=user,
+            resource_type="task",
+            resource_id=task_id,
+            details=f"reason={reason}",
+            ip=client_ip(request),
+        )
         return {
             "message": "Reassignment request sent.",
             "task_id": task_id,
@@ -1278,10 +1792,264 @@ def send_task_deadline_reminders(
         conn.close()
 
 
+@router.get("/checklists/templates")
+def list_checklist_templates(
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    return {"templates": get_checklist_templates()}
+
+
+@router.post("/checklists/launch", status_code=201)
+def launch_workforce_checklist(
+    payload: ChecklistLaunchRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    conn = get_connection()
+    try:
+        branch = conn.execute(
+            "SELECT branch_id, franchise_id FROM branches WHERE branch_id = ? AND is_active = 1",
+            (payload.branch_id,),
+        ).fetchone()
+        if not branch or branch["franchise_id"] is None:
+            raise HTTPException(status_code=400, detail="Checklist branch must be active and linked to a franchise.")
+        if _role_key(user.get("role")) != "super admin" and not can_access_branch(
+            user, branch["branch_id"], branch["franchise_id"]
+        ):
+            deny(user, "Cannot launch a checklist outside your authorized branch/franchise", "branch", payload.branch_id)
+        conn.execute("BEGIN IMMEDIATE")
+        run = launch_checklist(
+            conn,
+            template_key=payload.template_key,
+            branch_id=branch["branch_id"],
+            franchise_id=branch["franchise_id"],
+            created_by=user.get("userId"),
+            assignee_id=payload.assignee_id,
+        )
+        conn.commit()
+        notify_checklist_assignee(run)
+        log_activity(
+            "WORKFORCE_CHECKLIST_LAUNCHED",
+            user=user,
+            resource_type="checklist_run",
+            resource_id=run["run_id"],
+            details=f"template={run['template_key']}; task_count={len(run['task_ids'])}",
+            ip=client_ip(request),
+        )
+        return {**run, "status": "In Progress"}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@router.get("/checklists/runs")
+def list_checklist_runs(
+    branch_id: Optional[int] = Query(default=None, ge=1),
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    role = _role_key(user.get("role"))
+    conn = get_connection()
+    try:
+        sql = """
+            SELECT cr.*, b.branch_name
+            FROM checklist_runs cr
+            JOIN branches b ON b.branch_id = cr.branch_id
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if role == "franchise owner":
+            sql += " AND cr.franchise_id = ?"
+            params.append(user.get("franchiseId"))
+        elif role == "branch manager":
+            sql += " AND cr.branch_id = ?"
+            params.append(user.get("branchId"))
+        if branch_id is not None:
+            if role == "branch manager" and branch_id != user.get("branchId"):
+                deny(user, "Cannot view checklists outside your branch", "branch", branch_id)
+            if role == "franchise owner" and not can_access_branch(
+                user, branch_id, _get_branch_franchise_id(conn, branch_id)
+            ):
+                deny(user, "Cannot view checklists outside your franchise", "branch", branch_id)
+            sql += " AND cr.branch_id = ?"
+            params.append(branch_id)
+        sql += " ORDER BY cr.created_at DESC, cr.id DESC"
+        runs = [dict(row) for row in conn.execute(sql, params).fetchall()]
+        today = date.today().isoformat()
+        for run in runs:
+            tasks = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT task_id, title, status, due_date, blocked_reason, evidence_note, outcome_notes
+                    FROM tasks WHERE checklist_run_id = ?
+                    ORDER BY task_id ASC
+                    """,
+                    (run["id"],),
+                ).fetchall()
+            ]
+            completed = sum(1 for task in tasks if _normalize_status(task["status"]) == "Completed")
+            run["completion_percent"] = round(completed * 100 / len(tasks)) if tasks else 0
+            run["overdue_items"] = sum(
+                1
+                for task in tasks
+                if task["due_date"] and task["due_date"] < today
+                and _normalize_status(task["status"]) != "Completed"
+            )
+            run["tasks"] = tasks
+        return {"runs": runs, "count": len(runs)}
+    finally:
+        conn.close()
+
+
+@router.get("/scorecard")
+def get_workforce_scorecard(
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    role = _role_key(user.get("role"))
+    if role == "staff":
+        deny(user, "Staff cannot access the branch performance scorecard", "scorecard")
+    if role not in {"super admin", "franchise owner", "branch manager"}:
+        deny(user, "Not authorized to access the branch performance scorecard", "scorecard")
+
+    period_end = end_date or date.today()
+    period_start = start_date or (period_end - timedelta(days=29))
+    if period_end < period_start:
+        raise HTTPException(status_code=422, detail="end_date cannot be earlier than start_date.")
+    weights = {
+        "finance_target_achievement": 40,
+        "task_completion_rate": 30,
+        "attendance_rate": 15,
+        "audit_checklist_completion": 15,
+    }
+    conn = get_connection()
+    try:
+        branch_sql = "SELECT branch_id, branch_name, franchise_id FROM branches WHERE is_active = 1"
+        branch_params: List[Any] = []
+        if role == "franchise owner":
+            branch_sql += " AND franchise_id = ?"
+            branch_params.append(user.get("franchiseId"))
+        elif role == "branch manager":
+            if user.get("branchId") is None:
+                deny(user, "Your account is missing its branch scope", "branch")
+            branch_sql += " AND branch_id = ?"
+            branch_params.append(user.get("branchId"))
+        branch_sql += " ORDER BY branch_name"
+        branches = conn.execute(branch_sql, branch_params).fetchall()
+
+        rows = []
+        period_start_key = period_start.isoformat()
+        period_end_key = period_end.isoformat()
+        for branch in branches:
+            branch_id = branch["branch_id"]
+            finance = conn.execute(
+                """
+                SELECT COUNT(*) AS records, COALESCE(SUM(revenue), 0) AS revenue,
+                       COALESCE(SUM(target), 0) AS target
+                FROM performance_records
+                WHERE branch_id = ? AND record_date BETWEEN ? AND ?
+                """,
+                (branch_id, period_start_key, period_end_key),
+            ).fetchone()
+            task_metrics = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN LOWER(status) = 'completed' THEN 1 ELSE 0 END) AS completed
+                FROM tasks
+                WHERE branch_id = ? AND date(created_at) BETWEEN ? AND ?
+                """,
+                (branch_id, period_start_key, period_end_key),
+            ).fetchone()
+            attendance = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN LOWER(status) IN ('checked in', 'checked out', 'present', 'recorded', 'late', 'half day')
+                                THEN 1 ELSE 0 END) AS present
+                FROM attendance_logs
+                WHERE branch_id = ? AND work_date BETWEEN ? AND ?
+                """,
+                (branch_id, period_start_key, period_end_key),
+            ).fetchone()
+            audits = conn.execute(
+                """
+                SELECT COUNT(t.task_id) AS total,
+                       SUM(CASE WHEN LOWER(t.status) = 'completed' THEN 1 ELSE 0 END) AS completed
+                FROM checklist_runs cr
+                JOIN tasks t ON t.checklist_run_id = cr.id
+                WHERE cr.branch_id = ? AND date(cr.created_at) BETWEEN ? AND ?
+                """,
+                (branch_id, period_start_key, period_end_key),
+            ).fetchone()
+            components: Dict[str, Optional[float]] = {
+                "finance_target_achievement": (
+                    min(100.0, round(float(finance["revenue"]) * 100 / float(finance["target"]), 2))
+                    if finance["records"] and float(finance["target"] or 0) > 0 else None
+                ),
+                "task_completion_rate": (
+                    round(int(task_metrics["completed"] or 0) * 100 / int(task_metrics["total"]), 2)
+                    if task_metrics["total"] else None
+                ),
+                "attendance_rate": (
+                    round(int(attendance["present"] or 0) * 100 / int(attendance["total"]), 2)
+                    if attendance["total"] else None
+                ),
+                "audit_checklist_completion": (
+                    round(int(audits["completed"] or 0) * 100 / int(audits["total"]), 2)
+                    if audits["total"] else None
+                ),
+            }
+            missing = [key for key, value in components.items() if value is None]
+            available_weight = sum(weights[key] for key, value in components.items() if value is not None)
+            score = (
+                round(
+                    sum(components[key] * weights[key] for key in components if components[key] is not None)
+                    / available_weight,
+                    2,
+                )
+                if available_weight
+                else None
+            )
+            rows.append(
+                {
+                    "branch_id": branch_id,
+                    "branch_name": branch["branch_name"],
+                    "franchise_id": branch["franchise_id"],
+                    "score": score,
+                    "available_weight": available_weight,
+                    "components": components,
+                    "weights": weights,
+                    "missing_data_flags": missing,
+                }
+            )
+        ranked = sorted(
+            (row for row in rows if row["score"] is not None),
+            key=lambda row: (-row["score"], row["branch_name"].lower()),
+        )
+        rank_by_branch = {row["branch_id"]: index for index, row in enumerate(ranked, start=1)}
+        for row in rows:
+            row["rank"] = rank_by_branch.get(row["branch_id"])
+        return {
+            "reporting_period": {"start_date": period_start_key, "end_date": period_end_key},
+            "weights": weights,
+            "score_formula": "Weighted average normalized over components with source records; missing components are flagged and excluded.",
+            "branches": rows,
+            "count": len(rows),
+        }
+    finally:
+        conn.close()
+
+
 @router.get("/attendance")
 def list_attendance(
     work_date: Optional[str] = Query(default=None),
+    requested_date: Optional[date] = Query(default=None, alias="date"),
     range_mode: Optional[str] = Query(default="today"),
+    role_filter: Optional[str] = Query(default=None, alias="role"),
+    branch_id: Optional[int] = Query(default=None, ge=1),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     range_key = (range_mode or "today").strip().lower()
@@ -1291,13 +2059,17 @@ def list_attendance(
             detail="range_mode must be one of: today, weekly, monthly.",
         )
 
-    target_date = work_date or date.today().isoformat()
+    target_date = work_date or (requested_date.isoformat() if requested_date else date.today().isoformat())
     role = _role_key(user.get("role"))
     conn = get_connection()
     try:
         sql = """
             SELECT
                 al.*,
+                CASE
+                    WHEN LOWER(al.status) IN ('checked in', 'checked out', 'recorded') THEN 'Present'
+                    ELSE al.status
+                END AS status,
                 u.full_name AS staff_name,
                 u.role AS staff_role,
                 u.role AS role,
@@ -1321,12 +2093,37 @@ def list_attendance(
         elif role == "franchise owner":
             sql += " AND al.franchise_id = ?"
             params.append(user.get("franchiseId"))
+            if branch_id is not None:
+                if not can_access_branch(user, branch_id, _get_branch_franchise_id(conn, branch_id)):
+                    deny(user, "Cannot access attendance outside your franchise", "branch", branch_id)
+                sql += " AND al.branch_id = ?"
+                params.append(branch_id)
         elif role == "branch manager":
+            if branch_id is not None and branch_id != user.get("branchId"):
+                deny(user, "Cannot access attendance outside your branch", "branch", branch_id)
             sql += " AND al.branch_id = ?"
             params.append(user.get("branchId"))
         else:
+            if branch_id is not None and branch_id != user.get("branchId"):
+                deny(user, "Cannot access attendance outside your branch", "branch", branch_id)
             sql += " AND al.user_id = ?"
             params.append(user.get("userId"))
+
+        if role == "super admin" and branch_id is not None:
+            sql += " AND al.branch_id = ?"
+            params.append(branch_id)
+        if role_filter and role_filter.strip().lower() != "all":
+            sql += " AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) = LOWER(?)"
+            params.append(role_filter.strip())
+        if status_filter and status_filter.strip().lower() != "all":
+            sql += """
+                AND LOWER(CASE
+                    WHEN LOWER(COALESCE(al.status, '')) IN ('checked in', 'checked out', 'recorded')
+                    THEN 'Present'
+                    ELSE COALESCE(al.status, '')
+                END) = LOWER(?)
+            """
+            params.append(status_filter.strip())
 
         if range_key == "today":
             sql += " ORDER BY u.full_name ASC"
@@ -1343,16 +2140,20 @@ def punch_attendance(
     payload: PunchRequest,
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    action = payload.action.strip().lower()
-    if action not in {"punch_in", "punch_out"}:
-        raise HTTPException(status_code=400, detail="action must be punch_in or punch_out")
+    action = payload.action
 
     today_str = date.today().isoformat()
-    now_time = datetime.now().strftime("%H:%M:%S")
+    now = datetime.now()
+    now_time = now.strftime("%H:%M:%S")
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         u_row = conn.execute(
-            "SELECT id, franchise_id, branch_id FROM users WHERE id = ?",
+            """
+            SELECT u.id, u.franchise_id, u.branch_id, sp.shift_timing
+            FROM users u LEFT JOIN staff_profiles sp ON sp.user_id = u.id
+            WHERE u.id = ?
+            """,
             (user.get("userId"),),
         ).fetchone()
         if not u_row:
@@ -1365,24 +2166,47 @@ def punch_attendance(
 
         if action == "punch_in":
             if existing:
-                conn.execute(
-                    "UPDATE attendance_logs SET punch_in = COALESCE(punch_in, ?), status = 'Checked In' WHERE attendance_id = ?",
-                    (now_time, existing["attendance_id"]),
+                raise HTTPException(
+                    status_code=409,
+                    detail="A punch-in is already recorded for this work date.",
                 )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO attendance_logs (user_id, franchise_id, branch_id, work_date, punch_in, status)
-                    VALUES (?, ?, ?, ?, ?, 'Checked In')
-                    """,
-                    (u_row["id"], u_row["franchise_id"], u_row["branch_id"], today_str, now_time),
-                )
-        else:
-            if not existing:
-                raise HTTPException(status_code=400, detail="Punch in before punching out")
+            shift_start = _parse_shift_start(u_row["shift_timing"])
+            grace_deadline = datetime.combine(date.fromisoformat(today_str), shift_start) + timedelta(minutes=15)
+            attendance_status = "Late" if now.replace(microsecond=0) > grace_deadline else "Present"
             conn.execute(
-                "UPDATE attendance_logs SET punch_out = ?, status = 'Checked Out' WHERE attendance_id = ?",
-                (now_time, existing["attendance_id"]),
+                """
+                INSERT INTO attendance_logs
+                    (user_id, franchise_id, branch_id, work_date, shift_timing, punch_in, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    u_row["id"],
+                    u_row["franchise_id"],
+                    u_row["branch_id"],
+                    today_str,
+                    u_row["shift_timing"] or "09:30 AM - 06:30 PM",
+                    now_time,
+                    attendance_status,
+                ),
+            )
+        else:
+            if not existing or not existing["punch_in"]:
+                raise HTTPException(status_code=409, detail="Punch in before punching out.")
+            if existing["punch_out"]:
+                raise HTTPException(status_code=409, detail="A punch-out is already recorded for this work date.")
+            punch_in = _parse_attendance_time(existing["punch_in"])
+            worked_seconds = (
+                datetime.combine(date.fromisoformat(today_str), now.time().replace(microsecond=0))
+                - datetime.combine(date.fromisoformat(today_str), punch_in)
+            ).total_seconds()
+            if worked_seconds < 0:
+                raise HTTPException(status_code=409, detail="Punch-out time cannot precede punch-in.")
+            status = "Half Day" if worked_seconds < 4 * 60 * 60 else existing["status"]
+            if status not in {"Late", "Present", "Half Day"}:
+                status = "Present"
+            conn.execute(
+                "UPDATE attendance_logs SET punch_out = ?, status = ? WHERE attendance_id = ?",
+                (now_time, status, existing["attendance_id"]),
             )
 
         conn.commit()
@@ -1393,6 +2217,146 @@ def punch_attendance(
             ).fetchone()
         )
         return {"attendance": row}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _parse_attendance_time(value: Optional[str]):
+    if not value:
+        return datetime.strptime("09:30", "%H:%M").time()
+    for time_format in ("%H:%M:%S", "%H:%M", "%I:%M %p", "%I:%M:%S %p"):
+        try:
+            return datetime.strptime(value.strip(), time_format).time()
+        except ValueError:
+            continue
+    raise HTTPException(status_code=422, detail="Stored attendance time has an invalid format.")
+
+
+def _parse_shift_start(value: Optional[str]):
+    start_text = (value or "09:30 AM - 06:30 PM").split("-", 1)[0].strip()
+    return _parse_attendance_time(start_text)
+
+
+@router.patch("/attendance/{record_id}")
+def update_attendance_status(
+    record_id: int,
+    payload: AttendanceStatusUpdate,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        record = conn.execute(
+            "SELECT * FROM attendance_logs WHERE attendance_id = ?",
+            (record_id,),
+        ).fetchone()
+        if not record:
+            raise HTTPException(status_code=404, detail="Attendance record not found.")
+        if payload.user_id is not None and payload.user_id != record["user_id"]:
+            raise HTTPException(status_code=422, detail="user_id cannot change an attendance record.")
+        if payload.work_date is not None and payload.work_date != record["work_date"]:
+            raise HTTPException(status_code=422, detail="work_date cannot change an attendance record.")
+        if not can_access_branch(user, record["branch_id"], record["franchise_id"]):
+            deny(user, "Cannot change attendance outside your authorized branch/franchise", "attendance", record_id)
+        target = conn.execute(
+            "SELECT role FROM users WHERE id = ?",
+            (record["user_id"],),
+        ).fetchone()
+        if not target or _role_key(target["role"]) != "staff":
+            raise HTTPException(status_code=422, detail="Attendance status can only be adjusted for Staff.")
+        conn.execute(
+            "UPDATE attendance_logs SET status = ? WHERE attendance_id = ?",
+            (payload.status, record_id),
+        )
+        conn.commit()
+        log_activity(
+            "WORKFORCE_ATTENDANCE_STATUS_UPDATED",
+            user=user,
+            resource_type="attendance",
+            resource_id=record_id,
+            details=f"status={payload.status}; work_date={record['work_date']}",
+            ip=client_ip(request),
+        )
+        return {
+            "attendance": dict(
+                conn.execute(
+                    "SELECT * FROM attendance_logs WHERE attendance_id = ?",
+                    (record_id,),
+                ).fetchone()
+            )
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@router.post("/attendance", status_code=201)
+def create_attendance_status(
+    payload: AttendanceStatusUpdate,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
+):
+    if payload.status not in {"Absent", "On Leave"} or payload.user_id is None or payload.work_date is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Creating an attendance record requires user_id, work_date, and Absent or On Leave status.",
+        )
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        target = conn.execute(
+            """
+            SELECT u.id, u.role, u.franchise_id, u.branch_id, sp.shift_timing
+            FROM users u LEFT JOIN staff_profiles sp ON sp.user_id = u.id
+            WHERE u.id = ?
+            """,
+            (payload.user_id,),
+        ).fetchone()
+        if not target or _role_key(target["role"]) != "staff":
+            raise HTTPException(status_code=404, detail="Staff member not found.")
+        if not can_access_branch(user, target["branch_id"], target["franchise_id"]):
+            deny(user, "Cannot create attendance outside your authorized branch/franchise", "branch", target["branch_id"])
+        cursor = conn.execute(
+            """
+            INSERT INTO attendance_logs
+                (user_id, franchise_id, branch_id, work_date, shift_timing, status)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                target["id"],
+                target["franchise_id"],
+                target["branch_id"],
+                payload.work_date,
+                target["shift_timing"] or "09:30 AM - 06:30 PM",
+                payload.status,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM attendance_logs WHERE user_id = ? AND work_date = ?",
+            (target["id"], payload.work_date),
+        ).fetchone()
+        log_activity(
+            "WORKFORCE_ATTENDANCE_STATUS_CREATED",
+            user=user,
+            resource_type="attendance",
+            resource_id=row["attendance_id"],
+            details=f"status={payload.status}; work_date={payload.work_date}",
+            ip=client_ip(request),
+        )
+        return {"attendance": dict(row)}
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=409, detail="An attendance record already exists for this staff member and date.") from exc
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -1400,7 +2364,7 @@ def punch_attendance(
 @router.post("/agent/analyze")
 def workforce_agent_analyze(
     branch_id: Optional[int] = Query(default=None),
-    question: Optional[str] = Query(default=None),
+    question: Optional[str] = Query(default=None, max_length=300),
     user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
 ):
     role = _role_key(user.get("role"))
@@ -1422,11 +2386,75 @@ def workforce_agent_analyze(
         elif role == "super admin":
             scoped_franchise_id = None if branch_id is None else _get_branch_franchise_id(conn, branch_id)
 
+        if question:
+            question_key = question.casefold()
+            injection_patterns = (
+                r"\bignore\b.{0,30}\b(instructions|rules|previous|system|scope)\b",
+                r"\b(system|developer)\s+prompt\b",
+                r"\b(bypass|override|reveal|disclose)\b.{0,30}\b(scope|instructions|prompt|identity|secret)\b",
+                r"\bact\s+as\b.{0,30}\b(admin|super.?admin|system)\b",
+            )
+            if any(re.search(pattern, question_key) for pattern in injection_patterns):
+                raise HTTPException(status_code=403, detail="The analyst only answers scoped workforce questions.")
+            if re.search(r"\b(revenue|royalt(?:y|ies)|profit|gross margin|finance report)\b", question_key):
+                raise HTTPException(status_code=403, detail="Finance data is outside the Workforce Analyst scope.")
+            if re.search(
+                r"\bcustomer\b.{0,40}\b(email|phone|mobile|name|address|personal|pii|contact details)\b",
+                question_key,
+            ):
+                raise HTTPException(status_code=403, detail="Customer personal data is outside the Workforce Analyst scope.")
+
+            branch_rows = conn.execute(
+                "SELECT branch_id, branch_name, franchise_id FROM branches"
+            ).fetchall()
+            for branch in branch_rows:
+                branch_id_match = re.search(
+                    rf"\bbranch\s*#?\s*{int(branch['branch_id'])}\b",
+                    question_key,
+                )
+                branch_name = str(branch["branch_name"] or "").strip().casefold()
+                name_match = bool(branch_name and re.search(rf"\b{re.escape(branch_name)}\b", question_key))
+                if (branch_id_match or name_match) and not can_access_branch(
+                    user, branch["branch_id"], branch["franchise_id"]
+                ):
+                    deny(
+                        user,
+                        "Cannot answer workforce questions about another branch",
+                        "branch",
+                        branch["branch_id"],
+                    )
+
+            franchise_match = re.search(r"\bfranchise\s*#?\s*(\d+)\b", question_key)
+            if franchise_match:
+                requested_franchise = int(franchise_match.group(1))
+                if not can_access_franchise(user, requested_franchise):
+                    deny(
+                        user,
+                        "Cannot answer workforce questions about another franchise",
+                        "franchise",
+                        requested_franchise,
+                    )
+
+            if role == "branch manager" and re.search(
+                r"\b(all branches|every branch|another branch|other branch|outside my branch)\b",
+                question_key,
+            ):
+                deny(user, "Cannot answer workforce questions outside your branch", "branch")
+
+        if scoped_branch_id is not None:
+            branch_row = conn.execute(
+                "SELECT branch_name FROM branches WHERE branch_id = ?",
+                (scoped_branch_id,),
+            ).fetchone()
+            scope_label = f"Branch: {branch_row['branch_name']}" if branch_row else "Authorized branch"
+        else:
+            scope_label = "Your franchise" if role == "franchise owner" else "All authorized branches"
         result = analyze_branch_workload(
             conn,
             franchise_id=scoped_franchise_id,
             branch_id=scoped_branch_id,
             question=question,
+            scope_label=scope_label,
         )
         return result
     finally:

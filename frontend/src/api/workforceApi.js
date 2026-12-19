@@ -27,8 +27,15 @@ async function request(path, options = {}) {
 }
 
 export const workforceApi = {
-  getStaff: (branchId = null) =>
-    request(`/api/v1/workforce/staff${branchId ? `?branch_id=${branchId}` : ""}`),
+  getStaff: (branchId = null, filters = {}) => {
+    const params = new URLSearchParams();
+    if (branchId) params.set("branch_id", String(branchId));
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value) params.set(key, String(value));
+    });
+    const query = params.toString();
+    return request(`/api/v1/workforce/staff${query ? `?${query}` : ""}`);
+  },
   updateStaff: (userId, body) =>
     request(`/api/v1/workforce/staff/${userId}`, { method: "PUT", body: JSON.stringify(body) }),
 
@@ -59,13 +66,32 @@ export const workforceApi = {
     }),
   updateTask: (taskId, body) =>
     request(`/api/v1/workforce/tasks/${taskId}`, { method: "PUT", body: JSON.stringify(body) }),
+  getTaskTimeline: (taskId) =>
+    request(`/api/v1/workforce/tasks/${taskId}/timeline`),
 
-  getAttendance: (workDate = null) =>
-    request(`/api/v1/workforce/attendance${workDate ? `?work_date=${workDate}` : ""}`),
+  getAttendance: (workDate = null, filters = {}) => {
+    const params = new URLSearchParams();
+    if (workDate) params.set("work_date", workDate);
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value) params.set(key, String(value));
+    });
+    const query = params.toString();
+    return request(`/api/v1/workforce/attendance${query ? `?${query}` : ""}`);
+  },
   punchAttendance: (action) =>
     request(`/api/v1/workforce/attendance/punch`, {
       method: "POST",
       body: JSON.stringify({ action }),
+    }),
+  updateAttendanceStatus: (recordId, body) =>
+    request(`/api/v1/workforce/attendance/${recordId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  createAttendanceStatus: (body) =>
+    request("/api/v1/workforce/attendance", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
 
   analyzeWorkload: (branchId = null, question = "") => {
@@ -74,5 +100,19 @@ export const workforceApi = {
     if (question) params.set("question", question);
     const qs = params.toString() ? `?${params.toString()}` : "";
     return request(`/api/v1/workforce/agent/analyze${qs}`, { method: "POST" });
+  },
+  getChecklistTemplates: () =>
+    request("/api/v1/workforce/checklists/templates"),
+  launchChecklist: (body) =>
+    request("/api/v1/workforce/checklists/launch", { method: "POST", body: JSON.stringify(body) }),
+  getChecklistRuns: (branchId = null) =>
+    request(`/api/v1/workforce/checklists/runs${branchId ? `?branch_id=${branchId}` : ""}`),
+  getScorecard: (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value) params.set(key, String(value));
+    });
+    const query = params.toString();
+    return request(`/api/v1/workforce/scorecard${query ? `?${query}` : ""}`);
   },
 };

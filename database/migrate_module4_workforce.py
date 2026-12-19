@@ -143,6 +143,7 @@ def run_migration() -> None:
                 profile_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL UNIQUE,
                 employee_code TEXT,
+                franchise_id INTEGER,
                 department TEXT DEFAULT 'Operations',
                 shift_timing TEXT DEFAULT '09:30 AM - 06:30 PM',
                 leave_balance INTEGER NOT NULL DEFAULT 15,
@@ -150,6 +151,45 @@ def run_migration() -> None:
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
+            """
+        )
+        staff_columns = _existing_columns(conn, "staff_profiles")
+        if "franchise_id" not in staff_columns:
+            cur.execute("ALTER TABLE staff_profiles ADD COLUMN franchise_id INTEGER")
+        if "work_capabilities" not in staff_columns:
+            cur.execute(
+                "ALTER TABLE staff_profiles ADD COLUMN work_capabilities TEXT NOT NULL DEFAULT '{}'"
+            )
+        if "onboarding_token" not in staff_columns:
+            cur.execute("ALTER TABLE staff_profiles ADD COLUMN onboarding_token TEXT")
+        cur.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_profiles_onboarding_token
+            ON staff_profiles(onboarding_token)
+            WHERE onboarding_token IS NOT NULL
+            """
+        )
+        cur.execute(
+            """
+            UPDATE staff_profiles
+            SET franchise_id = (
+                SELECT franchise_id FROM users WHERE users.id = staff_profiles.user_id
+            )
+            WHERE franchise_id IS NULL
+            """
+        )
+        cur.execute(
+            """
+            UPDATE staff_profiles
+            SET employee_code = UPPER(TRIM(employee_code))
+            WHERE employee_code IS NOT NULL
+            """
+        )
+        cur.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_profiles_franchise_employee_code
+            ON staff_profiles(franchise_id, employee_code)
+            WHERE employee_code IS NOT NULL
             """
         )
 
@@ -194,6 +234,13 @@ def run_migration() -> None:
             )
             """
         )
+        cur.execute(
+            """
+            UPDATE attendance_logs
+            SET status = 'Present'
+            WHERE LOWER(status) IN ('checked in', 'checked out', 'recorded')
+            """
+        )
 
         if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone():
             cols = _existing_columns(conn, "tasks")
@@ -207,22 +254,51 @@ def run_migration() -> None:
                 cur.execute("ALTER TABLE tasks ADD COLUMN reassignment_requested INTEGER DEFAULT 0")
             if "reassignment_reason" not in task_columns:
                 cur.execute("ALTER TABLE tasks ADD COLUMN reassignment_reason TEXT")
-            if "blocked_reason" not in task_columns:
-                cur.execute("ALTER TABLE tasks ADD COLUMN blocked_reason TEXT")
+            task_additions = {
+                "blocked_reason": "TEXT",
+                "source_recommendation_id": "INTEGER",
+                "outcome_notes": "TEXT",
+                "checklist_run_id": "INTEGER",
+                "checklist_category": "TEXT",
+                "evidence_note": "TEXT",
+            }
+            for column_name, column_type in task_additions.items():
+                if column_name not in task_columns:
+                    cur.execute(f'ALTER TABLE tasks ADD COLUMN "{column_name}" {column_type}')
+
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS checklist_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                franchise_id INTEGER NOT NULL,
+                branch_id INTEGER NOT NULL,
+                template_key TEXT NOT NULL,
+                template_name TEXT NOT NULL,
+                created_by INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'In Progress',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                completed_at TEXT,
+                FOREIGN KEY (franchise_id) REFERENCES franchises(franchise_id),
+                FOREIGN KEY (branch_id) REFERENCES branches(branch_id),
+                FOREIGN KEY (created_by) REFERENCES users(id)
+            )
+            """
+        )
 
         users = cur.execute(
-            "SELECT id, role FROM users WHERE LOWER(COALESCE(role, '')) != 'super_admin'"
+            "SELECT id, role, franchise_id FROM users WHERE LOWER(COALESCE(role, '')) != 'super_admin'"
         ).fetchall()
         for idx, u in enumerate(users, start=1):
             cur.execute(
                 """
                 INSERT OR IGNORE INTO staff_profiles
-                    (user_id, employee_code, department, shift_timing, leave_balance, productivity_score)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (user_id, employee_code, franchise_id, department, shift_timing, leave_balance, productivity_score)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     u["id"],
                     f"EMP-{u['id']:03d}",
+                    u["franchise_id"],
                     "Branch Operations" if "manager" in (u["role"] or "").lower() else "Travel & Bookings",
                     "09:30 AM - 06:30 PM",
                     15,

@@ -13,15 +13,15 @@ import {
   Search,
   Plus,
   ArrowUpDown,
-  ChevronLeft,
-  ChevronRight,
   Play,
   FileText,
   BellRing,
   LogIn,
   LogOut,
   Send,
-  Sparkles
+  Sparkles,
+  ClipboardCheck,
+  Download
 } from 'lucide-react';
 import {
   Bar,
@@ -32,6 +32,7 @@ import {
   Cell,
   ComposedChart,
   Legend,
+  Label,
   LabelList,
   Line,
   Pie,
@@ -51,6 +52,8 @@ import { Button } from '../../components/common/Button';
 import { MetricCard } from '../../components/common/MetricCard';
 import { Modal } from '../../components/common/Modal';
 import { PageHeader } from '../../components/common/PageHeader';
+import { GuidedTour } from '../../components/common/GuidedTour';
+import { ConfirmActionModal } from '../../components/common/ConfirmActionModal';
 
 const normalizeTaskStatus = (status) =>
   String(status || 'Pending').trim().toLowerCase().replace(/[_\s-]+/g, ' ');
@@ -121,15 +124,6 @@ const PRIORITY_CHART_COLORS = {
   Medium: '#d97706',
   Low: '#0d9488'
 };
-const TOUR_HIGHLIGHT_CLASSES = [
-  'ring-4',
-  'ring-teal-500/60',
-  'ring-offset-2',
-  'rounded-xl',
-  'transition-all',
-  'duration-300'
-];
-
 const normalizeLeaveStatus = (status) => String(status || 'Pending').trim().toLowerCase();
 
 const normalizeRole = (role) => String(role || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
@@ -194,15 +188,34 @@ const getLeaveDayCount = (leave) => {
   return Math.floor((end - start) / 86400000) + 1;
 };
 
+const exportCsv = (filename, headers, rows) => {
+  const escapeCell = (value) => {
+    let text = String(value ?? '');
+    if (/^\s*[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const csv = [
+    headers.map(escapeCell).join(','),
+    ...rows.map((row) => row.map(escapeCell).join(','))
+  ].join('\r\n');
+  const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+};
+
 const MANAGER_TOUR_STEPS = (directoryDescription) => [
-  { title: 'Workforce Navigation', description: 'Use these role-scoped tabs to switch between Staff Directory, Task Board, Attendance & Shifts, and Employee Productivity.', tab: 'current', targetId: 'tour-tabs' },
+  { title: 'Workforce Navigation', description: 'Use these role-scoped tabs to switch between Staff Directory, Task Board, Checklists, Attendance & Shifts, and Employee Productivity.', tab: 'current', targetId: 'tour-tabs' },
   { title: 'Staff Directory Tab', description: 'Open the Staff Directory tab to view and manage workforce profiles.', tab: 'directory', targetId: 'tour-tab-directory' },
   { title: 'Directory & Role/Branch Filters', description: directoryDescription, tab: 'directory', targetId: 'tour-staff-section' },
   { title: 'Task Board Tab', description: 'Open the Task Board & Assignments tab to manage work in your authorized scope.', tab: 'tasks', targetId: 'tour-tab-tasks' },
   { title: 'Create Tasks & Deadline Reminders', description: 'Use + Add Task and Send Deadline Reminders; flagged reassignment and blocked-task alerts appear below when review is needed.', tab: 'tasks', targetId: 'tour-task-header' },
-  { title: 'Reassignment Requests', description: "Review the staff member's reason and open Reassign Now to assign the task to another employee.", tab: 'tasks', targetId: 'tour-reassignment-section', fallbackTargetId: 'tour-task-table' },
   { title: 'Blocked / Waiting Tasks', description: 'Review the blocker, then reassign the task or view it and unblock it.', tab: 'tasks', targetId: 'tour-blocked-section', fallbackTargetId: 'tour-task-table' },
   { title: 'Task Filters & Board', description: 'Narrow tasks by assignment, status, priority, employee, or due date, and manage the assignment table.', tab: 'tasks', targetId: 'tour-task-filters' },
+  { title: 'Reassignment Requests', description: "Review the staff member's reason and open Reassign Now to assign the task to another employee.", tab: 'tasks', targetId: 'tour-reassignment-section', fallbackTargetId: 'tour-task-table' },
+  { title: 'Checklist Runs', description: 'Open Checklists to launch a branch preset and expand each run to review tracked evidence.', tab: 'checklists', targetId: 'tour-tab-checklists' },
   { title: 'Attendance & Shifts Tab', description: 'Open Attendance & Shifts to record punches, review history, and manage leave.', tab: 'attendance', targetId: 'tour-tab-attendance' },
   { title: 'Daily Attendance Punch', description: 'Record your own daily check-in and check-out.', tab: 'attendance', targetId: 'tour-attendance-punch' },
   { title: 'Attendance History (Today/Weekly/Monthly)', description: 'Review attendance records and switch between Today, Weekly, and Monthly history.', tab: 'attendance', targetId: 'tour-attendance-records' },
@@ -231,15 +244,6 @@ const WORKFORCE_TOUR_STEPS = {
     { title: 'My Productivity KPIs', description: 'Track your personal task completion and attendance metrics for the selected filters.', tab: 'staff_productivity', targetId: 'tour-staff-kpis' },
     { title: 'My Personal Charts', description: 'Explore your task status, priority, and daily task and attendance activity charts.', tab: 'staff_productivity', targetId: 'tour-staff-analytics' }
   ]
-};
-
-const TOUR_TAB_LABELS = {
-  directory: 'Staff Directory',
-  tasks: 'Task Board & Assignments',
-  attendance: 'Attendance & Shifts',
-  productivity: 'Employee Productivity',
-  personal: 'My Personal Tasks',
-  staff_productivity: 'My Productivity'
 };
 
 export const WorkforceTasks = () => {
@@ -271,6 +275,7 @@ export const WorkforceTasks = () => {
   const [assignmentFilter, setAssignmentFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
+  const [staffTaskViewFilter, setStaffTaskViewFilter] = useState('ALL');
   const [assigneeFilter, setAssigneeFilter] = useState('ALL');
   const [dueFromFilter, setDueFromFilter] = useState('');
   const [dueToFilter, setDueToFilter] = useState('');
@@ -309,6 +314,8 @@ export const WorkforceTasks = () => {
   const [leaveBranchFilter, setLeaveBranchFilter] = useState('ALL');
   const [leaveRoleFilter, setLeaveRoleFilter] = useState('ALL');
   const [leaveSearch, setLeaveSearch] = useState('');
+  const [leaveFromDate, setLeaveFromDate] = useState('');
+  const [leaveToDate, setLeaveToDate] = useState('');
   const [leaveSort, setLeaveSort] = useState('newest');
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [isSavingLeave, setIsSavingLeave] = useState(false);
@@ -321,6 +328,21 @@ export const WorkforceTasks = () => {
   });
   const [reviewNotes, setReviewNotes] = useState({});
   const [reviewingLeaveId, setReviewingLeaveId] = useState(null);
+  const [pendingConfirmation, setPendingConfirmation] = useState(null);
+  const [completionOutcomeNotes, setCompletionOutcomeNotes] = useState('');
+  const [taskTimeline, setTaskTimeline] = useState(null);
+  const [taskTimelineError, setTaskTimelineError] = useState('');
+  const [checklistTemplates, setChecklistTemplates] = useState([]);
+  const [checklistRuns, setChecklistRuns] = useState([]);
+  const [checklistTemplateKey, setChecklistTemplateKey] = useState('new_staff_onboarding');
+  const [checklistBranchId, setChecklistBranchId] = useState(
+    isBranchManager && user?.branchId != null ? String(user.branchId) : ''
+  );
+  const [checklistLoading, setChecklistLoading] = useState(false);
+  const [checklistError, setChecklistError] = useState('');
+  const [checklistNotice, setChecklistNotice] = useState('');
+  const [evidenceDrafts, setEvidenceDrafts] = useState({});
+  const [savingEvidenceTaskId, setSavingEvidenceTaskId] = useState(null);
   const [attendanceRecords, setAttendanceRecords] = useState([]);
   const [attendanceDate, setAttendanceDate] = useState('');
   const [attendanceRangeMode, setAttendanceRangeMode] = useState('today');
@@ -331,6 +353,9 @@ export const WorkforceTasks = () => {
   const [attendanceSort, setAttendanceSort] = useState('date_desc');
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceError, setAttendanceError] = useState('');
+  const [attendanceNotice, setAttendanceNotice] = useState('');
+  const [attendanceStatusDrafts, setAttendanceStatusDrafts] = useState({});
+  const [updatingAttendanceIds, setUpdatingAttendanceIds] = useState(new Set());
   const [punchLoading, setPunchLoading] = useState(false);
   const [punchError, setPunchError] = useState('');
   const [punchNotice, setPunchNotice] = useState('');
@@ -344,17 +369,16 @@ export const WorkforceTasks = () => {
   const [analyticsFranchiseFilter, setAnalyticsFranchiseFilter] = useState('ALL');
   const [analyticsBranchFilter, setAnalyticsBranchFilter] = useState('ALL');
   const [analyticsEmployeeFilter, setAnalyticsEmployeeFilter] = useState('ALL');
-  const [isTourOpen, setIsTourOpen] = useState(false);
-  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [tourReplayKey, setTourReplayKey] = useState(0);
   const lookupSequence = useRef(0);
   const taskLoadSequence = useRef(0);
   const leaveLoadSequence = useRef(0);
   const attendanceLoadSequence = useRef(0);
-  const tourHighlightRef = useRef(null);
-  const tourStorageKey = role ? `travelsphere_workforce_tour_seen_${role}` : '';
   const tourRole = role === 'Franchise Manager' ? 'Branch Manager' : role;
   const tourSteps = WORKFORCE_TOUR_STEPS[tourRole] || [];
-  const activeTourStep = tourSteps[tourStepIndex];
+  const requestLeaveReview = (leave, decision) => {
+    setPendingConfirmation({ type: 'leave', leave, decision });
+  };
 
   const loadWorkforceLookups = useCallback(async () => {
     const requestSequence = ++lookupSequence.current;
@@ -640,6 +664,41 @@ export const WorkforceTasks = () => {
     user?.userId
   ]);
 
+  const loadChecklistData = useCallback(async () => {
+    if (isStaff) return false;
+    setChecklistLoading(true);
+    setChecklistError('');
+    try {
+      const branchId = isBranchManager
+        ? user?.branchId
+        : branchFilter !== 'ALL'
+        ? branchFilter
+        : null;
+      const [templateResponse, runResponse] = await Promise.all([
+        api.get('/workforce/checklists/templates'),
+        api.get('/workforce/checklists/runs', { params: branchId ? { branch_id: branchId } : {} })
+      ]);
+      if (!Array.isArray(templateResponse.data?.templates) || !Array.isArray(runResponse.data?.runs)) {
+        throw new Error('The checklist service returned an unexpected response.');
+      }
+      setChecklistTemplates(templateResponse.data.templates);
+      setChecklistRuns(runResponse.data.runs);
+      if (!checklistBranchId && branchId) setChecklistBranchId(String(branchId));
+      return true;
+    } catch (error) {
+      setChecklistTemplates([]);
+      setChecklistRuns([]);
+      setChecklistError(getApiErrorMessage(error, 'Could not load checklists.'));
+      return false;
+    } finally {
+      setChecklistLoading(false);
+    }
+  }, [branchFilter, checklistBranchId, isBranchManager, isStaff, user?.branchId]);
+
+  useEffect(() => {
+    if (activeTab === 'checklists' && !isStaff) loadChecklistData();
+  }, [activeTab, isStaff, loadChecklistData]);
+
   useEffect(() => {
     if (activeTab === 'attendance') {
       loadLeaves();
@@ -653,17 +712,6 @@ export const WorkforceTasks = () => {
   }, [activeTab, attendanceRangeMode, loadAttendance, loadLeaves]);
 
   useEffect(() => {
-    if (!tourStorageKey) return;
-    try {
-      if (localStorage.getItem(tourStorageKey) === 'true') return;
-    } catch {
-      // The tour remains available from the header if browser storage is disabled.
-    }
-    setTourStepIndex(0);
-    setIsTourOpen(true);
-  }, [tourStorageKey]);
-
-  useEffect(() => {
     if (!lookupsLoading) loadTasks();
   }, [loadTasks, lookupsLoading]);
 
@@ -673,8 +721,10 @@ export const WorkforceTasks = () => {
       && (
         activeTab === 'directory'
         || activeTab === 'productivity'
+        || activeTab === 'checklists'
         || currentTab === 'directory'
         || currentTab === 'productivity'
+        || currentTab === 'checklists'
       )
     ) {
       if (activeTab !== 'personal') setActiveTab('personal');
@@ -749,68 +799,9 @@ export const WorkforceTasks = () => {
     }
   };
 
-  const markTourSeen = () => {
-    try {
-      if (tourStorageKey) localStorage.setItem(tourStorageKey, 'true');
-    } catch {
-      // Tour controls remain usable if browser storage is disabled.
-    }
-    setIsTourOpen(false);
-  };
-
   const startTour = () => {
-    setTourStepIndex(0);
-    setIsTourOpen(true);
+    setTourReplayKey((key) => key + 1);
   };
-
-  useEffect(() => {
-    const removeHighlight = () => {
-      if (!tourHighlightRef.current) return;
-      const { element, addedClasses } = tourHighlightRef.current;
-      element.classList.remove(...addedClasses);
-      tourHighlightRef.current = null;
-    };
-
-    if (!isTourOpen) {
-      removeHighlight();
-      return undefined;
-    }
-
-    const step = tourSteps[tourStepIndex];
-    if (!step) {
-      removeHighlight();
-      return undefined;
-    }
-
-    const targetTab = step.tab === 'staff' ? 'directory' : step.tab;
-    if (step.tab !== 'current' && activeTab !== targetTab) handleTabChange(step.tab);
-    removeHighlight();
-
-    const timeoutId = window.setTimeout(() => {
-      const targetId = document.querySelector(`[data-tour-id="${step.targetId}"]`)
-        ? step.targetId
-        : step.fallbackTargetId;
-      const target = targetId
-        ? document.querySelector(`[data-tour-id="${targetId}"]`)
-        : null;
-      if (!target) return;
-      if (targetId.startsWith('tour-tab-')) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      } else {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-      const addedClasses = TOUR_HIGHLIGHT_CLASSES.filter(
-        (className) => !target.classList.contains(className)
-      );
-      target.classList.add(...TOUR_HIGHLIGHT_CLASSES);
-      tourHighlightRef.current = { element: target, addedClasses };
-    }, 120);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-      removeHighlight();
-    };
-  }, [activeTab, handleTabChange, isTourOpen, tourStepIndex, tourSteps]);
 
   const currentUserId = user?.id ?? user?.userId;
   const todayKey = toLocalDateKey(new Date());
@@ -919,8 +910,14 @@ export const WorkforceTasks = () => {
       task.reassignment_reason
     ].join(' ').toLowerCase();
     const searchMatches = !taskSearch || searchText.includes(taskSearch.trim().toLowerCase());
+    const staffViewMatches = !isStaff
+      || staffTaskViewFilter === 'ALL'
+      || (staffTaskViewFilter === 'MY_TASKS' && String(task.assigned_to) === String(currentUserId))
+      || (staffTaskViewFilter === 'UNASSIGNED' && !isTaskAssigned(task))
+      || (staffTaskViewFilter === 'BLOCKED' && status === 'blocked')
+      || (staffTaskViewFilter === 'COMPLETED' && status === 'completed');
     return assignmentMatches && statusMatches && priorityMatches && assigneeMatches
-      && dueFromMatches && dueToMatches && searchMatches;
+      && dueFromMatches && dueToMatches && searchMatches && staffViewMatches;
   });
 
   const priorityOrder = { Critical: 0, Urgent: 1, High: 2, Medium: 3, Low: 4 };
@@ -1060,7 +1057,7 @@ export const WorkforceTasks = () => {
   const pendingLeaveCount = analyticsLeaves.filter(
     (leave) => normalizeLeaveStatus(leave.status) === 'pending'
   ).length;
-  const workloadChartData = analyticsEmployeeOptions.map((employee) => {
+  const employeeWorkloadData = analyticsEmployeeOptions.map((employee) => {
     const employeeTasks = analyticsTasks.filter(
       (task) => String(task.assigned_to) === String(employee.id)
     );
@@ -1144,12 +1141,16 @@ export const WorkforceTasks = () => {
     || leaveRoleFilter !== 'ALL'
     || leaveStatusFilter !== 'All'
     || Boolean(leaveSearch.trim())
+    || Boolean(leaveFromDate)
+    || Boolean(leaveToDate)
     || leaveSort !== 'newest';
   const clearLeaveFilters = () => {
     setLeaveBranchFilter('ALL');
     setLeaveRoleFilter('ALL');
     setLeaveStatusFilter('All');
     setLeaveSearch('');
+    setLeaveFromDate('');
+    setLeaveToDate('');
     setLeaveSort('newest');
   };
   const visibleLeaves = leaves.filter((leave) => {
@@ -1160,10 +1161,14 @@ export const WorkforceTasks = () => {
     const matchesRole = leaveRoleFilter === 'ALL' || roleKey === leaveRoleFilter;
     const matchesStatus = leaveStatusFilter === 'All'
       || normalizeLeaveStatus(leave.status) === leaveStatusFilter.toLowerCase();
+    const startDate = String(leave.start_date || '').slice(0, 10);
+    const endDate = String(leave.end_date || '').slice(0, 10);
+    const matchesDateRange = (!leaveFromDate || endDate >= leaveFromDate)
+      && (!leaveToDate || startDate <= leaveToDate);
     const matchesSearch = !query
       || [leave.staff_name, leave.reason, leave.branch_name]
         .some((value) => String(value || '').toLowerCase().includes(query));
-    return matchesBranch && matchesRole && matchesStatus && matchesSearch;
+    return matchesBranch && matchesRole && matchesStatus && matchesDateRange && matchesSearch;
   }).sort((first, second) => {
     if (leaveSort === 'start_date') {
       return String(first.start_date || '').localeCompare(String(second.start_date || ''))
@@ -1302,6 +1307,7 @@ export const WorkforceTasks = () => {
   const clearTaskFilters = () => {
     setAssignmentFilter('ALL');
     setStatusFilter('ALL');
+    setStaffTaskViewFilter('ALL');
     setPriorityFilter('ALL');
     setAssigneeFilter('ALL');
     setDueFromFilter('');
@@ -1323,6 +1329,16 @@ export const WorkforceTasks = () => {
     const nextStatus = requestedStatus || (
       normalizeTaskStatus(task.status) === 'completed' ? 'In Progress' : 'Completed'
     );
+    if (nextStatus === 'Completed') {
+      setCompletionOutcomeNotes('');
+      setPendingConfirmation({ type: 'complete', task });
+      return { ok: false };
+    }
+    if (normalizeTaskStatus(task.status) === 'completed' && nextStatus !== 'Completed') {
+      setCompletionOutcomeNotes('');
+      setPendingConfirmation({ type: 'reopen', task });
+      return { ok: false };
+    }
     return persistTaskUpdate(task.task_id, { status: nextStatus }, `Task marked ${nextStatus.toLowerCase()}.`);
   };
 
@@ -1354,14 +1370,14 @@ export const WorkforceTasks = () => {
   const handleBlockTask = async (event) => {
     event.preventDefault();
     const reason = blockReason.trim();
-    if (reason.length < 3) {
-      setBlockTaskError('Enter a short reason with at least 3 characters.');
+    if (reason.length < 5) {
+      setBlockTaskError('Enter a blocker reason with at least 5 characters.');
       return;
     }
 
     const result = await persistTaskUpdate(
       blockingTask.task_id,
-      { status: 'Blocked', status_note: reason },
+      { status: 'Blocked', blocked_reason: reason },
       'Task blocked and reason recorded.'
     );
     if (result.ok) {
@@ -1524,6 +1540,30 @@ export const WorkforceTasks = () => {
     }
   };
 
+  const handleAttendanceStatusUpdate = async (record, status) => {
+    setAttendanceError('');
+    setAttendanceNotice('');
+    setUpdatingAttendanceIds((current) => new Set(current).add(record.attendance_id));
+    try {
+      await api.patch(`/workforce/attendance/${record.attendance_id}`, { status });
+      setAttendanceStatusDrafts((drafts) => {
+        const next = { ...drafts };
+        delete next[record.attendance_id];
+        return next;
+      });
+      await loadAttendance(attendanceRangeMode);
+      setAttendanceNotice(`Attendance marked ${status}.`);
+    } catch (error) {
+      setAttendanceError(getApiErrorMessage(error, 'Could not update attendance status.'));
+    } finally {
+      setUpdatingAttendanceIds((current) => {
+        const next = new Set(current);
+        next.delete(record.attendance_id);
+        return next;
+      });
+    }
+  };
+
   const openTaskModal = () => {
     const defaultBranchId = isBranchManager
       ? user?.branchId
@@ -1605,24 +1645,114 @@ export const WorkforceTasks = () => {
   const handleReassignTask = async (event) => {
     event.preventDefault();
     if (!selectedTask || !reassignEmployeeId) return;
-    setIsSavingReassignment(true);
-    setReassignError('');
-    setTaskError('');
-    setTaskNotice('');
-    try {
-      await api.put(`/workforce/tasks/${selectedTask.task_id}`, {
-        assignedTo: Number(reassignEmployeeId)
-      });
-      setIsReassignModalOpen(false);
-      const refreshed = await loadTasks();
-      setTaskNotice(refreshed
-        ? 'Task reassigned and saved.'
-        : 'Reassignment succeeded, but the task list could not be refreshed.');
-    } catch (error) {
-      setReassignError(getApiErrorMessage(error, 'Could not reassign this task.'));
-    } finally {
-      setIsSavingReassignment(false);
+    setIsReassignModalOpen(false);
+    setPendingConfirmation({ type: 'reassign', task: selectedTask });
+  };
+
+  const handleLaunchChecklist = async (event) => {
+    event.preventDefault();
+    setChecklistError('');
+    setChecklistNotice('');
+    const branchId = isBranchManager ? user?.branchId : checklistBranchId;
+    if (!branchId) {
+      setChecklistError('Choose an authorized branch for this checklist.');
+      return;
     }
+    setChecklistLoading(true);
+    try {
+      await api.post('/workforce/checklists/launch', {
+        template_key: checklistTemplateKey,
+        branch_id: Number(branchId)
+      });
+      setChecklistNotice('Checklist launched as tracked tasks on the Task Board.');
+      await Promise.all([loadChecklistData(), loadTasks()]);
+    } catch (error) {
+      setChecklistError(getApiErrorMessage(error, 'Could not launch this checklist.'));
+    } finally {
+      setChecklistLoading(false);
+    }
+  };
+
+  const saveChecklistEvidence = async (task) => {
+    setSavingEvidenceTaskId(task.task_id);
+    setChecklistError('');
+    try {
+      await api.put(`/workforce/tasks/${task.task_id}`, {
+        evidence_note: (evidenceDrafts[task.task_id] ?? task.evidence_note ?? '').trim()
+      });
+      await loadChecklistData();
+    } catch (error) {
+      setChecklistError(getApiErrorMessage(error, 'Could not save checklist evidence.'));
+    } finally {
+      setSavingEvidenceTaskId(null);
+    }
+  };
+
+  const loadTaskTimeline = async (task) => {
+    setTaskTimelineError('');
+    setTaskTimeline({ task, entries: [], loading: true });
+    try {
+      const response = await api.get(`/workforce/tasks/${task.task_id}/timeline`);
+      setTaskTimeline({ task, entries: response.data?.timeline || [], loading: false });
+    } catch (error) {
+      setTaskTimeline({ task, entries: [], loading: false });
+      setTaskTimelineError(getApiErrorMessage(error, 'Could not load task activity.'));
+    }
+  };
+
+  const confirmPendingAction = async () => {
+    if (!pendingConfirmation) return;
+    const action = pendingConfirmation;
+    if (action.type === 'leave') {
+      setPendingConfirmation(null);
+      await handleLeaveReview(action.leave, action.decision);
+      return;
+    }
+    if (action.type === 'complete') {
+      const result = await persistTaskUpdate(
+        action.task.task_id,
+        { status: 'Completed', outcome_notes: completionOutcomeNotes.trim() || undefined },
+        'Task marked completed.'
+      );
+      if (result.ok) setPendingConfirmation(null);
+      return;
+    }
+    if (action.type === 'reopen') {
+      const reason = completionOutcomeNotes.trim();
+      if (reason.length < 5) return;
+      const result = await persistTaskUpdate(
+        action.task.task_id,
+        { status: 'Pending', status_note: reason },
+        'Task reopened with a manager reason.'
+      );
+      if (result.ok) setPendingConfirmation(null);
+      return;
+    }
+    if (action.type === 'reassign') {
+      if (!selectedTask || !reassignEmployeeId) return;
+      setIsSavingReassignment(true);
+      setReassignError('');
+      try {
+        await api.put(`/workforce/tasks/${selectedTask.task_id}`, {
+          assignedTo: Number(reassignEmployeeId)
+        });
+        setPendingConfirmation(null);
+        const refreshed = await loadTasks();
+        setTaskNotice(refreshed
+          ? 'Task reassigned and saved.'
+          : 'Reassignment succeeded, but the task list could not be refreshed.');
+      } catch (error) {
+        setReassignError(getApiErrorMessage(error, 'Could not reassign this task.'));
+        setPendingConfirmation(null);
+        setIsReassignModalOpen(true);
+      } finally {
+        setIsSavingReassignment(false);
+      }
+    }
+  };
+
+  const openTimeline = (task) => {
+    loadTaskTimeline(task);
   };
 
   const scopeLabel = isSuperAdmin
@@ -1687,6 +1817,21 @@ export const WorkforceTasks = () => {
           <CheckSquare className="w-4 h-4" />
           <span>Task Board & Assignments</span>
         </button>
+
+        {canManageTasks && (
+          <button
+            data-tour-id="tour-tab-checklists"
+            onClick={() => handleTabChange('checklists')}
+            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+              activeTab === 'checklists'
+                ? 'border-teal-600 text-teal-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <ClipboardCheck className="w-4 h-4" />
+            <span>Checklists</span>
+          </button>
+        )}
 
         <button
           data-tour-id="tour-tab-attendance"
@@ -1854,6 +1999,29 @@ export const WorkforceTasks = () => {
                 type="button"
                 variant="secondary"
                 size="sm"
+                icon={Download}
+                disabled={!displayedTasks.length}
+                onClick={() => exportCsv(
+                  'workforce-tasks.csv',
+                  ['Task ID', 'Title', 'Description', 'Assignee', 'Branch', 'Priority', 'Due Date', 'Status'],
+                  displayedTasks.map((task) => [
+                    task.task_id,
+                    task.title,
+                    task.description,
+                    task.assignee_name || 'Unassigned',
+                    task.branch_name || scopeLabel,
+                    task.priority,
+                    task.due_date,
+                    task.status
+                  ])
+                )}
+              >
+                Export CSV
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
                 icon={RefreshCw}
                 onClick={loadTasks}
                 loading={loadingTasks}
@@ -1901,6 +2069,23 @@ export const WorkforceTasks = () => {
                   {activeBranchOptions.map((branch) => (
                     <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
                   ))}
+                </select>
+              </label>
+            )}
+
+            {isStaff && activeTab === 'tasks' && (
+              <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                Task view
+                <select
+                  value={staffTaskViewFilter}
+                  onChange={(event) => setStaffTaskViewFilter(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                >
+                  <option value="ALL">All</option>
+                  <option value="MY_TASKS">My Tasks</option>
+                  <option value="UNASSIGNED">Unassigned</option>
+                  <option value="BLOCKED">Blocked</option>
+                  <option value="COMPLETED">Completed</option>
                 </select>
               </label>
             )}
@@ -2234,6 +2419,15 @@ export const WorkforceTasks = () => {
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => openTimeline(task)}
+                              disabled={taskDataSource !== 'live'}
+                            >
+                              Timeline
+                            </Button>
                             {canManageTasks && isBlockedTask && (
                               <Button
                                 type="button"
@@ -2310,16 +2504,7 @@ export const WorkforceTasks = () => {
                                     </Button>
                                   )}
                                   {statusKey === 'completed' ? (
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={() => handleTaskStatusUpdate(task, 'Pending')}
-                                      loading={isUpdating}
-                                      disabled={taskDataSource !== 'live'}
-                                    >
-                                      Reopen
-                                    </Button>
+                                    <Badge variant="success" size="sm">Completed · locked</Badge>
                                   ) : (
                                     <Button
                                       type="button"
@@ -2347,17 +2532,33 @@ export const WorkforceTasks = () => {
                                 </>
                               )
                             ) : (
-                              <Button
-                                type="button"
-                                variant={statusKey === 'completed' ? 'secondary' : 'primary'}
-                                size="sm"
-                                icon={CheckCircle2}
-                                onClick={() => handleTaskStatusUpdate(task)}
-                                loading={isUpdating}
-                                disabled={taskDataSource !== 'live'}
-                              >
-                                {statusKey === 'completed' ? 'Reopen' : 'Complete'}
-                              </Button>
+                              statusKey === 'completed' ? (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => handleTaskStatusUpdate(task, 'Pending')}
+                                  loading={isUpdating}
+                                  disabled={taskDataSource !== 'live'}
+                                >
+                                  Reopen
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant={statusKey === 'in progress' ? 'primary' : 'secondary'}
+                                  size="sm"
+                                  icon={statusKey === 'in progress' ? CheckCircle2 : Play}
+                                  onClick={() => handleTaskStatusUpdate(
+                                    task,
+                                    statusKey === 'in progress' ? 'Completed' : 'In Progress'
+                                  )}
+                                  loading={isUpdating}
+                                  disabled={taskDataSource !== 'live'}
+                                >
+                                  {statusKey === 'in progress' ? 'Complete' : 'Start Task'}
+                                </Button>
+                              )
                             )}
                           </div>
                         </td>
@@ -2508,7 +2709,7 @@ export const WorkforceTasks = () => {
                   form="workforce-block-task-form"
                   size="sm"
                   loading={Boolean(blockingTask && updatingTaskIds.has(blockingTask.task_id))}
-                  disabled={blockReason.trim().length < 3}
+                  disabled={blockReason.trim().length < 5}
                 >
                   Set as Blocked
                 </Button>
@@ -2527,7 +2728,7 @@ export const WorkforceTasks = () => {
               <textarea
                 id="workforce-block-reason"
                 required
-                minLength={3}
+                minLength={5}
                 maxLength={300}
                 rows={3}
                 value={blockReason}
@@ -2634,6 +2835,123 @@ export const WorkforceTasks = () => {
             </form>
           </Modal>
         </div>
+      )}
+
+      {activeTab === 'checklists' && canManageTasks && (
+        <section data-tour-id="tour-checklists-panel" className="space-y-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">Checklists</h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Launch tracked branch tasks. Monthly audit is an internal SOP check, not a legal certification.
+              </p>
+            </div>
+            <Badge variant="primary" size="sm">Live checklist runs</Badge>
+          </div>
+          {checklistError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{checklistError}</p>}
+          {checklistNotice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{checklistNotice}</p>}
+          <form onSubmit={handleLaunchChecklist} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+            <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+              Preset template
+              <select
+                value={checklistTemplateKey}
+                onChange={(event) => setChecklistTemplateKey(event.target.value)}
+                className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+              >
+                {checklistTemplates.map((template) => (
+                  <option key={template.template_key} value={template.template_key}>
+                    {template.template_name} ({template.task_count})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {isBranchManager ? (
+              <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                Branch
+                <input
+                  value={branches.find((branch) => String(branch.branch_id) === String(user?.branchId))?.branch_name || user?.branchName || ''}
+                  disabled
+                  className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"
+                />
+              </label>
+            ) : (
+              <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                Branch
+                <select
+                  required
+                  value={checklistBranchId}
+                  onChange={(event) => setChecklistBranchId(event.target.value)}
+                  className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                >
+                  <option value="">Select an authorized branch</option>
+                  {activeBranchOptions.map((branch) => (
+                    <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="flex items-end">
+              <Button type="submit" size="sm" loading={checklistLoading} disabled={!checklistTemplates.length}>
+                Launch Checklist
+              </Button>
+            </div>
+          </form>
+          {checklistLoading ? (
+            <p className="py-4 text-center text-xs text-slate-500">Loading checklist runs…</p>
+          ) : checklistRuns.length === 0 ? (
+            <p className="rounded-lg bg-slate-50 px-4 py-5 text-center text-xs text-slate-500">No checklist runs in this scope yet.</p>
+          ) : (
+            <div className="space-y-2">
+              {checklistRuns.map((run) => (
+                <details key={run.id} className="rounded-lg border border-slate-200 bg-white">
+                  <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 p-3">
+                    <span className="text-xs font-semibold text-slate-900">
+                      {run.template_name} · Run #{run.id} · {run.completion_percent}% complete
+                    </span>
+                    <span className="flex items-center gap-2 text-[10px] text-slate-500">
+                      {run.branch_name} · {run.status}
+                      {run.overdue_items > 0 && <Badge variant="warning" size="sm">{run.overdue_items} overdue</Badge>}
+                      <span className="text-teal-700">Expand / Collapse</span>
+                    </span>
+                  </summary>
+                  <div className="space-y-3 border-t border-slate-100 p-3">
+                    <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                      <div className="h-full rounded-full bg-teal-600" style={{ width: `${run.completion_percent}%` }} />
+                    </div>
+                    {run.tasks.map((item) => (
+                      <div key={item.task_id} className="grid gap-2 rounded-md bg-slate-50 p-2 sm:grid-cols-[1fr_1fr_auto] sm:items-center">
+                        <div>
+                          <p className="text-[11px] font-semibold text-slate-800">{item.title}</p>
+                          <p className="text-[10px] text-slate-500">{item.status} · Due {formatDate(item.due_date)}</p>
+                        </div>
+                        <input
+                          aria-label={`Evidence note for ${item.title}`}
+                          maxLength={1000}
+                          value={evidenceDrafts[item.task_id] ?? item.evidence_note ?? ''}
+                          onChange={(event) => setEvidenceDrafts((drafts) => ({
+                            ...drafts,
+                            [item.task_id]: event.target.value
+                          }))}
+                          placeholder="Evidence / review note"
+                          className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px]"
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={savingEvidenceTaskId === item.task_id}
+                          onClick={() => saveChecklistEvidence(item)}
+                        >
+                          Save Evidence
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Tab: Attendance & Shifts */}
@@ -2743,6 +3061,28 @@ export const WorkforceTasks = () => {
                   type="button"
                   variant="secondary"
                   size="sm"
+                  icon={Download}
+                  disabled={!visibleAttendanceRecords.length}
+                  onClick={() => exportCsv(
+                    'workforce-attendance.csv',
+                    ['Employee', 'Role', 'Branch', 'Work Date', 'Punch In', 'Punch Out', 'Status'],
+                    visibleAttendanceRecords.map((record) => [
+                      record.staff_name,
+                      displayRole(record.role || record.user_role || record.staff_role),
+                      record.branch_name,
+                      record.work_date,
+                      record.punch_in,
+                      record.punch_out,
+                      record.status
+                    ])
+                  )}
+                >
+                  Export CSV
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => loadAttendance(attendanceRangeMode)}
                   loading={loadingAttendance}
                 >
@@ -2751,6 +3091,11 @@ export const WorkforceTasks = () => {
                 </Button>
               </div>
             </div>
+            {attendanceNotice && (
+              <p role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                {attendanceNotice}
+              </p>
+            )}
             {!isStaff && (
               <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 xl:grid-cols-6" aria-label="Attendance record filters">
                 {(isSuperAdmin || isFranchiseOwner) && (
@@ -2855,12 +3200,18 @@ export const WorkforceTasks = () => {
                       <th className="px-3 py-2.5 font-semibold">Punch in</th>
                       <th className="px-3 py-2.5 font-semibold">Punch out</th>
                       <th className="px-3 py-2.5 font-semibold">Status</th>
+                      {!isStaff && <th className="px-3 py-2.5 font-semibold">Manager adjustment</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
                     {visibleAttendanceRecords.map((record) => {
-                      const checkedOut = String(record.status || '').toLowerCase() === 'checked out';
+                      const statusValue = getAttendanceFilterStatus(record) === 'checked out'
+                        ? 'present'
+                        : getAttendanceFilterStatus(record);
+                      const displayedStatus = statusValue.replace(/\b\w/g, (letter) => letter.toUpperCase());
                       const recordRole = record.role || record.user_role || record.staff_role;
+                      const isStaffRecord = normalizeRole(recordRole) === 'staff';
+                      const selectedAttendanceStatus = attendanceStatusDrafts[record.attendance_id] || displayedStatus;
                       return (
                         <tr key={record.attendance_id}>
                           <td className="px-3 py-3 font-medium text-slate-900">
@@ -2876,8 +3227,39 @@ export const WorkforceTasks = () => {
                           <td className="px-3 py-3">{record.punch_in || '—'}</td>
                           <td className="px-3 py-3">{record.punch_out || '—'}</td>
                           <td className="px-3 py-3">
-                            <Badge variant={checkedOut ? 'success' : 'primary'} size="sm">{record.status || 'Recorded'}</Badge>
+                            <Badge variant={['present', 'late'].includes(statusValue) ? 'success' : statusValue === 'on leave' || statusValue === 'absent' ? 'warning' : 'primary'} size="sm">{displayedStatus}</Badge>
                           </td>
+                          {!isStaff && (
+                            <td className="px-3 py-3">
+                              {canManageTasks && isStaffRecord ? (
+                                <div className="flex min-w-44 items-center gap-2">
+                                  <select
+                                    aria-label={`Adjust attendance for ${record.staff_name} on ${record.work_date}`}
+                                    value={selectedAttendanceStatus}
+                                    onChange={(event) => setAttendanceStatusDrafts((drafts) => ({
+                                      ...drafts,
+                                      [record.attendance_id]: event.target.value
+                                    }))}
+                                    className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[10px]"
+                                  >
+                                    {['Present', 'Late', 'Half Day', 'Absent', 'On Leave'].map((status) => (
+                                      <option key={status} value={status}>{status}</option>
+                                    ))}
+                                  </select>
+                                  {selectedAttendanceStatus !== displayedStatus && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      loading={updatingAttendanceIds.has(record.attendance_id)}
+                                      onClick={() => handleAttendanceStatusUpdate(record, selectedAttendanceStatus)}
+                                    >
+                                      Save
+                                    </Button>
+                                  )}
+                                </div>
+                              ) : <span className="text-[10px] text-slate-400">—</span>}
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -2902,6 +3284,32 @@ export const WorkforceTasks = () => {
                   {isStaff ? 'Submit a request and track its review status.' : `Review leave requests within ${scopeLabel}.`}
                 </p>
               </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={Download}
+                disabled={!visibleLeaves.length}
+                onClick={() => exportCsv(
+                  'workforce-leave-requests.csv',
+                  ['Leave ID', 'Employee', 'Role', 'Branch', 'Leave Type', 'Start Date', 'End Date', 'Days', 'Status', 'Reason', 'Review Note'],
+                  visibleLeaves.map((leave) => [
+                    leave.leave_id,
+                    leave.staff_name,
+                    displayRole(leave.role || leave.user_role || leave.staff_role),
+                    leave.branch_name,
+                    leave.leave_type,
+                    leave.start_date,
+                    leave.end_date,
+                    getLeaveDayCount(leave),
+                    leave.status,
+                    leave.reason,
+                    leave.review_note
+                  ])
+                )}
+              >
+                Export CSV
+              </Button>
               {isStaff && (
                 <Button type="button" size="sm" onClick={() => {
                   setLeaveFormError('');
@@ -2923,7 +3331,7 @@ export const WorkforceTasks = () => {
                 {leaveError}
               </div>
             )}
-            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 xl:grid-cols-6" aria-label="Leave request filters">
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 xl:grid-cols-8" aria-label="Leave request filters">
               {!isStaff && (isSuperAdmin || isFranchiseOwner) && (
                 <label className="space-y-1 text-[11px] font-semibold text-slate-600">
                   Branch
@@ -2954,6 +3362,25 @@ export const WorkforceTasks = () => {
                   </select>
                 </label>
               )}
+              <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                From Date
+                <input
+                  type="date"
+                  value={leaveFromDate}
+                  onChange={(event) => setLeaveFromDate(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                />
+              </label>
+              <label className="space-y-1 text-[11px] font-semibold text-slate-600">
+                To Date
+                <input
+                  type="date"
+                  value={leaveToDate}
+                  min={leaveFromDate || undefined}
+                  onChange={(event) => setLeaveToDate(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-700"
+                />
+              </label>
               <label className="space-y-1 text-[11px] font-semibold text-slate-600">
                 Status
                 <select
@@ -3083,7 +3510,7 @@ export const WorkforceTasks = () => {
                                       size="sm"
                                       loading={reviewingLeaveId === leave.leave_id}
                                       disabled={reviewingLeaveId !== null}
-                                      onClick={() => handleLeaveReview(leave, 'Approved')}
+                                      onClick={() => requestLeaveReview(leave, 'Approved')}
                                     >
                                       Approve
                                     </Button>
@@ -3093,7 +3520,7 @@ export const WorkforceTasks = () => {
                                       size="sm"
                                       loading={reviewingLeaveId === leave.leave_id}
                                       disabled={reviewingLeaveId !== null}
-                                      onClick={() => handleLeaveReview(leave, 'Rejected')}
+                                      onClick={() => requestLeaveReview(leave, 'Rejected')}
                                     >
                                       Reject
                                     </Button>
@@ -3348,33 +3775,49 @@ export const WorkforceTasks = () => {
               ) : analyticsTasks.length === 0 ? (
                 <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No task records in this date range.</p>
               ) : (
-                <ResponsiveContainer width="100%" height={280}>
-                  <PieChart>
-                    <Pie
-                      data={taskStatusChartData}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={62}
-                      outerRadius={92}
-                      paddingAngle={3}
-                      label={({ name, percent }) => `${name} ${Math.round((percent || 0) * 100)}%`}
-                      labelLine={false}
-                      onClick={(entry) => {
-                        const chartStatus = entry?.payload?.status || entry?.status;
-                        if (!chartStatus) return;
-                        setStatusFilter(chartStatus);
-                        handleTabChange('tasks');
-                      }}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      {taskStatusChartData.map((entry, index) => (
-                        <Cell key={entry.status} fill={TASK_CHART_COLORS[index]} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
+                <div>
+                  <ResponsiveContainer width="100%" height={240}>
+                    <PieChart>
+                      <Pie
+                        data={taskStatusChartData}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={62}
+                        outerRadius={92}
+                        paddingAngle={3}
+                        label={false}
+                        labelLine={false}
+                        isAnimationActive={false}
+                        onClick={(entry) => {
+                          const chartStatus = entry?.payload?.status || entry?.status;
+                          if (!chartStatus) return;
+                          setStatusFilter(chartStatus);
+                          handleTabChange('tasks');
+                        }}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <Label value={analyticsTasks.length} position="center" className="fill-slate-900 text-2xl font-bold" />
+                        {taskStatusChartData.map((entry, index) => (
+                          <Cell key={entry.status} fill={TASK_CHART_COLORS[index]} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        formatter={(value, name) => [
+                          `${value} tasks (${Math.round((Number(value) / Math.max(analyticsTasks.length, 1)) * 100)}%)`,
+                          name
+                        ]}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 px-2 text-[10px] text-slate-600">
+                    {taskStatusChartData.map((entry, index) => (
+                      <span key={entry.status} className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: TASK_CHART_COLORS[index] }} />
+                        {entry.name}: {entry.value} ({Math.round((entry.value / Math.max(analyticsTasks.length, 1)) * 100)}%)
+                      </span>
+                    ))}
+                  </div>
+                </div>
               )}
             </section>
 
@@ -3390,21 +3833,21 @@ export const WorkforceTasks = () => {
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Loading staff workload…</p>
               ) : lookupError || taskMetricsUnavailable ? (
                 <p className="flex h-[280px] items-center justify-center text-sm text-slate-500">Staff workload is unavailable.</p>
-              ) : workloadChartData.length === 0 ? (
+              ) : employeeWorkloadData.length === 0 ? (
                 <p className="flex h-[280px] items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">No staff records in this scope.</p>
               ) : (
                 <div className="max-h-[320px] overflow-y-auto">
-                  <ResponsiveContainer width="100%" height={Math.max(280, workloadChartData.length * 38)}>
-                    <BarChart data={workloadChartData} layout="vertical" margin={{ top: 8, right: 12, bottom: 8, left: 8 }}>
+                  <ResponsiveContainer width="100%" height={Math.max(240, employeeWorkloadData.length * 44)}>
+                    <BarChart data={employeeWorkloadData} layout="vertical" margin={{ top: 4, right: 16, bottom: 4, left: 0 }}>
                       <CartesianGrid strokeDasharray="3 3" horizontal={false} />
                       <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
-                      <YAxis dataKey="name" type="category" width={112} tick={{ fontSize: 10 }} />
+                      <YAxis dataKey="name" type="category" width={120} tick={{ fontSize: 10 }} />
                       <Tooltip />
                       <Legend />
-                      <Bar dataKey="Completed" stackId="workload" fill="#059669" />
-                      <Bar dataKey="In Progress" stackId="workload" fill="#0d9488" />
-                      <Bar dataKey="Blocked" stackId="workload" fill="#f97316" />
-                      <Bar dataKey="Pending" stackId="workload" fill="#d97706" />
+                      <Bar dataKey="Completed" stackId="workload" fill="#059669" isAnimationActive={false} />
+                      <Bar dataKey="In Progress" stackId="workload" fill="#0d9488" isAnimationActive={false} />
+                      <Bar dataKey="Blocked" stackId="workload" fill="#f97316" isAnimationActive={false} />
+                      <Bar dataKey="Pending" stackId="workload" fill="#d97706" isAnimationActive={false} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -3536,7 +3979,7 @@ export const WorkforceTasks = () => {
                   <p className="flex h-[300px] items-center justify-center text-sm text-slate-500">Branch activity data is unavailable.</p>
                 ) : (
                   <ResponsiveContainer width="100%" height={300}>
-                    <AreaChart data={branchTaskAttendanceTrendData} margin={{ top: 12, right: 16, bottom: 4, left: 0 }}>
+                    <AreaChart data={branchTaskAttendanceTrendData} margin={{ top: 12, right: 16, left: 0, bottom: 8 }}>
                       <defs>
                         <linearGradient id="branchTaskActivityGradient" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="5%" stopColor="#0d9488" stopOpacity={0.32} />
@@ -3579,8 +4022,11 @@ export const WorkforceTasks = () => {
             <div className="flex flex-wrap gap-2">
               {[
                 'Check branch understaffing risk',
-                'Who is overloaded?',
-                'Pending workload summary'
+                'Who is overloaded and underutilized?',
+                'Show overdue, blocked, unassigned tasks and reassignment requests',
+                'Summarize late, half-day, and absent attendance',
+                'What pending leaves create branch coverage risk?',
+                'Who should take the next urgent task?'
               ].map((question) => (
                 <Button
                   key={question}
@@ -3626,14 +4072,23 @@ export const WorkforceTasks = () => {
               <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-sm font-bold text-slate-900">Live workload assessment</h4>
-                  <Badge
-                    variant={analysisResult.status === 'BALANCED' ? 'success' : analysisResult.status === 'CRITICAL_UNDERSTAFFED' ? 'danger' : 'warning'}
-                    size="sm"
-                  >
-                    {String(analysisResult.status || 'Analysis').replace(/_/g, ' ')}
-                  </Badge>
+                  <div className="flex flex-wrap gap-2">
+                    <Badge
+                      variant={analysisResult.ai_mode === 'gemini_live' ? 'success' : 'default'}
+                      size="sm"
+                    >
+                      AI Mode: {analysisResult.ai_mode === 'gemini_live' ? 'Gemini Live' : 'Rule-Based Fallback'}
+                    </Badge>
+                    <Badge variant="primary" size="sm">Scope: {analysisResult.scope || scopeLabel}</Badge>
+                    <Badge
+                      variant={analysisResult.status === 'BALANCED' ? 'success' : analysisResult.status === 'CRITICAL_UNDERSTAFFED' ? 'danger' : 'warning'}
+                      size="sm"
+                    >
+                      {String(analysisResult.status || 'Analysis').replace(/_/g, ' ')}
+                    </Badge>
+                  </div>
                 </div>
-                <p className="text-xs leading-relaxed text-slate-600">{analysisResult.summary}</p>
+                <p className="text-xs leading-relaxed text-slate-600">{analysisResult.answer || analysisResult.summary}</p>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {[
                     ['Active staff', analysisResult.metrics.active_staff],
@@ -3649,10 +4104,47 @@ export const WorkforceTasks = () => {
                     </div>
                   ))}
                 </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-amber-900">Overload &amp; SLA Risk Radar</p>
+                    <div className="flex gap-1">
+                      <Badge variant="danger" size="sm">
+                        {analysisResult.metrics.overloaded_staff_count || 0} overloaded
+                      </Badge>
+                      <Badge variant="default" size="sm">
+                        {analysisResult.metrics.underutilized_staff_count || 0} underutilized
+                      </Badge>
+                      <Badge variant="warning" size="sm">
+                        {analysisResult.metrics.sla_at_risk_task_count || 0} SLA at risk
+                      </Badge>
+                    </div>
+                  </div>
+                  {analysisResult.workload_radar?.length > 0 && (
+                    <div className="mt-2 grid gap-1 sm:grid-cols-2">
+                      {analysisResult.workload_radar.map((staff) => (
+                        <div key={staff.staff_id} className="flex items-center justify-between rounded bg-white/80 px-2 py-1.5 text-[10px]">
+                          <span className="font-medium text-slate-700">{staff.staff_name}</span>
+                          <span className="text-slate-500">
+                            Index {staff.workload_index} · {staff.open_tasks} open · {staff.overdue_tasks} overdue · {staff.blocked_tasks} blocked
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {analysisResult.sla_at_risk_tasks?.length > 0 && (
+                    <div className="mt-3 space-y-1">
+                      {analysisResult.sla_at_risk_tasks.slice(0, 5).map((task) => (
+                        <p key={task.task_id} className="text-[10px] text-rose-800">
+                          {task.overdue ? 'Overdue' : 'Due soon'} · {task.title} · due {formatDate(task.due_date)}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <div className="rounded-lg border border-teal-100 bg-teal-50/70 p-3">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-teal-800">Recommendation</p>
                   <p className="mt-1 text-xs leading-relaxed text-teal-950">{analysisResult.recommendation}</p>
-                  {analysisResult.ai_narrative && analysisResult.ai_narrative !== analysisResult.recommendation && (
+                  {analysisResult.ai_narrative && analysisResult.ai_mode === 'gemini_live' && (
                     <p className="mt-2 border-t border-teal-100 pt-2 text-xs leading-relaxed text-slate-600">{analysisResult.ai_narrative}</p>
                   )}
                 </div>
@@ -3912,65 +4404,129 @@ export const WorkforceTasks = () => {
         </section>
       )}
 
-      {isTourOpen && tourSteps[tourStepIndex] && (
-        <aside
-          role="dialog"
-          aria-modal="false"
-          aria-labelledby="workforce-tour-title"
-          className="fixed bottom-6 right-6 z-50 w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-teal-300 border-l-4 border-l-teal-600 bg-white shadow-2xl"
-        >
-          <div className="h-1.5 bg-teal-100">
-            <div
-              className="h-full bg-teal-600 transition-all duration-300"
-              style={{ width: `${((tourStepIndex + 1) / tourSteps.length) * 100}%` }}
+      <ConfirmActionModal
+        isOpen={Boolean(pendingConfirmation)}
+        onCancel={() => {
+          if (pendingConfirmation?.type === 'reassign') setIsReassignModalOpen(true);
+          setPendingConfirmation(null);
+        }}
+        onConfirm={confirmPendingAction}
+        title={
+          pendingConfirmation?.type === 'leave'
+            ? `${pendingConfirmation.decision} leave request?`
+            : pendingConfirmation?.type === 'complete'
+            ? 'Complete this task?'
+            : pendingConfirmation?.type === 'reopen'
+            ? 'Reopen completed task?'
+            : 'Approve task reassignment?'
+        }
+        description={
+          pendingConfirmation?.type === 'leave'
+            ? `${pendingConfirmation.leave.leave_type} · ${formatDate(pendingConfirmation.leave.start_date)} – ${formatDate(pendingConfirmation.leave.end_date)}`
+            : pendingConfirmation?.type === 'complete'
+            ? pendingConfirmation.task.title
+            : pendingConfirmation?.type === 'reopen'
+            ? 'A manager reason of at least five characters is required.'
+            : pendingConfirmation?.task?.title
+        }
+        confirmLabel={
+          pendingConfirmation?.type === 'leave'
+            ? pendingConfirmation.decision
+            : pendingConfirmation?.type === 'complete'
+            ? 'Complete Task'
+            : pendingConfirmation?.type === 'reopen'
+            ? 'Reopen Task'
+            : 'Confirm Reassignment'
+        }
+        variant={pendingConfirmation?.type === 'leave' && pendingConfirmation.decision === 'Approved' ? 'primary' : 'danger'}
+        loading={
+          Boolean(pendingConfirmation?.leave && reviewingLeaveId === pendingConfirmation.leave.leave_id)
+          || Boolean(pendingConfirmation?.task && updatingTaskIds.has(pendingConfirmation.task.task_id))
+          || isSavingReassignment
+        }
+        disabled={
+          pendingConfirmation?.type === 'reopen' && completionOutcomeNotes.trim().length < 5
+          || pendingConfirmation?.type === 'reassign' && !reassignEmployeeId
+        }
+      >
+        {pendingConfirmation?.type === 'leave' && pendingConfirmation.leave.coverage_warning && (
+          <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            <p className="font-bold">Branch coverage warning</p>
+            <p className="mt-1">{pendingConfirmation.leave.coverage_warning_message}</p>
+          </div>
+        )}
+        {pendingConfirmation?.type === 'complete' && (
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Outcome notes (optional)
+            <textarea
+              maxLength={1000}
+              rows={3}
+              value={completionOutcomeNotes}
+              onChange={(event) => setCompletionOutcomeNotes(event.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-normal"
+              placeholder="Record the task outcome or follow-up result"
             />
-          </div>
-          <div className="space-y-4 p-5">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-semibold text-slate-500">
-                Step {tourStepIndex + 1} of {tourSteps.length}
-              </span>
-              <Badge variant="primary" size="sm">{roleLabel}</Badge>
-            </div>
-            <Badge variant="default" size="sm">
-              Tab: {TOUR_TAB_LABELS[activeTourStep.tab] || TOUR_TAB_LABELS[activeTab] || 'Workforce Navigation'}
-            </Badge>
-            <div>
-              <h2 id="workforce-tour-title" className="text-base font-bold text-slate-900">
-                {tourSteps[tourStepIndex].title}
-              </h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-                {tourSteps[tourStepIndex].description}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
-              <Button type="button" variant="ghost" size="sm" onClick={markTourSeen}>
-                Skip Tour
-              </Button>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={tourStepIndex === 0}
-                  onClick={() => setTourStepIndex((step) => Math.max(0, step - 1))}
-                >
-                  <ChevronLeft className="mr-1 h-4 w-4" />
-                  Back
-                </Button>
-                {tourStepIndex === tourSteps.length - 1 ? (
-                  <Button type="button" size="sm" onClick={markTourSeen}>Finish</Button>
-                ) : (
-                  <Button type="button" size="sm" onClick={() => setTourStepIndex((step) => step + 1)}>
-                    Next
-                    <ChevronRight className="ml-1 h-4 w-4" />
-                  </Button>
-                )}
-              </div>
-            </div>
-          </div>
-        </aside>
-      )}
+          </label>
+        )}
+        {pendingConfirmation?.type === 'reopen' && (
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Manager reason *
+            <textarea
+              required
+              minLength={5}
+              maxLength={300}
+              rows={3}
+              value={completionOutcomeNotes}
+              onChange={(event) => setCompletionOutcomeNotes(event.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-normal"
+              placeholder="Why does this completed task need reopening?"
+            />
+          </label>
+        )}
+        {pendingConfirmation?.type === 'reassign' && (
+          <p className="text-xs text-slate-600">
+            Assign to {reassignEmployees.find((employee) => String(employee.id) === String(reassignEmployeeId))?.full_name || 'the selected staff member'}?
+            The reassignment request will be cleared after this approval.
+          </p>
+        )}
+      </ConfirmActionModal>
+
+      <Modal
+        isOpen={Boolean(taskTimeline)}
+        onClose={() => setTaskTimeline(null)}
+        title={`Task activity · ${taskTimeline?.task?.title || ''}`}
+        subtitle="Chronological, role-scoped activity trail."
+        maxWidth="max-w-2xl"
+      >
+        {taskTimeline?.loading ? (
+          <p className="py-8 text-center text-xs text-slate-500">Loading task activity…</p>
+        ) : taskTimelineError ? (
+          <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{taskTimelineError}</p>
+        ) : taskTimeline?.entries?.length ? (
+          <ol className="space-y-3">
+            {taskTimeline.entries.map((entry, index) => (
+              <li key={`${entry.created_at}-${index}`} className="border-l-2 border-teal-200 pl-3">
+                <p className="text-xs font-semibold text-slate-800">{entry.action.replace(/_/g, ' ')}</p>
+                <p className="mt-0.5 text-[10px] text-slate-500">
+                  {entry.role || 'System'} · {entry.created_at}
+                </p>
+                {entry.details && <p className="mt-1 text-xs text-slate-600">{entry.details}</p>}
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="py-8 text-center text-xs text-slate-500">No activity has been recorded for this task yet.</p>
+        )}
+      </Modal>
+
+      <GuidedTour
+        steps={tourSteps}
+        role={roleLabel}
+        userId={user?.id ?? user?.userId}
+        moduleKey="workforce"
+        onNavigate={handleTabChange}
+        replayKey={tourReplayKey}
+      />
     </div>
   );
 };

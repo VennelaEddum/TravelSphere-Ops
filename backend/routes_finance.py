@@ -664,6 +664,11 @@ def _create_recommendation_task(conn, recommendation, user):
     ).fetchone()
     if not branch or not manager:
         return None
+    recommendation_id = (
+        recommendation["recommendation_id"]
+        if "recommendation_id" in recommendation.keys()
+        else None
+    )
     return insert_task_record(
         conn,
         title=f"Review finance recommendation: {recommendation['title']}",
@@ -674,6 +679,7 @@ def _create_recommendation_task(conn, recommendation, user):
         franchise_id=branch["franchise_id"],
         due_date=(date.today() + timedelta(days=7)).isoformat(),
         priority=recommendation["priority"].title(),
+        source_recommendation_id=recommendation_id,
     )
 
 

@@ -332,7 +332,7 @@ def test_3_cross_branch_and_cross_franchise_isolation(isolated_client):
     assert ok_res.json()["leave"]["status"] == "Approved"
 
     repeat_res = client.put(f"/api/v1/workforce/leaves/{leave_id}/review", headers=mgr_mum, json={"decision": "Approved"})
-    assert repeat_res.status_code == 400
+    assert repeat_res.status_code == 409
 
 
 def test_4_input_validation_sql_injection_and_audit_trail(isolated_client):
@@ -345,7 +345,7 @@ def test_4_input_validation_sql_injection_and_audit_trail(isolated_client):
         headers=staff_mum,
         json={"leave_type": "Casual Leave", "start_date": "2026-12-20", "end_date": "2026-12-18", "reason": "Invalid range"},
     )
-    assert bad_dates.status_code == 400
+    assert bad_dates.status_code == 422
 
     valid_leave = client.post(
         "/api/v1/workforce/leaves",
@@ -358,7 +358,7 @@ def test_4_input_validation_sql_injection_and_audit_trail(isolated_client):
     assert sqli_status.status_code == 200
     assert sqli_status.json()["leaves"] == []
 
-    assert client.post("/api/v1/workforce/attendance/punch", headers=staff_mum, json={"action": "punch_out"}).status_code == 400
+    assert client.post("/api/v1/workforce/attendance/punch", headers=staff_mum, json={"action": "punch_out"}).status_code == 409
     assert client.post("/api/v1/workforce/attendance/punch", headers=staff_mum, json={"action": "punch_in"}).status_code == 200
     assert client.post("/api/v1/workforce/attendance/punch", headers=staff_mum, json={"action": "punch_out"}).status_code == 200
 
@@ -537,8 +537,7 @@ def test_staff_task_status_transitions_and_blocker_audit(isolated_client):
         headers=staff_mum,
         json={"status": "Pending"},
     )
-    assert reopened.status_code == 200
-    assert reopened.json()["completed_at"] is None
+    assert reopened.status_code == 409
 
     conn = get_conn()
     blocked_notification = conn.execute(
@@ -725,6 +724,12 @@ def test_reassignment_request_is_persisted_exposed_and_cleared(isolated_client):
         json={"reason": "This request should clear on completion"},
     )
     assert new_request.status_code == 200, new_request.text
+    started = client.put(
+        f"/api/v1/workforce/tasks/{task_id}",
+        headers=mgr_mum,
+        json={"status": "In Progress"},
+    )
+    assert started.status_code == 200, started.text
     completed = client.put(
         f"/api/v1/workforce/tasks/{task_id}",
         headers=mgr_mum,

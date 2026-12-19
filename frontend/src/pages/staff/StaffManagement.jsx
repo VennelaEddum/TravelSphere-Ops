@@ -9,6 +9,7 @@ import {
   Clock,
   Edit,
   Eye,
+  EyeOff,
   Filter,
   Mail,
   Phone,
@@ -22,6 +23,7 @@ import { MetricCard } from '../../components/common/MetricCard';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
+import { ConfirmActionModal } from '../../components/common/ConfirmActionModal';
 import { Drawer } from '../../components/common/Drawer';
 import { EmptyState } from '../../components/common/EmptyState';
 import api from '../../api/client';
@@ -53,8 +55,29 @@ const createEmptyForm = (branchId = '') => ({
   department: 'Operations',
   branch_id: branchId ? String(branchId) : '',
   phone: '',
-  shift_timing: '09:30 AM - 06:30 PM'
+  shift_timing: '09:30 AM - 06:30 PM',
+  employee_code: '',
+  password: '',
+  confirm_password: '',
+  work_capabilities: {
+    claim_unassigned_pool: true,
+    handle_urgent_vip_escalations: false,
+    execute_branch_audit_checklists: false
+  }
 });
+
+const normalizeStaffPhone = (value) => String(value || '').replace(/[\s-]/g, '');
+const fullNamePattern = /^[A-Za-z][A-Za-z\s.'-]{1,79}$/;
+const indianPhonePattern = /^[6-9]\d{9}$/;
+const e164PhonePattern = /^\+[1-9]\d{9,14}$/;
+const employeeCodePattern = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+
+const getPasswordChecks = (password) => [
+  password.length >= 8,
+  /[A-Z]/.test(password) && /[a-z]/.test(password),
+  /\d/.test(password),
+  /[^A-Za-z0-9\s]/.test(password) && !/\s/.test(password)
+];
 
 export const StaffManagement = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -84,7 +107,12 @@ export const StaffManagement = () => {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState(null);
+  const [confirmingDeactivation, setConfirmingDeactivation] = useState(null);
   const [formData, setFormData] = useState(createEmptyForm());
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [showPassword, setShowPassword] = useState(false);
+  const [onboardingPass, setOnboardingPass] = useState(null);
+  const [copyError, setCopyError] = useState('');
 
   const loadStaff = useCallback(async () => {
     setLoading(true);
@@ -239,35 +267,93 @@ export const StaffManagement = () => {
       : '';
     setFormData(createEmptyForm(branchId));
     setFormError('');
+    setFieldErrors({});
     setNotice('');
+    setShowPassword(false);
     setIsAddOpen(true);
+  };
+
+  const validateAddForm = () => {
+    const errors = {};
+    const name = formData.full_name.trim();
+    const email = formData.email.trim();
+    const phone = normalizeStaffPhone(formData.phone);
+    const passwordChecks = getPasswordChecks(formData.password);
+
+    if (!fullNamePattern.test(name)) {
+      errors.full_name = 'Enter 2-80 letters; names may include spaces, periods, apostrophes, or hyphens.';
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      errors.email = 'Enter a valid email address.';
+    }
+    if (phone && !indianPhonePattern.test(phone) && !e164PhonePattern.test(phone)) {
+      errors.phone = 'Use a 10-digit Indian mobile number or an E.164 number.';
+    }
+    if (formData.employee_code.trim() && !employeeCodePattern.test(formData.employee_code.trim())) {
+      errors.employee_code = 'Use only letters, numbers, and hyphens.';
+    }
+    if (formData.password && passwordChecks.some((check) => !check)) {
+      errors.password = 'Use 8+ characters with uppercase, lowercase, a digit, a symbol, and no spaces.';
+    }
+    if (formData.password !== formData.confirm_password) {
+      errors.confirm_password = 'Passwords do not match.';
+    }
+    setFieldErrors(errors);
+    return Object.keys(errors).length === 0;
   };
 
   const handleSaveAdd = async (event) => {
     event.preventDefault();
     setFormError('');
     setNotice('');
+    if (!validateAddForm()) return;
     setSaving(true);
     try {
       const response = await api.post('/workforce/staff', {
         full_name: formData.full_name.trim(),
-        email: formData.email.trim(),
+        email: formData.email.trim().toLowerCase(),
         title: formData.title.trim(),
         department: formData.department.trim(),
         branch_id: Number(formData.branch_id),
-        phone: formData.phone.trim() || null,
-        shift_timing: formData.shift_timing.trim()
+        phone: normalizeStaffPhone(formData.phone) || null,
+        shift_timing: formData.shift_timing.trim(),
+        employee_code: formData.employee_code.trim() || null,
+        password: formData.password || null,
+        work_capabilities: formData.work_capabilities
       });
       setIsAddOpen(false);
-      const passwordMessage = response.data?.temporaryPassword
-        ? ` Temporary password (share securely): ${response.data.temporaryPassword}`
-        : '';
-      setNotice(`${response.data?.message || 'Staff account created.'}${passwordMessage}`);
+      if (!formData.password && response.data?.temporaryPassword && response.data?.inviteUrl) {
+        setOnboardingPass({
+          fullName: formData.full_name.trim(),
+          email: formData.email.trim().toLowerCase(),
+          temporaryPassword: response.data.temporaryPassword,
+          inviteUrl: `${window.location.origin}${response.data.inviteUrl}`
+        });
+      } else {
+        setNotice(response.data?.message || 'Staff account created.');
+      }
       await loadStaff();
     } catch (requestError) {
       setFormError(getApiErrorMessage(requestError, 'Could not create the staff account.'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const copyOnboardingDetails = async () => {
+    if (!onboardingPass) return;
+    const details = [
+      `TravelSphere staff onboarding for ${onboardingPass.fullName}`,
+      `Email: ${onboardingPass.email}`,
+      `Setup link: ${onboardingPass.inviteUrl}`,
+      `Temporary password: ${onboardingPass.temporaryPassword}`,
+      'Simulated in-app — no external email sent'
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(details);
+      setCopyError('');
+    } catch {
+      setCopyError('Clipboard access is unavailable. Copy the details manually.');
     }
   };
 
@@ -314,6 +400,14 @@ export const StaffManagement = () => {
 
   const handleToggleActive = async (staff) => {
     if (!canManageStaff || getSystemRoleLabel(staff.role) !== 'Staff') return;
+    if (isRecordActive(staff)) {
+      setConfirmingDeactivation(staff);
+      return;
+    }
+    return updateStaffActive(staff);
+  };
+
+  const updateStaffActive = async (staff) => {
     setError('');
     setNotice('');
     setUpdatingUserId(staff.id);
@@ -550,11 +644,13 @@ export const StaffManagement = () => {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               Full Name *
-              <input required minLength={2} maxLength={120} value={formData.full_name} onChange={(event) => updateFormField('full_name', event.target.value)} placeholder="e.g. Anand Kadam" className={sharedInputClass} />
+              <input required minLength={2} maxLength={80} pattern="[A-Za-z][A-Za-z .'-]{1,79}" value={formData.full_name} onChange={(event) => updateFormField('full_name', event.target.value)} placeholder="e.g. Anand Kadam" className={sharedInputClass} aria-invalid={Boolean(fieldErrors.full_name)} />
+              {fieldErrors.full_name && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.full_name}</span>}
             </label>
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               Email *
-              <input required type="email" maxLength={150} value={formData.email} onChange={(event) => updateFormField('email', event.target.value)} placeholder="employee@example.com" className={sharedInputClass} />
+              <input required type="email" maxLength={150} value={formData.email} onChange={(event) => updateFormField('email', event.target.value)} placeholder="employee@example.com" className={sharedInputClass} aria-invalid={Boolean(fieldErrors.email)} />
+              {fieldErrors.email && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.email}</span>}
             </label>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -578,15 +674,115 @@ export const StaffManagement = () => {
             </label>
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               Phone Number
-              <input type="tel" maxLength={30} value={formData.phone} onChange={(event) => updateFormField('phone', event.target.value)} placeholder="+91 99000 00000" className={sharedInputClass} />
+              <input type="tel" maxLength={30} value={formData.phone} onChange={(event) => updateFormField('phone', event.target.value)} placeholder="+91 99000 00000" className={sharedInputClass} aria-invalid={Boolean(fieldErrors.phone)} />
+              {fieldErrors.phone && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.phone}</span>}
             </label>
           </div>
+          <label className="block space-y-1 text-xs font-semibold text-slate-700">
+            Employee code (optional)
+            <input maxLength={40} value={formData.employee_code} onChange={(event) => updateFormField('employee_code', event.target.value)} placeholder="e.g. MUM-104" className={sharedInputClass} aria-invalid={Boolean(fieldErrors.employee_code)} />
+            {fieldErrors.employee_code && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.employee_code}</span>}
+          </label>
           <label className="block space-y-1 text-xs font-semibold text-slate-700">
             Shift Timing
             <input maxLength={80} value={formData.shift_timing} onChange={(event) => updateFormField('shift_timing', event.target.value)} className={sharedInputClass} />
           </label>
-          <p className="text-[11px] text-slate-500">If no password is supplied, the backend generates a one-time temporary password.</p>
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <p className="text-xs font-bold text-slate-800">Operational capabilities</p>
+            <p className="text-[10px] text-slate-500">Work tags only; these do not grant RBAC permissions.</p>
+            {[
+              ['claim_unassigned_pool', 'Claim Unassigned Pool'],
+              ['handle_urgent_vip_escalations', 'Handle Urgent/VIP Escalations'],
+              ['execute_branch_audit_checklists', 'Execute Branch Audit Checklists']
+            ].map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2 text-[11px] font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={Boolean(formData.work_capabilities[key])}
+                  onChange={(event) => setFormData((current) => ({
+                    ...current,
+                    work_capabilities: { ...current.work_capabilities, [key]: event.target.checked }
+                  }))}
+                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          <div className="space-y-2">
+            <label className="block space-y-1 text-xs font-semibold text-slate-700">
+              Password (optional)
+              <div className="flex gap-2">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  maxLength={72}
+                  value={formData.password}
+                  onChange={(event) => updateFormField('password', event.target.value)}
+                  className={sharedInputClass}
+                  aria-invalid={Boolean(fieldErrors.password)}
+                />
+                <Button type="button" variant="secondary" size="sm" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((shown) => !shown)}>
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </Button>
+              </div>
+              {fieldErrors.password && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.password}</span>}
+            </label>
+            {formData.password && (
+              <>
+                <div className="grid grid-cols-4 gap-1" aria-label="Password strength meter">
+                  {getPasswordChecks(formData.password).map((passed, index) => (
+                    <span key={index} className={`h-1.5 rounded-full ${passed ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                  ))}
+                </div>
+                <label className="block space-y-1 text-xs font-semibold text-slate-700">
+                  Confirm password
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={formData.confirm_password}
+                    onChange={(event) => updateFormField('confirm_password', event.target.value)}
+                    className={sharedInputClass}
+                    aria-invalid={Boolean(fieldErrors.confirm_password)}
+                  />
+                  {fieldErrors.confirm_password && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.confirm_password}</span>}
+                </label>
+              </>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-500">Leave password blank to generate a one-time onboarding pass.</p>
         </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(onboardingPass)}
+        onClose={() => {
+          setOnboardingPass(null);
+          setCopyError('');
+        }}
+        title="Staff Onboarding Pass"
+        subtitle="Share these setup details securely with the new staff member."
+        footer={
+          <>
+            <Button type="button" variant="secondary" size="sm" onClick={() => setOnboardingPass(null)}>Close</Button>
+            <Button type="button" size="sm" onClick={copyOnboardingDetails}>Copy Onboarding Details</Button>
+          </>
+        }
+      >
+        {onboardingPass && (
+          <div className="space-y-3 text-xs">
+            <p className="font-semibold text-slate-900">{onboardingPass.fullName}</p>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p><span className="font-semibold">Email:</span> {onboardingPass.email}</p>
+              <p className="mt-2 break-all"><span className="font-semibold">Setup link:</span> {onboardingPass.inviteUrl}</p>
+              <p className="mt-2 font-mono"><span className="font-sans font-semibold">Temporary password:</span> {onboardingPass.temporaryPassword}</p>
+            </div>
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              Simulated in-app — no external email sent
+            </p>
+            {copyError && <p role="alert" className="text-rose-700">{copyError}</p>}
+          </div>
+        )}
       </Modal>
 
       <Modal
@@ -664,6 +860,18 @@ export const StaffManagement = () => {
           </div>
         )}
       </Drawer>
+      <ConfirmActionModal
+        isOpen={Boolean(confirmingDeactivation)}
+        onCancel={() => setConfirmingDeactivation(null)}
+        onConfirm={async () => {
+          const staff = confirmingDeactivation;
+          setConfirmingDeactivation(null);
+          if (staff) await updateStaffActive(staff);
+        }}
+        title="Deactivate staff account?"
+        description={`This will deactivate ${confirmingDeactivation?.full_name || 'this staff member'} and prevent sign-in.`}
+        confirmLabel="Deactivate"
+      />
     </div>
   );
 };

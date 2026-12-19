@@ -121,12 +121,13 @@ def _get_or_create_staff(conn, branches, demo_staff_hash):
         conn.execute(
             """
             INSERT OR IGNORE INTO staff_profiles
-                (user_id, employee_code, department, shift_timing, leave_balance, productivity_score)
-            VALUES (?, ?, ?, '09:30 AM - 06:30 PM', ?, 85)
+                (user_id, employee_code, franchise_id, department, shift_timing, leave_balance, productivity_score)
+            VALUES (?, ?, ?, ?, '09:30 AM - 06:30 PM', ?, 85)
             """,
             (
                 user_id,
                 f"EMP-{int(user_id):03d}",
+                branch["franchise_id"],
                 spec["department"],
                 spec["leave_balance"],
             ),
@@ -390,26 +391,49 @@ def _seed_attendance(conn, today):
     for worker in workers:
         for day_index, workday in enumerate(workdays):
             work_date = workday.isoformat()
-            exists = conn.execute(
-                "SELECT 1 FROM attendance_logs WHERE user_id = ? AND work_date = ?",
+            status = ("Present", "Late", "Half Day", "Absent", "On Leave")[day_index % 5]
+            punch_in = None
+            punch_out = None
+            if status == "Present":
+                punch_in = time(9, 25).strftime("%H:%M:%S")
+                punch_out = time(17, 45).strftime("%H:%M:%S")
+            elif status == "Late":
+                punch_in = time(10, 5).strftime("%H:%M:%S")
+                punch_out = time(18, 5).strftime("%H:%M:%S")
+            elif status == "Half Day":
+                punch_in = time(9, 30).strftime("%H:%M:%S")
+                punch_out = time(12, 45).strftime("%H:%M:%S")
+            punch_in_sql = punch_in or "09:30:00"
+            existing = conn.execute(
+                "SELECT attendance_id FROM attendance_logs WHERE user_id = ? AND work_date = ?",
                 (worker["id"], work_date),
             ).fetchone()
-            if exists:
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE attendance_logs
+                    SET franchise_id = ?, branch_id = ?, shift_timing = ?,
+                        punch_in = ?, punch_out = ?, status = ?
+                    WHERE attendance_id = ?
+                    """,
+                    (
+                        worker["franchise_id"],
+                        worker["branch_id"],
+                        worker["shift_timing"] or "09:30 AM - 06:30 PM",
+                        punch_in,
+                        punch_out,
+                        status,
+                        existing["attendance_id"],
+                    ),
+                )
+                inserted += 1
                 continue
-
-            punch_in_minute = 5 + ((int(worker["id"]) * 7 + day_index * 3) % 31)
-            punch_out_total = 17 * 60 + 45 + ((int(worker["id"]) + day_index * 5) % 31)
-            punch_in = time(9, punch_in_minute).strftime("%I:%M %p")
-            punch_out = time(
-                punch_out_total // 60, punch_out_total % 60
-            ).strftime("%I:%M %p")
-            punch_in_sql = datetime.strptime(punch_in, "%I:%M %p").strftime("%H:%M:%S")
             conn.execute(
                 """
                 INSERT INTO attendance_logs
                     (user_id, franchise_id, branch_id, work_date, shift_timing,
                      punch_in, punch_out, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Checked Out', ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     worker["id"],
@@ -419,11 +443,105 @@ def _seed_attendance(conn, today):
                     worker["shift_timing"] or "09:30 AM - 06:30 PM",
                     punch_in,
                     punch_out,
+                    status,
                     f"{work_date} {punch_in_sql}",
                 ),
             )
             inserted += 1
     return inserted
+
+
+def _seed_finance_targets(conn, today, branch_rows):
+    inserted_performance = 0
+    for offset in range(29, -1, -1):
+        work_date = (today - timedelta(days=offset)).isoformat()
+        for branch in branch_rows:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO performance_records
+                    (branch_id, record_date, revenue, target, bookings, cancellations)
+                VALUES (?, ?, ?, ?, ?, 0)
+                """,
+                (
+                    branch["branch_id"],
+                    work_date,
+                    85000 + (int(branch["branch_id"]) * 2500) + ((29 - offset) * 375),
+                    100000 + (int(branch["branch_id"]) * 1000),
+                    8 + ((int(branch["branch_id"]) + offset) % 9),
+                ),
+            )
+            inserted_performance += cursor.rowcount
+
+    daily_target_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_targets'"
+    ).fetchone()
+    if not daily_target_exists:
+        return inserted_performance, 0
+
+    columns = conn.execute("PRAGMA table_info(daily_targets)").fetchall()
+    column_names = {row["name"] for row in columns}
+    date_column = next(
+        (name for name in ("target_date", "record_date", "work_date", "date") if name in column_names),
+        None,
+    )
+    if "branch_id" not in column_names or date_column is None:
+        return inserted_performance, 0
+
+    aliases = {
+        "target": 100000,
+        "target_amount": 100000,
+        "target_revenue": 100000,
+        "revenue_target": 100000,
+        "daily_target": 100000,
+        "target_bookings": 12,
+        "bookings_target": 12,
+        "booking_target": 12,
+    }
+    values_by_column = {"branch_id": None, date_column: None}
+    for column in columns:
+        name = column["name"]
+        if name in aliases:
+            values_by_column[name] = aliases[name]
+        elif name == "created_at":
+            values_by_column[name] = datetime.now().isoformat()
+    insertable_columns = list(values_by_column)
+    if any(
+        column["notnull"]
+        and column["dflt_value"] is None
+        and column["name"] not in insertable_columns
+        and not column["pk"]
+        for column in columns
+    ):
+        return inserted_performance, 0
+
+    quoted_columns = ", ".join(f'"{column}"' for column in insertable_columns)
+    placeholders = ", ".join("?" for _ in insertable_columns)
+    inserted_daily = 0
+    for offset in range(29, -1, -1):
+        work_date = (today - timedelta(days=offset)).isoformat()
+        for branch in branch_rows:
+            exists = conn.execute(
+                f'SELECT 1 FROM daily_targets WHERE branch_id = ? AND "{date_column}" = ? LIMIT 1',
+                (branch["branch_id"], work_date),
+            ).fetchone()
+            if exists:
+                continue
+            values = []
+            for column in insertable_columns:
+                if column == "branch_id":
+                    values.append(branch["branch_id"])
+                elif column == date_column:
+                    values.append(work_date)
+                elif column == "created_at":
+                    values.append(datetime.now().isoformat())
+                else:
+                    values.append(values_by_column[column])
+            cursor = conn.execute(
+                f"INSERT OR IGNORE INTO daily_targets ({quoted_columns}) VALUES ({placeholders})",
+                values,
+            )
+            inserted_daily += cursor.rowcount
+    return inserted_performance, inserted_daily
 
 
 def _seed_leaves(conn, today, branches, user_ids):
@@ -554,12 +672,15 @@ def run_seed():
         task_count = _seed_tasks(conn, today, branches, user_ids)
         attendance_count = _seed_attendance(conn, today)
         leave_count = _seed_leaves(conn, today, branches, user_ids)
+        performance_count, daily_target_count = _seed_finance_targets(conn, today, branch_rows)
         conn.commit()
         return {
             "new_staff": new_staff,
             "tasks_added": task_count,
             "attendance_added": attendance_count,
             "leaves_added": leave_count,
+            "performance_records_added": performance_count,
+            "daily_targets_added": daily_target_count,
         }
     except Exception:
         conn.rollback()
