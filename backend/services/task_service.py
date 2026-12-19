@@ -20,17 +20,6 @@ def insert_task_record(
     checklist_run_id: Optional[int] = None,
     checklist_category: Optional[str] = None,
 ) -> int:
-    columns = [
-        "title",
-        "description",
-        "assigned_to",
-        "assigned_by",
-        "branch_id",
-        "franchise_id",
-        "due_date",
-        "priority",
-        "status",
-    ]
     values = [
         title,
         description,
@@ -41,34 +30,25 @@ def insert_task_record(
         due_date,
         priority,
         status,
+        source_recommendation_id,
+        checklist_run_id,
+        checklist_category,
+        created_at,
     ]
-    placeholders = ["?"] * len(values)
-
-    if source_recommendation_id is not None:
-        columns.append("source_recommendation_id")
-        values.append(source_recommendation_id)
-        placeholders.append("?")
-    if checklist_run_id is not None:
-        columns.append("checklist_run_id")
-        values.append(checklist_run_id)
-        placeholders.append("?")
-    if checklist_category is not None:
-        columns.append("checklist_category")
-        values.append(checklist_category)
-        placeholders.append("?")
-
-    if created_at is not None:
-        columns.append("created_at")
-        values.append(created_at)
-        placeholders.append("?")
-
-    if update_timestamp:
-        columns.append("updated_at")
-        placeholders.append("CURRENT_TIMESTAMP")
-
-    sql = (
-        f"INSERT INTO tasks ({', '.join(columns)}) "
-        f"VALUES ({', '.join(placeholders)})"
+    cursor = conn.execute(
+        """
+        INSERT INTO tasks (
+            title, description, assigned_to, assigned_by, branch_id, franchise_id,
+            due_date, priority, status, source_recommendation_id, checklist_run_id,
+            checklist_category, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+        """,
+        values,
     )
-    cursor = conn.execute(sql, values)
+    if update_timestamp:
+        conn.execute(
+            "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP WHERE task_id = ?",
+            (cursor.lastrowid,),
+        )
     return int(cursor.lastrowid)

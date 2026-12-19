@@ -2,17 +2,10 @@ import json
 import os
 import re
 import sqlite3
-import urllib.request
 from datetime import date, timedelta
 from typing import Any, Dict, Optional
 
-
-def _scope_clause(branch_id: Optional[int], franchise_id: Optional[int], prefix: str = ""):
-    if branch_id is not None:
-        return f"{prefix}branch_id = ?", [branch_id]
-    if franchise_id is not None:
-        return f"{prefix}franchise_id = ?", [franchise_id]
-    return "1 = 1", []
+import httpx
 
 
 def _redact_contact_details(value: Any) -> str:
@@ -285,26 +278,24 @@ def analyze_branch_workload(
     question: Optional[str] = None,
     scope_label: Optional[str] = None,
 ) -> Dict[str, Any]:
-    staff_scope, staff_params = _scope_clause(branch_id, franchise_id, "u.")
+    scope_params = (branch_id, branch_id, franchise_id, franchise_id)
     staff_row = conn.execute(
-        f"""
+        """
         SELECT COUNT(*) AS active_staff
         FROM users u
-        WHERE {staff_scope}
+        WHERE (? IS NULL OR u.branch_id = ?)
+          AND (? IS NULL OR u.franchise_id = ?)
           AND COALESCE(u.is_active, 1) = 1
           AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) IN ('staff', 'branch manager')
         """,
-        staff_params,
+        scope_params,
     ).fetchone()
     active_staff = int(staff_row["active_staff"] if staff_row else 0)
 
-    scope_sql, scope_params = _scope_clause(branch_id, franchise_id)
     today_key = date.today().isoformat()
     start_key = (date.today() - timedelta(days=29)).isoformat()
-    leave_scope, leave_params = _scope_clause(branch_id, franchise_id)
-    pending_leave_scope, pending_leave_params = _scope_clause(branch_id, franchise_id, "lr.")
     leave_row = conn.execute(
-        f"""
+        """
         SELECT
             SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END) AS pending,
             SUM(CASE WHEN status = 'Approved'
@@ -312,9 +303,10 @@ def analyze_branch_workload(
             SUM(CASE WHEN status = 'Approved'
                       AND start_date <= ? AND end_date >= ? THEN 1 ELSE 0 END) AS approved
         FROM leave_requests
-        WHERE {leave_scope}
+        WHERE (? IS NULL OR branch_id = ?)
+          AND (? IS NULL OR franchise_id = ?)
         """,
-        [today_key, today_key, today_key, start_key, *leave_params],
+        [today_key, today_key, today_key, start_key, *scope_params],
     ).fetchone()
     pending_leaves = int(leave_row["pending"] or 0)
     on_leave_count = int(leave_row["on_leave"] or 0)
@@ -322,7 +314,7 @@ def analyze_branch_workload(
     available_staff = max(0, active_staff - on_leave_count)
 
     task_row = conn.execute(
-        f"""
+        """
         SELECT
             COUNT(CASE WHEN LOWER(COALESCE(status, '')) != 'completed' THEN 1 END) AS open_count,
             COUNT(CASE WHEN LOWER(COALESCE(status, '')) != 'completed'
@@ -333,7 +325,8 @@ def analyze_branch_workload(
             COUNT(CASE WHEN LOWER(COALESCE(status, '')) != 'completed'
                         AND COALESCE(reassignment_requested, 0) = 1 THEN 1 END) AS reassignment_count
         FROM tasks
-        WHERE {scope_sql}
+        WHERE (? IS NULL OR branch_id = ?)
+          AND (? IS NULL OR franchise_id = ?)
         """,
         scope_params,
     ).fetchone()
@@ -346,21 +339,21 @@ def analyze_branch_workload(
         "sla_due_soon": 0,
     }
 
-    booking_scope, booking_params = _scope_clause(branch_id, franchise_id)
     booking_row = conn.execute(
-        f"""
+        """
         SELECT COUNT(*) AS cnt FROM bookings
-        WHERE {booking_scope}
+        WHERE (? IS NULL OR branch_id = ?)
+          AND (? IS NULL OR franchise_id = ?)
           AND LOWER(COALESCE(status, '')) = 'confirmed'
         """,
-        booking_params,
+        scope_params,
     ).fetchone()
     active_bookings = int(booking_row["cnt"] or 0)
 
     staff_rows = conn.execute(
-        f"""
+        """
         SELECT u.id, u.full_name, u.title,
-               COALESCE(sp.work_capabilities, '{{}}') AS work_capabilities,
+               COALESCE(sp.work_capabilities, '{}') AS work_capabilities,
                SUM(CASE WHEN LOWER(COALESCE(t.status, '')) != 'completed'
                         THEN 1 ELSE 0 END) AS open_tasks,
                SUM(CASE WHEN LOWER(COALESCE(t.status, '')) != 'completed'
@@ -371,23 +364,25 @@ def analyze_branch_workload(
         FROM users u
         LEFT JOIN staff_profiles sp ON sp.user_id = u.id
         LEFT JOIN tasks t ON t.assigned_to = u.id AND t.branch_id = u.branch_id
-        WHERE {staff_scope}
+        WHERE (? IS NULL OR u.branch_id = ?)
+          AND (? IS NULL OR u.franchise_id = ?)
           AND COALESCE(u.is_active, 1) = 1
           AND LOWER(COALESCE(u.role, '')) = 'staff'
         GROUP BY u.id
         ORDER BY u.id
         """,
-        staff_params,
+        scope_params,
     ).fetchall()
     workload_radar = []
     employee_names = [
         str(row["full_name"]).strip()
         for row in conn.execute(
-            f"""
+            """
             SELECT full_name FROM users u
-            WHERE {staff_scope}
+            WHERE (? IS NULL OR u.branch_id = ?)
+              AND (? IS NULL OR u.franchise_id = ?)
             """,
-            staff_params,
+            scope_params,
         ).fetchall()
         if row["full_name"]
     ]
@@ -421,19 +416,19 @@ def analyze_branch_workload(
         )
 
     tomorrow_key = (date.today() + timedelta(days=1)).isoformat()
-    task_join_scope, task_join_params = _scope_clause(branch_id, franchise_id, "t.")
     task_rows = conn.execute(
-        f"""
+        """
         SELECT t.task_id, t.title, t.due_date, t.status, t.priority, t.blocked_reason,
                t.assigned_to, COALESCE(u.full_name, 'Unassigned') AS assignee_name,
                COALESCE(t.reassignment_requested, 0) AS reassignment_requested
         FROM tasks t
         LEFT JOIN users u ON u.id = t.assigned_to
         WHERE LOWER(COALESCE(t.status, '')) != 'completed'
-          AND {task_join_scope}
+          AND (? IS NULL OR t.branch_id = ?)
+          AND (? IS NULL OR t.franchise_id = ?)
         ORDER BY CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date, t.task_id
         """,
-        task_join_params,
+        scope_params,
     ).fetchall()
     risk_tasks = []
     for row in task_rows:
@@ -456,10 +451,11 @@ def analyze_branch_workload(
             risk_tasks.append(task)
     task_counts["sla_due_soon"] = sum(1 for task in risk_tasks if task["due_soon"])
     priority_rows = conn.execute(
-        f"""
+        """
         SELECT COALESCE(priority, 'Medium') AS priority, COUNT(*) AS cnt
         FROM tasks
-        WHERE {scope_sql}
+        WHERE (? IS NULL OR branch_id = ?)
+          AND (? IS NULL OR franchise_id = ?)
         GROUP BY COALESCE(priority, 'Medium')
         ORDER BY COALESCE(priority, 'Medium')
         """,
@@ -467,15 +463,16 @@ def analyze_branch_workload(
     ).fetchall()
     priority_counts = {str(row["priority"]): int(row["cnt"] or 0) for row in priority_rows}
 
-    attendance_scope, attendance_params = _scope_clause(branch_id, franchise_id, "al.")
     attendance_rows = conn.execute(
-        f"""
+        """
         SELECT LOWER(al.status) AS status, COUNT(*) AS cnt
         FROM attendance_logs al
-        WHERE {attendance_scope} AND al.work_date BETWEEN ? AND ?
+        WHERE (? IS NULL OR al.branch_id = ?)
+          AND (? IS NULL OR al.franchise_id = ?)
+          AND al.work_date BETWEEN ? AND ?
         GROUP BY LOWER(al.status)
         """,
-        [*attendance_params, start_key, today_key],
+        [*scope_params, start_key, today_key],
     ).fetchall()
     attendance_counts = {
         "present": 0,
@@ -494,13 +491,15 @@ def analyze_branch_workload(
     attendance_7d_counts = {status: 0 for status in attendance_counts}
     attendance_7d_start = (date.today() - timedelta(days=6)).isoformat()
     attendance_7d_rows = conn.execute(
-        f"""
+        """
         SELECT LOWER(al.status) AS status, COUNT(*) AS cnt
         FROM attendance_logs al
-        WHERE {attendance_scope} AND al.work_date BETWEEN ? AND ?
+        WHERE (? IS NULL OR al.branch_id = ?)
+          AND (? IS NULL OR al.franchise_id = ?)
+          AND al.work_date BETWEEN ? AND ?
         GROUP BY LOWER(al.status)
         """,
-        [*attendance_params, attendance_7d_start, today_key],
+        [*scope_params, attendance_7d_start, today_key],
     ).fetchall()
     for row in attendance_7d_rows:
         status = row["status"]
@@ -510,18 +509,20 @@ def analyze_branch_workload(
             attendance_7d_counts[status] = int(row["cnt"] or 0)
 
     repeated_attendance_rows = conn.execute(
-        f"""
+        """
         SELECT u.full_name,
                SUM(CASE WHEN LOWER(al.status) = 'late' THEN 1 ELSE 0 END) AS late_count,
                SUM(CASE WHEN LOWER(al.status) = 'absent' THEN 1 ELSE 0 END) AS absent_count
         FROM attendance_logs al
         JOIN users u ON u.id = al.user_id
-        WHERE {attendance_scope} AND al.work_date BETWEEN ? AND ?
+        WHERE (? IS NULL OR al.branch_id = ?)
+          AND (? IS NULL OR al.franchise_id = ?)
+          AND al.work_date BETWEEN ? AND ?
         GROUP BY u.id
         HAVING late_count > 1 OR absent_count > 1
         ORDER BY late_count + absent_count DESC, u.full_name
         """,
-        [*attendance_params, start_key, today_key],
+        [*scope_params, start_key, today_key],
     ).fetchall()
     repeated_attendance = [
         {
@@ -532,18 +533,19 @@ def analyze_branch_workload(
         for row in repeated_attendance_rows
     ]
 
-    checklist_scope, checklist_params = _scope_clause(branch_id, franchise_id, "t.")
     checklist_row = conn.execute(
-        f"""
+        """
         SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN LOWER(t.status) = 'completed' THEN 1 ELSE 0 END) AS completed,
             SUM(CASE WHEN LOWER(t.status) != 'completed'
                       AND date(t.due_date) < date('now') THEN 1 ELSE 0 END) AS overdue
         FROM tasks t
-        WHERE t.checklist_run_id IS NOT NULL AND {checklist_scope}
+        WHERE t.checklist_run_id IS NOT NULL
+          AND (? IS NULL OR t.branch_id = ?)
+          AND (? IS NULL OR t.franchise_id = ?)
         """,
-        checklist_params,
+        scope_params,
     ).fetchone()
     checklist_counts = {
         "completed": int(checklist_row["completed"] or 0),
@@ -552,26 +554,30 @@ def analyze_branch_workload(
     }
 
     pending_leave_rows = conn.execute(
-        f"""
+        """
         SELECT lr.leave_id, lr.user_id, lr.branch_id, lr.start_date, lr.end_date,
                u.full_name AS staff_name, COALESCE(b.branch_name, u.branch_name) AS branch_name
         FROM leave_requests lr
         JOIN users u ON u.id = lr.user_id
         LEFT JOIN branches b ON b.branch_id = lr.branch_id
-        WHERE {pending_leave_scope} AND LOWER(lr.status) = 'pending'
+        WHERE (? IS NULL OR lr.branch_id = ?)
+          AND (? IS NULL OR lr.franchise_id = ?)
+          AND LOWER(lr.status) = 'pending'
         ORDER BY lr.start_date, lr.leave_id
         """,
-        pending_leave_params,
+        scope_params,
     ).fetchall()
     coverage_staff_rows = conn.execute(
-        f"""
+        """
         SELECT u.branch_id, COUNT(*) AS staff_count
         FROM users u
-        WHERE {staff_scope} AND COALESCE(u.is_active, 1) = 1
+        WHERE (? IS NULL OR u.branch_id = ?)
+          AND (? IS NULL OR u.franchise_id = ?)
+          AND COALESCE(u.is_active, 1) = 1
           AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) IN ('staff', 'branch manager')
         GROUP BY u.branch_id
         """,
-        staff_params,
+        scope_params,
     ).fetchall()
     coverage_staff = {
         int(row["branch_id"]): int(row["staff_count"])
@@ -634,13 +640,15 @@ def analyze_branch_workload(
         )
 
     on_leave_today_rows = conn.execute(
-        f"""
+        """
         SELECT DISTINCT lr.user_id
         FROM leave_requests lr
-        WHERE {leave_scope} AND LOWER(lr.status) = 'approved'
+        WHERE (? IS NULL OR lr.branch_id = ?)
+          AND (? IS NULL OR lr.franchise_id = ?)
+          AND LOWER(lr.status) = 'approved'
           AND lr.start_date <= ? AND lr.end_date >= ?
         """,
-        [*leave_params, today_key, today_key],
+        [*scope_params, today_key, today_key],
     ).fetchall()
     on_leave_user_ids = {int(row["user_id"]) for row in on_leave_today_rows}
     urgent_candidates = sorted(
@@ -655,7 +663,12 @@ def analyze_branch_workload(
             for staff in workload_radar
             if staff["staff_id"] not in on_leave_user_ids
         ),
-        key=lambda staff: (staff["priority_index"], staff["workload_index"], staff["staff_name"]),
+        key=lambda staff: (
+            not staff["urgent_escalations"],
+            staff["priority_index"],
+            staff["workload_index"],
+            staff["staff_name"],
+        ),
     )
 
     sla_at_risk_tasks = [
@@ -734,8 +747,12 @@ def analyze_branch_workload(
     }
     gemini_question = question or ""
     leave_reason_rows = conn.execute(
-        f"SELECT reason FROM leave_requests WHERE {leave_scope}",
-        leave_params,
+        """
+        SELECT reason FROM leave_requests
+        WHERE (? IS NULL OR branch_id = ?)
+          AND (? IS NULL OR franchise_id = ?)
+        """,
+        scope_params,
     ).fetchall()
     pii_values = set(employee_names)
     pii_values.update(
@@ -813,23 +830,25 @@ def _gemini_summary_or_fallback(
         f"User question (verbatim): {question or 'Give a workforce summary.'}\n"
         f"Verified workforce snapshot: {json.dumps(snapshot, separators=(',', ':'), sort_keys=True)}"
     )
-    payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    if not url.startswith("https://"):
+        raise ValueError("Gemini API URL must use HTTPS.")
     try:
-        with urllib.request.urlopen(req, timeout=4) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            text = (
-                data.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
-                .strip()
-            )
-            return (text, "gemini_live") if text else (fallback, "rule_based_fallback")
+        response = httpx.post(
+            url,
+            json=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=4.0,
+        )
+        response.raise_for_status()
+        data = response.json()
+        text = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+            .strip()
+        )
+        return (text, "gemini_live") if text else (fallback, "rule_based_fallback")
     except Exception:
         return fallback, "rule_based_fallback"

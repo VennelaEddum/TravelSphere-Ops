@@ -9,7 +9,6 @@ import {
   Clock,
   Edit,
   Eye,
-  EyeOff,
   Filter,
   Mail,
   Phone,
@@ -29,6 +28,35 @@ import { EmptyState } from '../../components/common/EmptyState';
 import api from '../../api/client';
 import { fetchBranchesLive } from '../../api/authApi';
 import { formatNumber } from '../../utils/formatters';
+
+const DESIGNATION_PRESETS = [
+  'Travel Consultant',
+  'Senior Travel Advisor',
+  'Holiday Package Specialist',
+  'Visa & Documentation Executive',
+  'Ticketing & Reservations Officer',
+  'Customer Support Executive',
+  'Tour Operations Coordinator',
+  'Branch Accounts Associate',
+  'Sales & Leads Executive'
+];
+const DEPARTMENT_PRESETS = [
+  'Operations',
+  'Bookings & Reservations',
+  'Sales & Customer Relations',
+  'Visa & Documentation',
+  'Tour Packages & Itineraries',
+  'Customer Support',
+  'Finance & Billing',
+  'Marketing & Promotions'
+];
+const CUSTOM_DESIGNATION = '__custom_designation__';
+const CUSTOM_DEPARTMENT = '__custom_department__';
+const DEFAULT_WORK_CAPABILITIES = {
+  claim_unassigned_pool: true,
+  handle_urgent_vip_escalations: false,
+  execute_branch_audit_checklists: false
+};
 
 const isRecordActive = (record) =>
   record.is_active !== 0 && record.is_active !== false
@@ -57,27 +85,30 @@ const createEmptyForm = (branchId = '') => ({
   phone: '',
   shift_timing: '09:30 AM - 06:30 PM',
   employee_code: '',
-  password: '',
-  confirm_password: '',
-  work_capabilities: {
-    claim_unassigned_pool: true,
-    handle_urgent_vip_escalations: false,
-    execute_branch_audit_checklists: false
-  }
+  work_capabilities: { ...DEFAULT_WORK_CAPABILITIES }
 });
 
 const normalizeStaffPhone = (value) => String(value || '').replace(/[\s-]/g, '');
+const normalizeWorkCapabilities = (value) => {
+  let capabilities = value;
+  if (typeof capabilities === 'string') {
+    try {
+      capabilities = JSON.parse(capabilities);
+    } catch {
+      capabilities = null;
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(DEFAULT_WORK_CAPABILITIES).map(([key, defaultValue]) => [
+      key,
+      typeof capabilities?.[key] === 'boolean' ? capabilities[key] : defaultValue
+    ])
+  );
+};
 const fullNamePattern = /^[A-Za-z][A-Za-z\s.'-]{1,79}$/;
 const indianPhonePattern = /^[6-9]\d{9}$/;
 const e164PhonePattern = /^\+[1-9]\d{9,14}$/;
 const employeeCodePattern = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
-
-const getPasswordChecks = (password) => [
-  password.length >= 8,
-  /[A-Z]/.test(password) && /[a-z]/.test(password),
-  /\d/.test(password),
-  /[^A-Za-z0-9\s]/.test(password) && !/\s/.test(password)
-];
 
 export const StaffManagement = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -110,7 +141,6 @@ export const StaffManagement = () => {
   const [confirmingDeactivation, setConfirmingDeactivation] = useState(null);
   const [formData, setFormData] = useState(createEmptyForm());
   const [fieldErrors, setFieldErrors] = useState({});
-  const [showPassword, setShowPassword] = useState(false);
   const [onboardingPass, setOnboardingPass] = useState(null);
   const [copyError, setCopyError] = useState('');
 
@@ -269,16 +299,18 @@ export const StaffManagement = () => {
     setFormError('');
     setFieldErrors({});
     setNotice('');
-    setShowPassword(false);
     setIsAddOpen(true);
   };
 
-  const validateAddForm = () => {
+  const validateStaffForm = () => {
     const errors = {};
-    const name = formData.full_name.trim();
-    const email = formData.email.trim();
+    const name = String(formData.full_name || '').trim();
+    const email = String(formData.email || '').trim();
     const phone = normalizeStaffPhone(formData.phone);
-    const passwordChecks = getPasswordChecks(formData.password);
+    const title = String(formData.title || '').trim();
+    const department = String(formData.department || '').trim();
+    const isCustomTitle = !DESIGNATION_PRESETS.includes(formData.title);
+    const isCustomDepartment = !DEPARTMENT_PRESETS.includes(formData.department);
 
     if (!fullNamePattern.test(name)) {
       errors.full_name = 'Enter 2-80 letters; names may include spaces, periods, apostrophes, or hyphens.';
@@ -292,11 +324,11 @@ export const StaffManagement = () => {
     if (formData.employee_code.trim() && !employeeCodePattern.test(formData.employee_code.trim())) {
       errors.employee_code = 'Use only letters, numbers, and hyphens.';
     }
-    if (formData.password && passwordChecks.some((check) => !check)) {
-      errors.password = 'Use 8+ characters with uppercase, lowercase, a digit, a symbol, and no spaces.';
+    if (!title || (isCustomTitle && (title.length < 2 || title.length > 60))) {
+      errors.title = 'Enter a designation between 2 and 60 characters.';
     }
-    if (formData.password !== formData.confirm_password) {
-      errors.confirm_password = 'Passwords do not match.';
+    if (isCustomDepartment && (department.length < 2 || department.length > 50)) {
+      errors.department = 'Enter a department between 2 and 50 characters.';
     }
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
@@ -306,7 +338,7 @@ export const StaffManagement = () => {
     event.preventDefault();
     setFormError('');
     setNotice('');
-    if (!validateAddForm()) return;
+    if (!validateStaffForm()) return;
     setSaving(true);
     try {
       const response = await api.post('/workforce/staff', {
@@ -318,11 +350,10 @@ export const StaffManagement = () => {
         phone: normalizeStaffPhone(formData.phone) || null,
         shift_timing: formData.shift_timing.trim(),
         employee_code: formData.employee_code.trim() || null,
-        password: formData.password || null,
         work_capabilities: formData.work_capabilities
       });
       setIsAddOpen(false);
-      if (!formData.password && response.data?.temporaryPassword && response.data?.inviteUrl) {
+      if (response.data?.temporaryPassword && response.data?.inviteUrl) {
         setOnboardingPass({
           fullName: formData.full_name.trim(),
           email: formData.email.trim().toLowerCase(),
@@ -361,16 +392,20 @@ export const StaffManagement = () => {
     if (!canManageStaff || getSystemRoleLabel(staff.role) !== 'Staff') return;
     setSelectedStaff(staff);
     setFormData({
-      full_name: staff.full_name || '',
-      email: staff.email || '',
-      title: staff.title || '',
-      department: staff.department || '',
+      ...createEmptyForm(),
+      full_name: String(staff.full_name || ''),
+      email: String(staff.email || ''),
+      title: String(staff.title || '').trim() || 'Travel Consultant',
+      department: String(staff.department || '').trim() || 'Operations',
       branch_id: staff.branch_id == null ? '' : String(staff.branch_id),
-      phone: staff.phone || '',
-      shift_timing: staff.shift_timing || ''
+      phone: normalizeStaffPhone(staff.phone),
+      shift_timing: String(staff.shift_timing || '').trim(),
+      employee_code: String(staff.employee_code || '').trim(),
+      work_capabilities: normalizeWorkCapabilities(staff.work_capabilities)
     });
     setFormError('');
     setNotice('');
+    setFieldErrors({});
     setIsEditOpen(true);
   };
 
@@ -379,14 +414,16 @@ export const StaffManagement = () => {
     if (!selectedStaff) return;
     setFormError('');
     setNotice('');
+    if (!validateStaffForm()) return;
     setSaving(true);
     try {
       await api.put(`/workforce/staff/${selectedStaff.id}`, {
         full_name: formData.full_name.trim(),
         title: formData.title.trim(),
-        phone: formData.phone.trim(),
+        phone: normalizeStaffPhone(formData.phone) || null,
         department: formData.department.trim(),
-        shift_timing: formData.shift_timing.trim()
+        shift_timing: String(formData.shift_timing || '').trim(),
+        work_capabilities: formData.work_capabilities
       });
       setIsEditOpen(false);
       setNotice('Staff profile updated.');
@@ -639,7 +676,7 @@ export const StaffManagement = () => {
           </>
         }
       >
-        <form id="workforce-add-staff-form" onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
+        <form id="workforce-add-staff-form" onSubmit={handleSaveAdd} className="max-h-[75vh] overflow-y-auto space-y-4 text-xs sm:text-sm">
           {formError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{formError}</p>}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-semibold text-slate-700">
@@ -656,12 +693,62 @@ export const StaffManagement = () => {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               Job Designation
-              <input required maxLength={100} value={formData.title} onChange={(event) => updateFormField('title', event.target.value)} className={sharedInputClass} />
+              <select
+                value={DESIGNATION_PRESETS.includes(formData.title) ? formData.title : CUSTOM_DESIGNATION}
+                onChange={(event) => updateFormField(
+                  'title',
+                  event.target.value === CUSTOM_DESIGNATION
+                    ? (DESIGNATION_PRESETS.includes(formData.title) ? '' : formData.title)
+                    : event.target.value
+                )}
+                className={sharedInputClass}
+              >
+                {DESIGNATION_PRESETS.map((designation) => <option key={designation} value={designation}>{designation}</option>)}
+                <option value={CUSTOM_DESIGNATION}>+ Add Custom Designation...</option>
+              </select>
+              {!DESIGNATION_PRESETS.includes(formData.title) && (
+                <input
+                  required
+                  minLength={2}
+                  maxLength={60}
+                  value={formData.title}
+                  onChange={(event) => updateFormField('title', event.target.value)}
+                  placeholder="Enter a custom designation"
+                  className={sharedInputClass}
+                  aria-invalid={Boolean(fieldErrors.title)}
+                />
+              )}
+              {fieldErrors.title && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.title}</span>}
               <span className="block text-[10px] font-normal text-slate-500">Designation is separate from the Staff security role.</span>
             </label>
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               Department
-              <input maxLength={80} value={formData.department} onChange={(event) => updateFormField('department', event.target.value)} className={sharedInputClass} />
+              <select
+                value={DEPARTMENT_PRESETS.includes(formData.department) ? formData.department : CUSTOM_DEPARTMENT}
+                onChange={(event) => updateFormField(
+                  'department',
+                  event.target.value === CUSTOM_DEPARTMENT
+                    ? (DEPARTMENT_PRESETS.includes(formData.department) ? '' : formData.department)
+                    : event.target.value
+                )}
+                className={sharedInputClass}
+              >
+                {DEPARTMENT_PRESETS.map((department) => <option key={department} value={department}>{department}</option>)}
+                <option value={CUSTOM_DEPARTMENT}>+ Add Custom Department...</option>
+              </select>
+              {!DEPARTMENT_PRESETS.includes(formData.department) && (
+                <input
+                  required
+                  minLength={2}
+                  maxLength={50}
+                  value={formData.department}
+                  onChange={(event) => updateFormField('department', event.target.value)}
+                  placeholder="Enter a custom department"
+                  className={sharedInputClass}
+                  aria-invalid={Boolean(fieldErrors.department)}
+                />
+              )}
+              {fieldErrors.department && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.department}</span>}
             </label>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -709,48 +796,6 @@ export const StaffManagement = () => {
               </label>
             ))}
           </div>
-          <div className="space-y-2">
-            <label className="block space-y-1 text-xs font-semibold text-slate-700">
-              Password (optional)
-              <div className="flex gap-2">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  maxLength={72}
-                  value={formData.password}
-                  onChange={(event) => updateFormField('password', event.target.value)}
-                  className={sharedInputClass}
-                  aria-invalid={Boolean(fieldErrors.password)}
-                />
-                <Button type="button" variant="secondary" size="sm" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((shown) => !shown)}>
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </Button>
-              </div>
-              {fieldErrors.password && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.password}</span>}
-            </label>
-            {formData.password && (
-              <>
-                <div className="grid grid-cols-4 gap-1" aria-label="Password strength meter">
-                  {getPasswordChecks(formData.password).map((passed, index) => (
-                    <span key={index} className={`h-1.5 rounded-full ${passed ? 'bg-emerald-500' : 'bg-slate-300'}`} />
-                  ))}
-                </div>
-                <label className="block space-y-1 text-xs font-semibold text-slate-700">
-                  Confirm password
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={formData.confirm_password}
-                    onChange={(event) => updateFormField('confirm_password', event.target.value)}
-                    className={sharedInputClass}
-                    aria-invalid={Boolean(fieldErrors.confirm_password)}
-                  />
-                  {fieldErrors.confirm_password && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.confirm_password}</span>}
-                </label>
-              </>
-            )}
-          </div>
-          <p className="text-[11px] text-slate-500">Leave password blank to generate a one-time onboarding pass.</p>
         </form>
       </Modal>
 
@@ -797,7 +842,7 @@ export const StaffManagement = () => {
           </>
         }
       >
-        <form id="workforce-edit-staff-form" onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
+        <form id="workforce-edit-staff-form" onSubmit={handleSaveEdit} className="max-h-[75vh] overflow-y-auto space-y-4 text-xs sm:text-sm">
           {formError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{formError}</p>}
           <label className="block space-y-1 text-xs font-semibold text-slate-700">
             Full Name
@@ -806,12 +851,62 @@ export const StaffManagement = () => {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               Job Designation
-              <input required maxLength={100} value={formData.title} onChange={(event) => updateFormField('title', event.target.value)} className={sharedInputClass} />
+              <select
+                value={DESIGNATION_PRESETS.includes(formData.title) ? formData.title : CUSTOM_DESIGNATION}
+                onChange={(event) => updateFormField(
+                  'title',
+                  event.target.value === CUSTOM_DESIGNATION
+                    ? (DESIGNATION_PRESETS.includes(formData.title) ? '' : formData.title)
+                    : event.target.value
+                )}
+                className={sharedInputClass}
+              >
+                {DESIGNATION_PRESETS.map((designation) => <option key={designation} value={designation}>{designation}</option>)}
+                <option value={CUSTOM_DESIGNATION}>+ Add Custom Designation...</option>
+              </select>
+              {!DESIGNATION_PRESETS.includes(formData.title) && (
+                <input
+                  required
+                  minLength={2}
+                  maxLength={60}
+                  value={formData.title}
+                  onChange={(event) => updateFormField('title', event.target.value)}
+                  placeholder="Enter a custom designation"
+                  className={sharedInputClass}
+                  aria-invalid={Boolean(fieldErrors.title)}
+                />
+              )}
+              {fieldErrors.title && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.title}</span>}
               <span className="block text-[10px] font-normal text-slate-500">Application security roles are managed separately.</span>
             </label>
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               Department
-              <input maxLength={80} value={formData.department} onChange={(event) => updateFormField('department', event.target.value)} className={sharedInputClass} />
+              <select
+                value={DEPARTMENT_PRESETS.includes(formData.department) ? formData.department : CUSTOM_DEPARTMENT}
+                onChange={(event) => updateFormField(
+                  'department',
+                  event.target.value === CUSTOM_DEPARTMENT
+                    ? (DEPARTMENT_PRESETS.includes(formData.department) ? '' : formData.department)
+                    : event.target.value
+                )}
+                className={sharedInputClass}
+              >
+                {DEPARTMENT_PRESETS.map((department) => <option key={department} value={department}>{department}</option>)}
+                <option value={CUSTOM_DEPARTMENT}>+ Add Custom Department...</option>
+              </select>
+              {!DEPARTMENT_PRESETS.includes(formData.department) && (
+                <input
+                  required
+                  minLength={2}
+                  maxLength={50}
+                  value={formData.department}
+                  onChange={(event) => updateFormField('department', event.target.value)}
+                  placeholder="Enter a custom department"
+                  className={sharedInputClass}
+                  aria-invalid={Boolean(fieldErrors.department)}
+                />
+              )}
+              {fieldErrors.department && <span role="alert" className="block text-[10px] font-normal text-rose-700">{fieldErrors.department}</span>}
             </label>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -824,6 +919,30 @@ export const StaffManagement = () => {
               <input type="tel" maxLength={30} value={formData.phone} onChange={(event) => updateFormField('phone', event.target.value)} className={sharedInputClass} />
             </label>
           </div>
+          {getSystemRoleLabel(selectedStaff?.role) === 'Staff' && (
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="text-xs font-bold text-slate-800">Operational capabilities</p>
+              <p className="text-[10px] text-slate-500">Work tags only; these do not grant RBAC permissions.</p>
+              {[
+                ['claim_unassigned_pool', 'Claim Unassigned Pool'],
+                ['handle_urgent_vip_escalations', 'Handle Urgent/VIP Escalations'],
+                ['execute_branch_audit_checklists', 'Execute Branch Audit Checklists']
+              ].map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2 text-[11px] font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.work_capabilities?.[key])}
+                    onChange={(event) => setFormData((current) => ({
+                      ...current,
+                      work_capabilities: { ...current.work_capabilities, [key]: event.target.checked }
+                    }))}
+                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          )}
         </form>
       </Modal>
 
@@ -857,6 +976,25 @@ export const StaffManagement = () => {
                 <div className="flex items-center justify-between gap-3"><span className="text-slate-500">Scheduled Shift:</span><span className="font-medium text-teal-700">{selectedStaff.shift_timing || '—'}</span></div>
               </div>
             </div>
+            {getSystemRoleLabel(selectedStaff.role) === 'Staff' && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">Operational Capabilities</h4>
+                <div className="space-y-2 rounded-xl border border-slate-100 bg-white p-3.5">
+                  {[
+                    ['claim_unassigned_pool', 'Claim Unassigned Pool'],
+                    ['handle_urgent_vip_escalations', 'Handle Urgent/VIP Escalations'],
+                    ['execute_branch_audit_checklists', 'Execute Branch Audit Checklists']
+                  ].map(([key, label]) => (
+                    <div key={key} className="flex items-center justify-between gap-3">
+                      <span className="text-slate-600">{label}</span>
+                      <Badge variant={normalizeWorkCapabilities(selectedStaff.work_capabilities)[key] ? 'success' : 'danger'} size="sm">
+                        {normalizeWorkCapabilities(selectedStaff.work_capabilities)[key] ? 'Enabled' : 'Disabled'}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Drawer>

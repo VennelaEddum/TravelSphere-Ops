@@ -10,7 +10,14 @@ from fastapi import HTTPException
 from test_module4_workforce_security import _login, isolated_client
 
 
-def _create_task(client, headers, *, assigned_to=None, title="M4 feature task"):
+def _create_task(
+    client,
+    headers,
+    *,
+    assigned_to=None,
+    title="M4 feature task",
+    priority="Medium",
+):
     response = client.post(
         "/api/v1/workforce/tasks",
         headers=headers,
@@ -20,6 +27,7 @@ def _create_task(client, headers, *, assigned_to=None, title="M4 feature task"):
             "branch_id": 1,
             "franchise_id": 1,
             "due_date": date.today().isoformat(),
+            "priority": priority,
         },
     )
     assert response.status_code == 201, response.text
@@ -215,6 +223,158 @@ def test_staff_creation_validation_and_capabilities(isolated_client):
 
     assert user["phone"] == "+919876543210"
     assert json.loads(profile["work_capabilities"]) == base["work_capabilities"]
+
+
+def test_staff_operational_capabilities_gate_claims_and_audit_completion(isolated_client):
+    client, get_conn = isolated_client
+    manager = _login(client, "mgr_mum@test.demo")
+    staff = _login(client, "staff_mum@test.demo")
+    capabilities = {
+        "claim_unassigned_pool": False,
+        "handle_urgent_vip_escalations": False,
+        "execute_branch_audit_checklists": False,
+    }
+
+    def save_capabilities():
+        conn = get_conn()
+        conn.execute(
+            "UPDATE staff_profiles SET work_capabilities = ? WHERE user_id = 104",
+            (json.dumps(capabilities),),
+        )
+        conn.commit()
+        conn.close()
+
+    save_capabilities()
+    pool_task = _create_task(client, manager, title="Pool capability disabled")
+    assert client.post(
+        f"/api/v1/workforce/tasks/{pool_task}/claim",
+        headers=staff,
+    ).status_code == 403
+
+    capabilities["claim_unassigned_pool"] = True
+    save_capabilities()
+    enabled_pool_task = _create_task(client, manager, title="Pool capability enabled")
+    assert client.post(
+        f"/api/v1/workforce/tasks/{enabled_pool_task}/claim",
+        headers=staff,
+    ).status_code == 200
+
+    urgent_task = _create_task(
+        client,
+        manager,
+        title="Urgent capability disabled",
+        priority="Urgent",
+    )
+    assert client.post(
+        f"/api/v1/workforce/tasks/{urgent_task}/claim",
+        headers=staff,
+    ).status_code == 403
+
+    capabilities["handle_urgent_vip_escalations"] = True
+    save_capabilities()
+    enabled_urgent_task = _create_task(
+        client,
+        manager,
+        title="Urgent capability enabled",
+        priority="Urgent",
+    )
+    assert client.post(
+        f"/api/v1/workforce/tasks/{enabled_urgent_task}/claim",
+        headers=staff,
+    ).status_code == 200
+
+    audit_task = _create_task(client, manager, title="Audit claim disabled")
+    conn = get_conn()
+    conn.execute(
+        "UPDATE tasks SET checklist_category = 'monthly_branch_audit' WHERE task_id = ?",
+        (audit_task,),
+    )
+    conn.commit()
+    conn.close()
+    assert client.post(
+        f"/api/v1/workforce/tasks/{audit_task}/claim",
+        headers=staff,
+    ).status_code == 403
+
+    capabilities["execute_branch_audit_checklists"] = True
+    save_capabilities()
+    enabled_audit_task = _create_task(client, manager, title="Audit claim enabled")
+    conn = get_conn()
+    conn.execute(
+        "UPDATE tasks SET checklist_category = 'monthly_branch_audit' WHERE task_id = ?",
+        (enabled_audit_task,),
+    )
+    conn.commit()
+    conn.close()
+    assert client.post(
+        f"/api/v1/workforce/tasks/{enabled_audit_task}/claim",
+        headers=staff,
+    ).status_code == 200
+
+    capabilities["execute_branch_audit_checklists"] = False
+    save_capabilities()
+    completion_task = _create_task(
+        client,
+        manager,
+        assigned_to=104,
+        title="Audit completion capability",
+    )
+    conn = get_conn()
+    conn.execute(
+        "UPDATE tasks SET checklist_category = 'monthly_branch_audit' WHERE task_id = ?",
+        (completion_task,),
+    )
+    conn.commit()
+    conn.close()
+    in_progress = client.patch(
+        f"/api/v1/workforce/tasks/{completion_task}/status",
+        headers=staff,
+        json={"status": "In Progress"},
+    )
+    assert in_progress.status_code == 200, in_progress.text
+    assert client.patch(
+        f"/api/v1/workforce/tasks/{completion_task}/status",
+        headers=staff,
+        json={"status": "Completed"},
+    ).status_code == 403
+
+    capabilities["execute_branch_audit_checklists"] = True
+    save_capabilities()
+    assert client.patch(
+        f"/api/v1/workforce/tasks/{completion_task}/status",
+        headers=staff,
+        json={"status": "Completed"},
+    ).status_code == 200
+
+
+def test_staff_profile_update_saves_capabilities_and_custom_fields(isolated_client):
+    client, get_conn = isolated_client
+    manager = _login(client, "mgr_mum@test.demo")
+    capabilities = {
+        "claim_unassigned_pool": True,
+        "handle_urgent_vip_escalations": True,
+        "execute_branch_audit_checklists": False,
+    }
+    updated = client.put(
+        "/api/v1/workforce/staff/104",
+        headers=manager,
+        json={
+            "title": "Custom Travel Designer",
+            "department": "Regional Growth",
+            "work_capabilities": capabilities,
+        },
+    )
+    assert updated.status_code == 200, updated.text
+
+    conn = get_conn()
+    user = conn.execute("SELECT title FROM users WHERE id = 104").fetchone()
+    profile = conn.execute(
+        "SELECT department, work_capabilities FROM staff_profiles WHERE user_id = 104"
+    ).fetchone()
+    conn.close()
+    assert user["title"] == "Custom Travel Designer"
+    assert profile["department"] == "Regional Growth"
+    assert json.loads(profile["work_capabilities"]) == capabilities
 
 
 def test_attendance_status_calculation_and_manager_adjustment(isolated_client, monkeypatch):
@@ -581,24 +741,22 @@ def test_workforce_analyst_redacts_staff_pii_from_gemini_payload(isolated_client
     captured_payloads = []
 
     class MockGeminiResponse:
-        def __enter__(self):
-            return self
+        def raise_for_status(self):
+            return None
 
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return json.dumps({
+        def json(self):
+            return {
                 "candidates": [{"content": {"parts": [{"text": "Scoped summary."}]}}]
-            }).encode("utf-8")
+            }
 
-    def fake_urlopen(request, timeout):
-        assert timeout == 4
-        captured_payloads.append(request.data.decode("utf-8"))
+    def fake_httpx_post(url, **request):
+        assert url.startswith("https://")
+        assert request["timeout"] == 4.0
+        captured_payloads.append(json.dumps(request["json"]))
         return MockGeminiResponse()
 
     monkeypatch.setenv("GEMINI_API_KEY", "unit-test-key")
-    monkeypatch.setattr("backend.workforce_agent.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("backend.workforce_agent.httpx.post", fake_httpx_post)
     question = (
         f"Review {staff_row['full_name']} {staff_row['email']} {staff_row['phone']} "
         f"and {private_reason} workload."

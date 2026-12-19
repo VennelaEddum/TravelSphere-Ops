@@ -30,6 +30,12 @@ from database.db_connection import get_connection
 
 router = APIRouter(prefix="/api/v1/workforce", tags=["Module 4 - Workforce & Tasks"])
 
+DEFAULT_WORK_CAPABILITIES = {
+    "claim_unassigned_pool": True,
+    "handle_urgent_vip_escalations": False,
+    "execute_branch_audit_checklists": False,
+}
+
 
 def _normalize_staff_phone(value: Optional[str]) -> Optional[str]:
     if value is None or not value.strip():
@@ -40,12 +46,42 @@ def _normalize_staff_phone(value: Optional[str]) -> Optional[str]:
     return normalized
 
 
+def _normalize_work_capabilities(value: Dict[str, bool]) -> Dict[str, bool]:
+    if set(value) - set(DEFAULT_WORK_CAPABILITIES):
+        raise ValueError("Unknown operational capability.")
+    return {
+        key: value.get(key, default_value)
+        for key, default_value in DEFAULT_WORK_CAPABILITIES.items()
+    }
+
+
+def _get_staff_work_capabilities(conn, user_id: int) -> Dict[str, bool]:
+    row = conn.execute(
+        "SELECT work_capabilities FROM staff_profiles WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    capabilities = dict(DEFAULT_WORK_CAPABILITIES)
+    if row and row["work_capabilities"]:
+        try:
+            stored = json.loads(row["work_capabilities"])
+        except (TypeError, json.JSONDecodeError):
+            stored = {}
+        if isinstance(stored, dict):
+            for key, default_value in DEFAULT_WORK_CAPABILITIES.items():
+                if isinstance(stored.get(key), bool):
+                    capabilities[key] = stored[key]
+                else:
+                    capabilities[key] = default_value
+    return capabilities
+
+
 class StaffProfileUpdate(BaseModel):
     full_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     phone: Optional[str] = Field(default=None, max_length=30)
     title: Optional[str] = Field(default=None, min_length=1, max_length=100)
     department: Optional[str] = Field(default=None, max_length=80)
     shift_timing: Optional[str] = Field(default=None, max_length=80)
+    work_capabilities: Optional[Dict[str, bool]] = None
     is_active: Optional[bool] = None
 
     @field_validator("full_name")
@@ -63,6 +99,13 @@ class StaffProfileUpdate(BaseModel):
     def normalize_profile_phone(cls, value: Optional[str]) -> Optional[str]:
         return _normalize_staff_phone(value)
 
+    @field_validator("work_capabilities")
+    @classmethod
+    def validate_profile_work_capabilities(
+        cls, value: Optional[Dict[str, bool]]
+    ) -> Optional[Dict[str, bool]]:
+        return _normalize_work_capabilities(value) if value is not None else None
+
 
 class StaffCreateRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=80)
@@ -75,11 +118,7 @@ class StaffCreateRequest(BaseModel):
     password: Optional[str] = Field(default=None, min_length=8, max_length=72)
     employee_code: Optional[str] = Field(default=None, min_length=2, max_length=40)
     work_capabilities: Dict[str, bool] = Field(
-        default_factory=lambda: {
-            "claim_unassigned_pool": True,
-            "handle_urgent_vip_escalations": False,
-            "execute_branch_audit_checklists": False,
-        }
+        default_factory=lambda: dict(DEFAULT_WORK_CAPABILITIES)
     )
 
     @field_validator("full_name")
@@ -125,18 +164,7 @@ class StaffCreateRequest(BaseModel):
     @field_validator("work_capabilities")
     @classmethod
     def validate_work_capabilities(cls, value: Dict[str, bool]) -> Dict[str, bool]:
-        allowed = {
-            "claim_unassigned_pool",
-            "handle_urgent_vip_escalations",
-            "execute_branch_audit_checklists",
-        }
-        if set(value) - allowed:
-            raise ValueError("Unknown operational capability.")
-        return {
-            "claim_unassigned_pool": value.get("claim_unassigned_pool", True),
-            "handle_urgent_vip_escalations": value.get("handle_urgent_vip_escalations", False),
-            "execute_branch_audit_checklists": value.get("execute_branch_audit_checklists", False),
-        }
+        return _normalize_work_capabilities(value)
 
     @field_validator("employee_code")
     @classmethod
@@ -623,11 +651,16 @@ def update_staff_profile(
     conn = get_connection()
     try:
         target = conn.execute(
-            "SELECT id, full_name, phone, title, is_active, franchise_id, branch_id FROM users WHERE id = ?",
+            "SELECT id, full_name, phone, title, role, is_active, franchise_id, branch_id FROM users WHERE id = ?",
             (target_user_id,),
         ).fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="Staff member not found")
+        if payload.work_capabilities is not None and _role_key(target["role"]) != "staff":
+            raise HTTPException(
+                status_code=403,
+                detail="Operational capabilities can only be updated for Staff accounts.",
+            )
         if payload.full_name is not None and not payload.full_name.strip():
             raise HTTPException(status_code=422, detail="A staff member name is required.")
         if payload.title is not None and not payload.title.strip():
@@ -645,6 +678,7 @@ def update_staff_profile(
             and payload.title is None
             and payload.department is None
             and payload.shift_timing is None
+            and payload.work_capabilities is None
             and payload.is_active is None
         )
         allowed = manager_allowed or self_profile_only
@@ -655,6 +689,11 @@ def update_staff_profile(
         new_phone = payload.phone.strip() if payload.phone is not None else target["phone"]
         new_title = payload.title.strip() if payload.title is not None else target["title"]
         new_is_active = int(payload.is_active) if payload.is_active is not None else target["is_active"]
+        capabilities_json = json.dumps(
+            payload.work_capabilities or DEFAULT_WORK_CAPABILITIES,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
 
         conn.execute(
             "UPDATE users SET full_name = ?, phone = ?, title = ?, is_active = ? WHERE id = ?",
@@ -662,19 +701,27 @@ def update_staff_profile(
         )
         conn.execute(
             """
-            INSERT INTO staff_profiles (user_id, department, shift_timing, updated_at)
-            VALUES (?, COALESCE(?, 'Operations'), COALESCE(?, '09:30 AM - 06:30 PM'), CURRENT_TIMESTAMP)
+            INSERT INTO staff_profiles
+                (user_id, department, shift_timing, work_capabilities, updated_at)
+            VALUES (?, COALESCE(?, 'Operations'), COALESCE(?, '09:30 AM - 06:30 PM'), ?, CURRENT_TIMESTAMP)
             ON CONFLICT(user_id) DO UPDATE SET
                 department = COALESCE(?, staff_profiles.department),
                 shift_timing = COALESCE(?, staff_profiles.shift_timing),
+                work_capabilities = COALESCE(?, staff_profiles.work_capabilities),
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
                 target_user_id,
                 payload.department,
                 payload.shift_timing,
+                capabilities_json,
                 payload.department,
                 payload.shift_timing,
+                (
+                    json.dumps(payload.work_capabilities, separators=(",", ":"), sort_keys=True)
+                    if payload.work_capabilities is not None
+                    else None
+                ),
             ),
         )
         conn.commit()
@@ -1175,7 +1222,10 @@ def claim_task(
     conn = get_connection()
     try:
         task = conn.execute(
-            "SELECT task_id, title, branch_id FROM tasks WHERE task_id = ?",
+            """
+            SELECT task_id, title, branch_id, priority, checklist_category
+            FROM tasks WHERE task_id = ?
+            """,
             (task_id,),
         ).fetchone()
         if not task:
@@ -1186,6 +1236,20 @@ def claim_task(
             user, task["branch_id"], branch_franchise_id
         ):
             deny(user, "Cannot claim a task outside your authorized branch", "task", task_id)
+
+        capabilities = _get_staff_work_capabilities(conn, user["userId"])
+        if not capabilities["claim_unassigned_pool"]:
+            raise HTTPException(status_code=403, detail="Claiming unassigned tasks is not enabled for this Staff account.")
+        if (
+            _normalize_priority(task["priority"]) == "Urgent"
+            and not capabilities["handle_urgent_vip_escalations"]
+        ):
+            raise HTTPException(status_code=403, detail="Urgent task escalation handling is not enabled for this Staff account.")
+        if (
+            task["checklist_category"] == "monthly_branch_audit"
+            and not capabilities["execute_branch_audit_checklists"]
+        ):
+            raise HTTPException(status_code=403, detail="Branch audit checklist execution is not enabled for this Staff account.")
 
         cursor = conn.execute(
             """
@@ -1279,6 +1343,7 @@ def task_timeline(
 
 
 @router.put("/tasks/{task_id}")
+@router.patch("/tasks/{task_id}/status")
 def update_task(
     task_id: int,
     payload: TaskUpdateRequest,
@@ -1326,6 +1391,18 @@ def update_task(
             raise HTTPException(status_code=422, detail="Invalid task priority.")
         if new_status not in {"Pending", "In Progress", "Completed", "Blocked"}:
             raise HTTPException(status_code=422, detail="Invalid task status.")
+        if (
+            role == "staff"
+            and new_status == "Completed"
+            and task["checklist_category"] == "monthly_branch_audit"
+            and not _get_staff_work_capabilities(conn, user["userId"])[
+                "execute_branch_audit_checklists"
+            ]
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Branch audit checklist execution is not enabled for this Staff account.",
+            )
         old_status = _normalize_status(task["status"])
         if payload.status is not None and new_status != old_status:
             transitions = {

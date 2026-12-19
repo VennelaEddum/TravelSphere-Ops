@@ -158,28 +158,36 @@ def get_workforce_summary(
         conn = db_connection.get_connection()
         try:
             scoped_branch = _branch_scope(conn, user, branch_id)
-            condition = "branch_id = ?" if scoped_branch is not None else "franchise_id = ?"
-            params = [scoped_branch if scoped_branch is not None else user.get("franchise_id")]
-            if scoped_branch is None and _role_key(user["role"]) == "super admin":
-                condition = "1 = 1"
-                params = []
+            scoped_franchise = (
+                user.get("franchise_id")
+                if scoped_branch is None and _role_key(user["role"]) == "franchise owner"
+                else None
+            )
+            params = (
+                scoped_branch,
+                scoped_branch,
+                scoped_franchise,
+                scoped_franchise,
+            )
             counts = conn.execute(
-                f"""
+                """
                 SELECT COUNT(*) AS total,
                        SUM(CASE WHEN LOWER(status) = 'pending' THEN 1 ELSE 0 END) AS pending,
                        SUM(CASE WHEN LOWER(status) = 'in progress' THEN 1 ELSE 0 END) AS in_progress,
                        SUM(CASE WHEN LOWER(status) = 'blocked' THEN 1 ELSE 0 END) AS blocked,
                        SUM(CASE WHEN LOWER(status) = 'completed' THEN 1 ELSE 0 END) AS completed
-                FROM tasks WHERE {condition}
+                FROM tasks
+                WHERE (? IS NULL OR branch_id = ?)
+                  AND (? IS NULL OR franchise_id = ?)
                 """,
                 params,
             ).fetchone()
-            staff_condition = "branch_id = ?" if scoped_branch is not None else "franchise_id = ?"
             staff_count = conn.execute(
-                f"""
+                """
                 SELECT COUNT(*) FROM users
                 WHERE LOWER(role) = 'staff' AND COALESCE(is_active, 1) = 1
-                  AND {staff_condition}
+                  AND (? IS NULL OR branch_id = ?)
+                  AND (? IS NULL OR franchise_id = ?)
                 """,
                 params,
             ).fetchone()[0]
