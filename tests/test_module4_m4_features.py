@@ -876,6 +876,106 @@ def test_workforce_analyst_branch_filters_and_question_intents(isolated_client, 
     )
 
 
+def test_workforce_analyst_rejects_nonexistent_branches_for_all_roles(isolated_client, monkeypatch):
+    client, get_conn = isolated_client
+    owner = _login(client, "owner1@test.demo")
+    manager = _login(client, "mgr_mum@test.demo")
+    conn = get_conn()
+    password_hash = conn.execute(
+        "SELECT password_hash FROM users WHERE id = 104"
+    ).fetchone()[0]
+    conn.execute(
+        """
+        INSERT INTO users
+            (id, email, password_hash, full_name, phone, role, title, is_active)
+        VALUES (910000099, 'query.admin@test.demo', ?, 'Query Admin', '9000000099',
+                'Super Admin', 'Administrator', 1)
+        """,
+        (password_hash,),
+    )
+    conn.commit()
+    conn.close()
+    admin = _login(client, "query.admin@test.demo")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    for headers in (admin, owner, manager):
+        response = client.post(
+            "/api/v1/workforce/agent/analyze",
+            headers=headers,
+            json={"question": "give of london branch"},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "NOT_FOUND"
+        assert body["focus_section"] == "not_found"
+        assert body["hide_metrics"] is True
+        assert body["metrics"] == {}
+        assert body["workload_radar"] == []
+        assert body["sla_at_risk_tasks"] == []
+        assert "active_staff" not in response.text
+        assert "open_tasks" not in response.text
+        if headers == admin:
+            assert body["summary"] == "No branch named 'London' exists in TravelSphere Ops."
+        else:
+            assert body["summary"] == "No branch named 'London' exists in your authorized scope."
+
+
+def test_workforce_analyst_rejects_invalid_and_unknown_staff_questions(isolated_client, monkeypatch):
+    client, _ = isolated_client
+    manager = _login(client, "mgr_mum@test.demo")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    invalid = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=manager,
+        json={"question": "what is the weather in mars"},
+    )
+    assert invalid.status_code == 200
+    assert invalid.json()["status"] == "INVALID_QUERY"
+    assert invalid.json()["hide_metrics"] is True
+    assert invalid.json()["metrics"] == {}
+    assert invalid.json()["workload_radar"] == []
+    assert invalid.json()["sla_at_risk_tasks"] == []
+
+    unknown_staff = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=manager,
+        json={"question": "how is john wick doing"},
+    )
+    assert unknown_staff.status_code == 200
+    assert unknown_staff.json()["status"] == "NOT_FOUND"
+    assert unknown_staff.json()["answer_title"] == "Staff Member Not Found"
+    assert unknown_staff.json()["hide_metrics"] is True
+    assert unknown_staff.json()["metrics"] == {}
+
+
+def test_workforce_analyst_quick_prompts_return_live_metrics(isolated_client, monkeypatch):
+    client, _ = isolated_client
+    owner = _login(client, "owner1@test.demo")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    questions = [
+        "Check branch understaffing risk",
+        "Who is overloaded and underutilized?",
+        "Show overdue, blocked, unassigned tasks and reassignment requests",
+        "Summarize late, half-day, and absent attendance",
+        "What pending leaves create branch coverage risk?",
+        "Who should take the next urgent task?",
+        "Check audit & onboarding checklist progress",
+        "Compare branch workload & risk",
+    ]
+    for question in questions:
+        response = client.post(
+            "/api/v1/workforce/agent/analyze",
+            headers=owner,
+            json={"question": question},
+        )
+        assert response.status_code == 200, (question, response.text)
+        body = response.json()
+        assert not body.get("hide_metrics"), question
+        assert body["metrics"], question
+
+
 def test_workforce_analyst_redacts_staff_pii_from_gemini_payload(isolated_client, monkeypatch):
     client, get_conn = isolated_client
     manager = _login(client, "mgr_mum@test.demo")

@@ -25,7 +25,7 @@ from backend.services.checklist_service import (
     notify_checklist_assignee,
 )
 from backend.services.task_service import insert_task_record
-from backend.workforce_agent import analyze_branch_workload
+from backend.workforce_agent import analyze_branch_workload, workforce_query_notice
 from database.db_connection import get_connection
 
 router = APIRouter(prefix="/api/v1/workforce", tags=["Module 4 - Workforce & Tasks"])
@@ -35,6 +35,55 @@ DEFAULT_WORK_CAPABILITIES = {
     "handle_urgent_vip_escalations": False,
     "execute_branch_audit_checklists": False,
 }
+
+_BRANCH_QUERY_IGNORED_WORDS = {
+    "my", "our", "this", "the", "all", "any", "each", "every", "your",
+    "check", "compare", "create", "show", "give", "only", "of", "for",
+    "in", "on", "about", "authorized", "assigned", "current", "monthly",
+    "overall", "understaffing", "coverage", "audit", "workforce", "minimum",
+    "and", "staff", "staffing", "understaffed", "risk", "workload",
+    "status", "summary", "overview", "progress", "details", "what", "how",
+    "pending", "leaves", "which", "where", "when", "are", "is", "do", "does",
+}
+_WORKFORCE_QUERY_KEYWORDS = (
+    "staff", "understaff", "overload", "underutil", "workload", "capacity",
+    "task", "overdue", "blocked", "unassigned", "reassign", "urgent", "assign",
+    "attendance", "late", "half", "absent", "punch", "shift", "leave",
+    "coverage", "checklist", "audit", "onboard", "compare", "branch",
+    "summary", "overview", "status", "sla", "priority", "booking", "team",
+    "employee", "risk",
+)
+
+
+def _branch_name_candidate(question: str) -> Optional[str]:
+    matches = re.finditer(
+        r"\b((?:[a-z][a-z'-]*\s+){0,5}[a-z][a-z'-]*)\s+(?:branch|outlet|office)\b",
+        question,
+        re.IGNORECASE,
+    )
+    candidates = []
+    for match in matches:
+        words = [
+            word for word in match.group(1).casefold().split()
+            if word not in _BRANCH_QUERY_IGNORED_WORDS
+        ]
+        if words:
+            candidates.append(" ".join(words))
+    return candidates[-1] if candidates else None
+
+
+def _person_query_name(question: str) -> Optional[str]:
+    patterns = (
+        r"\bhow\s+is\s+(.+?)\s+doing\b",
+        r"\bworkload\s+of\s+(.+?)(?:[?.!,]|$)",
+        r"\btasks?\s+for\s+(.+?)(?:[?.!,]|$)",
+        r"\bstatus\s+of\s+(.+?)(?:[?.!,]|$)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, question, re.IGNORECASE)
+        if match:
+            return re.sub(r"\s+", " ", match.group(1)).strip(" \t\r\n?.!,")
+    return None
 
 
 def _normalize_staff_phone(value: Optional[str]) -> Optional[str]:
@@ -2516,6 +2565,112 @@ def workforce_agent_analyze(
                             branch["branch_id"],
                         )
                     mentioned_branch_ids.add(int(branch["branch_id"]))
+
+            branch_candidate = _branch_name_candidate(question)
+            if branch_candidate and not mentioned_branch_ids:
+                matching_branch = next(
+                    (
+                        branch for branch in branch_rows
+                        if str(branch["branch_name"] or "").strip().casefold() == branch_candidate
+                    ),
+                    None,
+                )
+                if matching_branch:
+                    if not can_access_branch(
+                        user, matching_branch["branch_id"], matching_branch["franchise_id"]
+                    ):
+                        deny(
+                            user,
+                            "Cannot answer workforce questions about another branch",
+                            "branch",
+                            matching_branch["branch_id"],
+                        )
+                    mentioned_branch_ids.add(int(matching_branch["branch_id"]))
+                else:
+                    authorized_names = ", ".join(
+                        str(row["branch_name"]) for row in authorized_branch_rows
+                    )
+                    scope_phrase = (
+                        "exists in TravelSphere Ops"
+                        if role == "super admin"
+                        else "exists in your authorized scope"
+                    )
+                    return workforce_query_notice(
+                        status="NOT_FOUND",
+                        answer_title="Branch Not Found",
+                        summary=f"No branch named '{branch_candidate.title()}' {scope_phrase}.",
+                        key_findings=[
+                            f"Your authorized branches: {authorized_names}."
+                        ],
+                        recommended_actions=[
+                            "Select a valid branch from the Branch filter above or ask about one of your authorized branches."
+                        ],
+                    )
+
+            staff_sql = """
+                SELECT full_name FROM users
+                WHERE COALESCE(is_active, 1) = 1
+                  AND LOWER(REPLACE(COALESCE(role, ''), '_', ' ')) IN ('staff', 'branch manager')
+            """
+            staff_params = []
+            if role == "franchise owner":
+                staff_sql += " AND franchise_id = ?"
+                staff_params.append(scoped_franchise_id)
+            elif role == "branch manager":
+                staff_sql += " AND branch_id = ?"
+                staff_params.append(user.get("branchId"))
+            authorized_staff = {
+                str(row["full_name"] or "").strip().casefold()
+                for row in conn.execute(staff_sql, staff_params).fetchall()
+            }
+            person_name = _person_query_name(question)
+            if person_name:
+                person_words = person_name.casefold().split()
+                generic_person_terms = {
+                    "staff", "team", "employee", "employees", "workforce", "people",
+                    "member", "members", "me", "my", "our", "the", "branch",
+                }
+                if not any(word in generic_person_terms for word in person_words):
+                    if not any(
+                        branch["branch_name"]
+                        and str(branch["branch_name"]).strip().casefold() == person_name.casefold()
+                        for branch in authorized_branch_rows
+                    ):
+                        if person_name.casefold() not in authorized_staff:
+                            return workforce_query_notice(
+                                status="NOT_FOUND",
+                                answer_title="Staff Member Not Found",
+                                summary=(
+                                    f"No matching staff member named '{person_name}' exists in your authorized scope."
+                                ),
+                                key_findings=[
+                                    "No matching staff member was found in your authorized scope."
+                                ],
+                                recommended_actions=[
+                                    "Check the staff member's name and ask about someone in your authorized scope."
+                                ],
+                            )
+
+            if not any(
+                re.search(rf"\b{re.escape(keyword)}\w*\b", question_key)
+                for keyword in _WORKFORCE_QUERY_KEYWORDS
+            ) and not mentioned_branch_ids and not any(
+                staff_name and re.search(rf"\b{re.escape(staff_name)}\b", question_key)
+                for staff_name in authorized_staff
+            ):
+                return workforce_query_notice(
+                    status="INVALID_QUERY",
+                    answer_title="Unsupported or Unrecognized Workforce Question",
+                    summary=(
+                        "I can only answer Module 4 workforce questions (staffing, workload, tasks, attendance, leave coverage, checklists, or authorized branch/staff details)."
+                    ),
+                    key_findings=[
+                        "No matching workforce topic, branch, or staff member was found for your question."
+                    ],
+                    recommended_actions=[
+                        "Try one of the quick-prompt chips above or include a specific workforce topic and valid branch name."
+                    ],
+                )
 
             franchise_match = re.search(r"\bfranchise\s*#?\s*(\d+)\b", question_key)
             if franchise_match:

@@ -1523,14 +1523,23 @@ export const WorkforceTasks = () => {
     setAnalysisError('');
     setAnalysisLoading(true);
     setAnalysisSnapshotExpanded(false);
-    try {
-      const payload = { question: trimmedQuestion };
-      if (analysisBranchId !== 'ALL') payload.branch_id = Number(analysisBranchId);
-      const response = await api.post('/workforce/agent/analyze', payload);
-      if (!response.data?.metrics || !response.data?.recommendation) {
+     try {
+      const requestPayload = { question: trimmedQuestion };
+      if (analysisBranchId !== 'ALL') requestPayload.branch_id = Number(analysisBranchId);
+      const response = await api.post('/workforce/agent/analyze', requestPayload);
+      const data = response?.data;
+      const isNoticeResponse = Boolean(
+        data?.hide_metrics ||
+        ['NOT_FOUND', 'INVALID_QUERY', 'RESTRICTED'].includes(data?.status)
+      );
+      if (
+        !data ||
+        (!isNoticeResponse &&
+          (!data.metrics || typeof data.metrics.active_staff !== 'number'))
+      ) {
         throw new Error('The workforce analyst returned an unexpected response.');
       }
-      setAnalysisResult(response.data);
+      setAnalysisResult(data);
     } catch (error) {
       setAnalysisResult(null);
       setAnalysisError(getApiErrorMessage(error, 'Could not analyze workforce workload.'));
@@ -1785,7 +1794,16 @@ export const WorkforceTasks = () => {
   ));
   const analysisShowsRadar = ['understaffing', 'overload', 'tasks', 'urgent_assignee']
     .includes(analysisResult?.focus_section);
-  const showAnalysisSnapshot = analysisShowsRadar || analysisSnapshotExpanded;
+  const analysisNoticeStatuses = {
+    NOT_FOUND: 'Not Found',
+    INVALID_QUERY: 'Invalid Query',
+    RESTRICTED: 'Access Restricted'
+  };
+  const analysisIsNotice = Boolean(
+    analysisResult?.hide_metrics || analysisNoticeStatuses[analysisResult?.status]
+  );
+  const showAnalysisSnapshot = !analysisIsNotice
+    && (analysisShowsRadar || analysisSnapshotExpanded);
   const roleLabel = role === 'Franchise Manager' ? 'Branch Manager' : role || 'Workforce access';
   const pageSubtitle = isSuperAdmin
     ? `Review workforce activity across ${scopeLabel}.`
@@ -4191,25 +4209,37 @@ export const WorkforceTasks = () => {
 
             {analysisResult ? (
               <div className="space-y-4">
-                <section className="rounded-xl border border-teal-200 bg-white p-4">
+                <section className={`rounded-xl border p-4 ${
+                  analysisIsNotice
+                    ? 'border-amber-200 bg-slate-50'
+                    : 'border-teal-200 bg-white'
+                }`}>
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <h4 className="text-sm font-bold text-slate-900">
                       {analysisResult.answer_title || 'Workforce Answer'}
                     </h4>
                   <div className="flex flex-wrap gap-2">
-                    <Badge
-                      variant={analysisResult.ai_mode === 'gemini_live' ? 'success' : 'default'}
-                      size="sm"
-                    >
-                      AI Mode: {analysisResult.ai_mode === 'gemini_live' ? 'Gemini Live' : 'Rule-Based Fallback'}
-                    </Badge>
-                    <Badge variant="primary" size="sm">Scope: {analysisResult.scope || scopeLabel}</Badge>
-                    <Badge
-                      variant={analysisResult.status === 'BALANCED' ? 'success' : analysisResult.status === 'CRITICAL_UNDERSTAFFED' ? 'danger' : 'warning'}
-                      size="sm"
-                    >
-                      {String(analysisResult.status || 'Analysis').replace(/_/g, ' ')}
-                    </Badge>
+                    {analysisIsNotice ? (
+                      <Badge variant="warning" size="sm">
+                        {analysisNoticeStatuses[analysisResult.status] || 'Access Restricted'}
+                      </Badge>
+                    ) : (
+                      <>
+                        <Badge
+                          variant={analysisResult.ai_mode === 'gemini_live' ? 'success' : 'default'}
+                          size="sm"
+                        >
+                          AI Mode: {analysisResult.ai_mode === 'gemini_live' ? 'Gemini Live' : 'Rule-Based Fallback'}
+                        </Badge>
+                        <Badge variant="primary" size="sm">Scope: {analysisResult.scope || scopeLabel}</Badge>
+                        <Badge
+                          variant={analysisResult.status === 'BALANCED' ? 'success' : analysisResult.status === 'CRITICAL_UNDERSTAFFED' ? 'danger' : 'warning'}
+                          size="sm"
+                        >
+                          {String(analysisResult.status || 'Analysis').replace(/_/g, ' ')}
+                        </Badge>
+                      </>
+                    )}
                   </div>
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-700">{analysisResult.summary}</p>
@@ -4218,13 +4248,20 @@ export const WorkforceTasks = () => {
                   )}
                   {analysisResult.key_findings?.length > 0 && (
                     <ul className="mt-3 list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-700">
-                      {analysisResult.key_findings.map((finding, index) => (
+                      {analysisResult.key_findings
+                        .filter((finding) => (
+                          finding.trim() !== analysisResult.summary?.trim()
+                          && finding.trim() !== analysisResult.answer?.trim()
+                        ))
+                        .map((finding, index) => (
                         <li key={`${index}-${finding}`}>{finding}</li>
                       ))}
                     </ul>
                   )}
                   {analysisResult.recommended_actions?.length > 0 && (
-                    <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs leading-relaxed text-teal-950">
+                    <ol className={`mt-3 list-decimal space-y-1 pl-5 text-xs leading-relaxed ${
+                      analysisIsNotice ? 'text-amber-950' : 'text-teal-950'
+                    }`}>
                       {analysisResult.recommended_actions.map((action, index) => (
                         <li key={`${index}-${action}`}>{action}</li>
                       ))}
@@ -4236,7 +4273,7 @@ export const WorkforceTasks = () => {
                     </p>
                   )}
                 </section>
-                {!analysisShowsRadar && (
+                {!analysisIsNotice && !analysisShowsRadar && (
                   <button
                     type="button"
                     aria-expanded={analysisSnapshotExpanded}

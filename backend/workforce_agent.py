@@ -8,6 +8,28 @@ from typing import Any, Dict, Optional
 import httpx
 
 
+def workforce_query_notice(
+    *,
+    status: str,
+    answer_title: str,
+    summary: str,
+    key_findings: list[str],
+    recommended_actions: list[str],
+) -> Dict[str, Any]:
+    return {
+        "status": status,
+        "focus_section": "not_found" if status == "NOT_FOUND" else "invalid_query",
+        "hide_metrics": True,
+        "answer_title": answer_title,
+        "summary": summary,
+        "key_findings": key_findings,
+        "recommended_actions": recommended_actions,
+        "workload_radar": [],
+        "sla_at_risk_tasks": [],
+        "metrics": {},
+    }
+
+
 def _redact_contact_details(value: Any) -> str:
     text = str(value or "")
     text = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email redacted]", text, flags=re.IGNORECASE)
