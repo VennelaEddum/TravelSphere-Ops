@@ -3,8 +3,36 @@
 @tailwind utilities;
 
 @layer base {
+  html,
+  body {
+    scrollbar-gutter: stable;
+    overflow-x: clip;
+  }
+
   body {
     @apply bg-[#F5F7FA] text-[#142B4A] antialiased selection:bg-[#0F9D9A] selection:text-white;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+@layer components {
+  /* Enterprise SaaS White Card */
+  .card-enterprise {
+    @apply bg-white rounded-2xl border border-[#E2E8F0] shadow-card hover:shadow-card-hover transition-all duration-200;
+  }
+
+  /* Enterprise Input */
+  .input-enterprise {
+    @apply w-full px-3.5 py-2 text-sm bg-white border border-[#E2E8F0] rounded-xl text-[#142B4A] placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F9D9A]/20 focus:border-[#0F9D9A] transition-all disabled:bg-slate-50 disabled:text-slate-400;
+  }
+
+  /* Enterprise Table Utilities */
+  .table-header {
+    @apply text-xs font-semibold uppercase tracking-wider text-[#64748B] bg-slate-50/70 border-b border-[#E2E8F0];
+  }
+
+  .table-row {
+    @apply border-b border-[#E2E8F0]/80 hover:bg-slate-50/50 transition-colors text-sm text-[#142B4A];
   }
 }
 
@@ -25,4 +53,141 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
+}
+
+/* Driver.js TravelSphere Ops Light-Theme Overrides */
+.driver-popover.travelsphere-driver-popover {
+  background-color: #ffffff !important;
+  color: #142b4a !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  padding: 18px 20px !important;
+  min-width: min(290px, calc(100vw - 24px)) !important;
+  max-width: min(410px, calc(100vw - 24px)) !important;
+  box-shadow: 0 20px 45px rgba(20, 43, 74, 0.2) !important;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-title {
+  color: #142b4a !important;
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  line-height: 1.35 !important;
+  padding-right: 24px !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-description {
+  color: #475569 !important;
+  font-size: 13px !important;
+  line-height: 1.55 !important;
+  margin-top: 8px !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-close-btn {
+  top: 12px !important;
+  right: 12px !important;
+  color: #94a3b8 !important;
+  border-radius: 8px !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-close-btn:hover {
+  color: #142b4a !important;
+  background-color: #f1f5f9 !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-footer {
+  margin-top: 16px !important;
+  padding-top: 12px !important;
+  border-top: 1px solid #f1f5f9 !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-progress-text {
+  color: #0f9d9a !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-navigation-btns {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-footer-btn {
+  font-family: inherit !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  padding: 6px 12px !important;
+  border-radius: 10px !important;
+  transition: all 0.15s ease !important;
+  text-shadow: none !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-prev-btn {
+  background-color: #f8fafc !important;
+  color: #475569 !important;
+  border: 1px solid #e2e8f0 !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-prev-btn:hover:not(.driver-popover-btn-disabled) {
+  background-color: #eaf4fa !important;
+  color: #142b4a !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-next-btn {
+  background-color: #0f9d9a !important;
+  color: #ffffff !important;
+  border: 1px solid #0f9d9a !important;
+}
+
+.driver-popover.travelsphere-driver-popover .driver-popover-next-btn:hover {
+  background-color: #0c8481 !important;
+  border-color: #0c8481 !important;
+}
+
+.driver-popover.travelsphere-driver-popover .ts-tour-utility-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.driver-popover.travelsphere-driver-popover .ts-tour-utility-btn {
+  all: unset;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  padding: 3px 6px;
+  border-radius: 6px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.driver-popover.travelsphere-driver-popover .ts-tour-utility-btn:hover {
+  color: #142b4a;
+  background-color: #f1f5f9;
+}
+
+.driver-popover.travelsphere-driver-popover .ts-tour-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #0f9d9a;
+  background-color: #eaf4fa;
+  border: 1px solid rgba(15, 157, 154, 0.25);
+  border-radius: 9999px;
+  padding: 3px 10px;
+  margin-bottom: 8px;
 }

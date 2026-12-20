@@ -535,6 +535,12 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
     max_id_row = cursor.fetchone()
     next_num = 901 + (max_id_row["max_id"] if max_id_row and max_id_row["max_id"] else 0)
     booking_ref = f"TS-BK-2026-{next_num}"
+    while True:
+        cursor.execute("SELECT 1 FROM bookings WHERE booking_reference = ?", (booking_ref,))
+        if not cursor.fetchone():
+            break
+        next_num += 1
+        booking_ref = f"TS-BK-2026-{next_num}"
 
     # 5. Insert Booking
     booking_status = payload.status or "Confirmed"
@@ -558,9 +564,19 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
         booking_status
     ))
     new_booking_id = cursor.lastrowid
+
+    if booking_status.title() == "Confirmed":
+        cursor.execute("""
+            UPDATE customers
+            SET bookings_count = COALESCE(bookings_count, 0) + 1,
+                total_spend = COALESCE(total_spend, 0) + ?,
+                last_booking_date = ?
+            WHERE customer_id = ?
+        """, (payload.amount, payload.travelDate, payload.customerId))
+
     conn.commit()
 
-    # 6. Event Notification: Confirmation Thank-You Notification
+    # 6. Event Notification: Confirmation Thank-You Notification & Super Admin Upcoming-Trip Alert
     if booking_status.title() == "Confirmed":
         thank_you_msg = (
             f"Thank you {cust_name} for choosing TravelSphere Ops! Your journey '{payload.packageName.strip()}' "
@@ -594,6 +610,25 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
             related_record_id=new_booking_id,
             idempotency_key=f"booking_confirmed_{new_booking_id}_bm_{branch_id}"
         )
+        # Super Admin upcoming-trip notification (strictly PII-free)
+        NotificationService.send_to_super_admin(
+            title=f"Upcoming Trip Confirmed: {booking_ref}",
+            message=(
+                f"Upcoming trip confirmed: Booking {booking_ref} for '{payload.packageName.strip()}' "
+                f"departing on {payload.travelDate} ({payload.pax} pax) at {branch_row['branch_name']}."
+            ),
+            category="Operations",
+            priority="Medium",
+            action_route="/bookings",
+            related_record_type="BOOKING",
+            related_record_id=new_booking_id,
+            idempotency_key=f"booking_upcoming_admin_{new_booking_id}"
+        )
+        try:
+            from backend.services.travel_reminder_service import TravelReminderService
+            TravelReminderService.evaluate_reminders()
+        except Exception:
+            pass
 
     # Fetch created record
     cursor.execute("SELECT * FROM bookings WHERE booking_id = ?", (new_booking_id,))
@@ -683,8 +718,28 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
     ))
     conn.commit()
 
-    # Event Notifications
+    # Event Notifications & Customer Metrics Sync
     status_changed = (new_status.strip().title() != prev_status.strip().title())
+    cust_id = booking.get("customer_id")
+
+    if status_changed and cust_id:
+        if new_status.strip().title() == "Confirmed":
+            cursor.execute("""
+                UPDATE customers
+                SET bookings_count = COALESCE(bookings_count, 0) + 1,
+                    total_spend = COALESCE(total_spend, 0) + ?,
+                    last_booking_date = ?
+                WHERE customer_id = ?
+            """, (new_amount, new_travel_date, cust_id))
+            conn.commit()
+        elif prev_status.strip().title() == "Confirmed" and new_status.strip().title() == "Cancelled":
+            cursor.execute("""
+                UPDATE customers
+                SET bookings_count = MAX(0, COALESCE(bookings_count, 0) - 1),
+                    total_spend = MAX(0.0, COALESCE(total_spend, 0) - ?)
+                WHERE customer_id = ?
+            """, (booking["amount"], cust_id))
+            conn.commit()
 
     # 1. Did status become Confirmed?
     if status_changed and new_status.strip().title() == "Confirmed":
@@ -720,6 +775,25 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
             related_record_id=booking_id,
             idempotency_key=f"booking_confirmed_{booking_id}_bm_{new_branch_id}"
         )
+        # Super Admin upcoming-trip notification (strictly PII-free)
+        NotificationService.send_to_super_admin(
+            title=f"Upcoming Trip Confirmed: {booking['booking_reference']}",
+            message=(
+                f"Upcoming trip confirmed: Booking {booking['booking_reference']} for '{new_package}' "
+                f"departing on {new_travel_date} ({new_pax} pax) at Branch #{new_branch_id}."
+            ),
+            category="Operations",
+            priority="Medium",
+            action_route="/bookings",
+            related_record_type="BOOKING",
+            related_record_id=booking_id,
+            idempotency_key=f"booking_upcoming_admin_{booking_id}"
+        )
+        try:
+            from backend.services.travel_reminder_service import TravelReminderService
+            TravelReminderService.evaluate_reminders()
+        except Exception:
+            pass
 
     # 2. Status change notification (only on actual change)
     if status_changed:

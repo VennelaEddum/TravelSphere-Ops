@@ -355,10 +355,10 @@ Manage Every Journey. Empower Every Franchise."""
         """, (customer_id, message_content, interaction_status, user_id, franchise_id, branch_id))
         interaction_id = cursor.lastrowid
 
-        # 2. Update customer status
+        # 2. Update customer status (COALESCE preserves notes when NULL)
         cursor.execute("""
             UPDATE customers
-            SET status = 'Active', loyalty_points = loyalty_points + 200, notes = notes || ' [AI Re-engagement offer logged]'
+            SET status = 'Active', loyalty_points = COALESCE(loyalty_points, 0) + 200, notes = COALESCE(notes, '') || ' [AI Re-engagement offer logged]'
             WHERE customer_id = ?
         """, (customer_id,))
 

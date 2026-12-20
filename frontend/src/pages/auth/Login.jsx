@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { ROLES } from '../../utils/rolePermissions';
+import { ROLES, canUserAccessRoute } from '../../utils/rolePermissions';
 import { DEMO_ACCOUNTS } from '../../api/authApi';
 import {
   Compass,
@@ -37,8 +37,20 @@ export const Login = () => {
   const [fieldErrors, setFieldErrors] = useState({});
   const [forgotPasswordOpen, setForgotPasswordOpen] = useState(false);
 
-  // Where to redirect after login
-  const from = location.state?.from?.pathname || '/dashboard';
+  // Where to redirect after login (fallback safely to /dashboard if role lacks access to `from`)
+  const requestedFrom = location.state?.from?.pathname;
+  const resolvePostLoginRoute = (loggedInRole) => {
+    if (
+      requestedFrom &&
+      requestedFrom !== '/login' &&
+      requestedFrom !== '/register' &&
+      requestedFrom !== '/unauthorized' &&
+      canUserAccessRoute(loggedInRole, requestedFrom)
+    ) {
+      return requestedFrom;
+    }
+    return '/dashboard';
+  };
 
   const validate = () => {
     const errors = {};
@@ -62,8 +74,8 @@ export const Login = () => {
     if (!validate()) return;
 
     try {
-      await login(email, password);
-      navigate(from, { replace: true });
+      const loggedInUser = await login(email, password);
+      navigate(resolvePostLoginRoute(loggedInUser?.role), { replace: true });
     } catch {
       // Error handled by AuthContext
     }
@@ -77,8 +89,8 @@ export const Login = () => {
       setPassword(demo.password);
       setFieldErrors({});
       try {
-        await loginAsDemo(roleName);
-        navigate(from, { replace: true });
+        const loggedInUser = await loginAsDemo(roleName);
+        navigate(resolvePostLoginRoute(loggedInUser?.role), { replace: true });
       } catch (err) {
         console.error('Demo login failed', err);
       }

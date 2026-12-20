@@ -8,7 +8,7 @@ export const Layout = () => {
   const [isCollapsed, setIsCollapsed] = useState(false);
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] flex flex-col font-sans">
+    <div className="min-h-screen bg-[#F5F7FA] flex flex-col font-sans text-[#142B4A]">
       {/* Sidebar Navigation */}
       <Sidebar
         isMobileOpen={isMobileOpen}
@@ -17,33 +17,39 @@ export const Layout = () => {
         setIsCollapsed={setIsCollapsed}
       />
 
-      {/* Main Content Area */}
+      {/* Main Content Shell */}
       <div
         className={`flex-1 flex flex-col transition-all duration-300 ease-in-out ${
           isCollapsed ? 'lg:pl-20' : 'lg:pl-64'
         }`}
       >
-        {/* Top Header */}
+        {/* Top Navigation Header */}
         <Header
           onOpenMobileMenu={() => setIsMobileOpen(true)}
           isCollapsed={isCollapsed}
         />
 
         {/* Page Content Body */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto animate-in fade-in duration-150">
           <Outlet />
         </main>
 
-        {/* Footer */}
-        <footer className="py-4 px-6 border-t border-slate-200/80 bg-white text-center text-xs text-slate-500">
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+        {/* Enterprise SaaS Footer */}
+        <footer className="py-4 px-6 border-t border-[#E2E8F0] bg-white text-xs text-[#64748B]">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <img src="/assets/travelsphere-ops-logo.png" alt="TRAVELSPHERE OPS" className="h-5 w-auto object-contain" />
+              <img
+                src="/assets/travelsphere-ops-logo.png"
+                alt="TRAVELSPHERE OPS"
+                className="h-5 w-auto object-contain"
+              />
               <span>&copy; {new Date().getFullYear()} TRAVELSPHERE OPS. All rights reserved.</span>
             </div>
             <div className="flex items-center gap-3 text-slate-400">
-              <span>Manage Every Journey. Empower Every Franchise.</span>
-              <span>&bull;</span>
+              <span className="hidden md:inline font-medium text-slate-500">
+                Manage Every Journey. Empower Every Franchise.
+              </span>
+              <span className="hidden md:inline">&bull;</span>
               <span className="font-semibold text-[#0F9D9A]">Enterprise v2.0</span>
             </div>
           </div>

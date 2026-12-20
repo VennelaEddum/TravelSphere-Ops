@@ -41,13 +41,13 @@ export const BookingTravelResources = () => {
       )}
 
       {/* Internal Navigation Header */}
-      <div className="flex border-b border-slate-200 gap-2 overflow-x-auto">
+      <div className="flex border-b border-slate-200 gap-2 overflow-x-auto bg-white px-2 pt-2 rounded-t-2xl">
         <button
           onClick={() => handleTabChange('packages')}
-          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'packages'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <Package className="w-4 h-4" />
@@ -56,10 +56,10 @@ export const BookingTravelResources = () => {
 
         <button
           onClick={() => handleTabChange('bookings')}
-          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'bookings'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <CalendarCheck className="w-4 h-4" />
@@ -68,10 +68,10 @@ export const BookingTravelResources = () => {
 
         <button
           onClick={() => handleTabChange('partners')}
-          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'partners'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <Handshake className="w-4 h-4" />

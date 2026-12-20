@@ -29,7 +29,7 @@ import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
 import { EmptyState } from '../../components/common/EmptyState';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
-import { offersApi, customerMarketingAgentApi } from '../../api/customerMarketingApi';
+import { offersApi, customerApi, customerMarketingAgentApi } from '../../api/customerMarketingApi';
 
 const KNOWN_PACKAGES = [
   'Himachal Snow Paradise & Solang Valley',
@@ -82,6 +82,7 @@ export const OffersManagement = () => {
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingOffer, setEditingOffer] = useState(null);
+  const [formError, setFormError] = useState('');
   const [formData, setFormData] = useState({
     title: '',
     description: '',
@@ -96,6 +97,10 @@ export const OffersManagement = () => {
   });
 
   // AI Recommendation State
+  const [customersList, setCustomersList] = useState([
+    { customer_id: 1, full_name: 'Aarav Sharma', tier: 'Platinum' },
+    { customer_id: 2, full_name: 'Deepak & Neha Mehta', tier: 'Gold' }
+  ]);
   const [selectedCustomerId, setSelectedCustomerId] = useState(1);
   const [aiRecs, setAiRecs] = useState(null);
   const [loadingAi, setLoadingAi] = useState(false);
@@ -110,9 +115,18 @@ export const OffersManagement = () => {
   const loadOffers = async () => {
     setLoading(true);
     try {
-      const res = await offersApi.getOffers();
+      const [res, custRes] = await Promise.all([
+        offersApi.getOffers(),
+        customerApi.getCustomers()
+      ]);
       if (res && res.offers && res.offers.length > 0) {
         setOffers(res.offers);
+      }
+      if (custRes && custRes.customers && custRes.customers.length > 0) {
+        setCustomersList(custRes.customers);
+        if (!custRes.customers.some((c) => c.customer_id === selectedCustomerId)) {
+          setSelectedCustomerId(custRes.customers[0].customer_id);
+        }
       }
     } catch (e) {
       console.warn('Using initial offers fallback:', e.message);
@@ -140,6 +154,7 @@ export const OffersManagement = () => {
 
   const handleOpenCreate = () => {
     setEditingOffer(null);
+    setFormError('');
     setFormData({
       title: '',
       description: '',
@@ -157,6 +172,7 @@ export const OffersManagement = () => {
 
   const handleOpenEdit = (off) => {
     setEditingOffer(off);
+    setFormError('');
     setFormData({
       title: off.title,
       description: off.description || '',
@@ -175,6 +191,7 @@ export const OffersManagement = () => {
   const handleSaveOffer = async (e) => {
     e.preventDefault();
     if (!formData.title || !formData.discountValue) return;
+    setFormError('');
 
     const payload = {
       title: formData.title,
@@ -200,8 +217,14 @@ export const OffersManagement = () => {
       }
       setIsModalOpen(false);
     } catch (err) {
+      if (err?.response) {
+        const detail = err.response.data?.detail;
+        const msg = Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : (detail || 'Validation failed.');
+        setFormError(msg);
+        return;
+      }
       console.error('Error saving offer on backend:', err.message);
-      // Fallback local update
+      // Fallback local update only when backend is offline
       if (editingOffer) {
         setOffers(
           offers.map((o) =>
@@ -311,7 +334,7 @@ export const OffersManagement = () => {
       />
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div data-tour="cm-offers-kpis" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <MetricCard
           title="Total Offers Configured"
           value={formatNumber(offers.length)}
@@ -343,7 +366,10 @@ export const OffersManagement = () => {
       </div>
 
       {/* Customer AI Offer Recommendations Section */}
-      <div className="bg-gradient-to-r from-teal-900 to-slate-900 rounded-2xl p-5 text-white shadow-md">
+      <div
+        data-tour="cm-ai-offer-matching"
+        className="bg-gradient-to-r from-teal-900 to-slate-900 rounded-2xl p-5 text-white shadow-md"
+      >
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-teal-500/20 border border-teal-400/30 text-teal-300">
@@ -366,11 +392,13 @@ export const OffersManagement = () => {
             <select
               value={selectedCustomerId}
               onChange={(e) => setSelectedCustomerId(Number(e.target.value))}
-              className="bg-slate-800/80 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 focus:ring-2 focus:ring-teal-400"
+              className="bg-slate-800/80 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 focus:ring-2 focus:ring-teal-400 max-w-xs"
             >
-              <option value="1">Customer #1: Aarav Sharma (Platinum)</option>
-              <option value="2">Customer #2: Deepak Mehta (Gold)</option>
-              <option value="12">Customer #12: Vikram Sethi (Bronze)</option>
+              {customersList.map((c) => (
+                <option key={c.customer_id} value={c.customer_id}>
+                  Customer #{c.customer_id}: {c.full_name} ({c.tier || 'Silver'})
+                </option>
+              ))}
             </select>
             <Button
               variant="primary"
@@ -429,7 +457,7 @@ export const OffersManagement = () => {
       </div>
 
       {/* Real-Time Checkout Validator Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+      <div data-tour="cm-checkout-validator" className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
         <div className="flex items-center gap-3 mb-4">
           <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700">
             <Calculator className="w-5 h-5" />
@@ -511,7 +539,10 @@ export const OffersManagement = () => {
       </div>
 
       {/* Main Offers Table & Filter Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div
+        data-tour="cm-offers-section"
+        className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden"
+      >
         {/* Controls Bar */}
         <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-50/50">
           <div className="relative w-full sm:w-80">
@@ -671,6 +702,11 @@ export const OffersManagement = () => {
         size="md"
       >
         <form onSubmit={handleSaveOffer} className="space-y-4 text-xs">
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {formError}
+            </div>
+          )}
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Offer Title *</label>
             <input

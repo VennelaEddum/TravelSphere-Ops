@@ -3,6 +3,7 @@ import random
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, status, Depends
 from database.db_connection import get_connection
+from database.seed_demo_users import seed_demo_users
 from backend.auth_utils import hash_password, verify_password, create_access_token
 from backend.schemas import RegisterRequest, LoginRequest, LoginResponse, RegistrationResponse, UserResponse
 from backend.services.notification_service import NotificationService
@@ -284,7 +285,7 @@ def login(request: LoginRequest):
             detail=f"Your registration application ({reg_record['reference_id']}) was rejected by Head Office administration. Please contact support."
         )
 
-    # 2. Check in `users` table for active approved user
+    # 2. Check in `users` table for active approved user (seed demo users on-demand if DB wasn't pre-seeded)
     cursor.execute("""
         SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.title,
                u.branch_id, u.branch_name, u.franchise_id, u.city, u.is_active,
@@ -294,6 +295,19 @@ def login(request: LoginRequest):
         WHERE LOWER(u.email) = ?
     """, (email_clean,))
     user_record = cursor.fetchone()
+
+    if not user_record and email_clean in DEMO_ACCOUNTS:
+        seed_demo_users(conn)
+        conn.commit()
+        cursor.execute("""
+            SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.title,
+                   u.branch_id, u.branch_name, u.franchise_id, u.city, u.is_active,
+                   f.franchise_name
+            FROM users u
+            LEFT JOIN franchises f ON u.franchise_id = f.franchise_id
+            WHERE LOWER(u.email) = ?
+        """, (email_clean,))
+        user_record = cursor.fetchone()
 
     if user_record:
         if not user_record["is_active"]:
@@ -338,7 +352,7 @@ def login(request: LoginRequest):
                     city=user_record["city"] or "India",
                     assignedModules=assigned_mods
                 ),
-                isDemo=False
+                isDemo=(email_clean in DEMO_ACCOUNTS)
             )
         else:
             conn.close()
@@ -348,35 +362,6 @@ def login(request: LoginRequest):
             )
 
     conn.close()
-
-    # 3. Fallback to demo accounts for evaluator convenience
-    if email_clean in DEMO_ACCOUNTS:
-        demo = DEMO_ACCOUNTS[email_clean]
-        if demo["password"] == request.password:
-            token = f"demo_jwt_token_{demo['role'].replace(' ', '_').lower()}_{int(datetime.now().timestamp())}"
-            return LoginResponse(
-                success=True,
-                token=token,
-                user=UserResponse(
-                    id=demo["id"],
-                    email=demo["email"],
-                    name=demo["name"],
-                    role=demo["role"],
-                    title=demo["title"],
-                    franchiseId=demo.get("franchiseId"),
-                    franchiseName=demo.get("franchiseName"),
-                    branchId=demo["branchId"],
-                    branchName=demo["branchName"],
-                    city=demo["city"],
-                    assignedModules=demo["assignedModules"]
-                ),
-                isDemo=True
-            )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid password for demo account."
-            )
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

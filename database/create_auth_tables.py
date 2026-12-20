@@ -55,6 +55,7 @@ def create_auth_tables():
             title TEXT,
             branch_id INTEGER,
             branch_name TEXT,
+            franchise_id INTEGER,
             city TEXT,
             is_active INTEGER DEFAULT 1,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -85,53 +86,12 @@ def create_auth_tables():
             (branch, code, role)
         )
 
-    # Seed default system users (Super Admin and demo accounts) with real bcrypt hashes
+    # Seed default system/demo users idempotently via shared demo user seeder
+    from database.seed_demo_users import seed_demo_users
+    seed_demo_users(connection)
+
     def hash_password(pwd: str) -> str:
         return bcrypt.hashpw(pwd.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-
-    seed_users = [
-        (
-            "admin@travelsphere.demo",
-            hash_password("Admin@123"),
-            "Rujaal Ghate",
-            "+91 98200 11223",
-            "Super Admin",
-            "Head Office Administrator",
-            None,
-            "All Branches",
-            "Mumbai HQ"
-        ),
-        (
-            "owner@travelsphere.demo",
-            hash_password("Owner@123"),
-            "Vennela Eddum",
-            "+91 98200 44556",
-            "Franchise Owner",
-            "Franchise Partner & Principal",
-            1,
-            "Mumbai",
-            "Mumbai, Maharashtra"
-        ),
-        (
-            "manager@travelsphere.demo",
-            hash_password("Manager@123"),
-            "Utkarsh Sharma",
-            "+91 98200 77889",
-            "Franchise Manager",
-            "Branch Operations Manager",
-            1,
-            "Mumbai",
-            "Mumbai, Maharashtra"
-        )
-    ]
-
-    for email, pwd_hash, name, phone, role, title, branch_id, branch_name, city in seed_users:
-        cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
-        if not cursor.fetchone():
-            cursor.execute("""
-                INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, city, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-            """, (email, pwd_hash, name, phone, role, title, branch_id, branch_name, city))
 
     # Also seed a realistic pending registration request for Super Admin demonstration
     cursor.execute("SELECT id FROM registration_requests WHERE reference_id = 'REG-2026-4821'")

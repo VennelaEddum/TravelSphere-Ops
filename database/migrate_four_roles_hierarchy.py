@@ -66,80 +66,9 @@ def migrate_database():
     cursor.execute("UPDATE users SET role = 'Branch Manager' WHERE role = 'Franchise Manager'")
     cursor.execute("UPDATE registration_requests SET account_type = 'Branch Manager' WHERE account_type = 'Franchise Manager'")
 
-    # 7. Seed/Update the four authorized roles demo accounts
-    demo_users = [
-        (
-            1,
-            "admin@travelsphere.demo",
-            hash_password("Admin@123"),
-            "Rujaal Ghate",
-            "+91 98200 11223",
-            "Super Admin",
-            "Head Office Administrator",
-            None,
-            "All Branches",
-            None,
-            "Mumbai HQ",
-            1
-        ),
-        (
-            2,
-            "owner@travelsphere.demo",
-            hash_password("Owner@123"),
-            "Vennela Eddum",
-            "+91 98200 44556",
-            "Franchise Owner",
-            "Franchise Partner & Principal",
-            None,
-            "West Coast Franchise (Mumbai & Pune)",
-            1,
-            "Mumbai, Maharashtra",
-            1
-        ),
-        (
-            3,
-            "manager@travelsphere.demo",
-            hash_password("Manager@123"),
-            "Utkarsh Sharma",
-            "+91 98200 77889",
-            "Branch Manager",
-            "Branch Operations Manager",
-            1,
-            "Mumbai",
-            1,
-            "Mumbai, Maharashtra",
-            1
-        ),
-        (
-            4,
-            "staff@travelsphere.demo",
-            hash_password("Staff@123"),
-            "Sneha Rao",
-            "+91 98200 33445",
-            "Staff",
-            "Senior Travel Consultant & Booking Specialist",
-            1,
-            "Mumbai",
-            1,
-            "Mumbai, Maharashtra",
-            1
-        )
-    ]
-
-    for uid, email, phash, name, phone, role, title, bid, bname, fid, city, is_act in demo_users:
-        cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
-        row = cursor.fetchone()
-        if row:
-            cursor.execute("""
-                UPDATE users
-                SET role = ?, title = ?, branch_id = ?, branch_name = ?, franchise_id = ?, is_active = ?, password_hash = ?
-                WHERE email = ?
-            """, (role, title, bid, bname, fid, is_act, phash, email))
-        else:
-            cursor.execute("""
-                INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, franchise_id, city, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (email, phash, name, phone, role, title, bid, bname, fid, city, is_act))
+    # 7. Idempotently seed/verify the four authorized role demo accounts via shared seeder
+    from database.seed_demo_users import seed_demo_users
+    seed_demo_users(conn)
 
     # 8. Create tasks table for workforce management
     cursor.execute("""

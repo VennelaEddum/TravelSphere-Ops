@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import {
@@ -24,7 +25,10 @@ import {
   Gift,
   ShieldCheck,
   ShieldAlert,
-  MessageSquare
+  MessageSquare,
+  Bell,
+  Clock,
+  ArrowRight
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -35,9 +39,9 @@ import { Drawer } from '../../components/common/Drawer';
 import { EmptyState } from '../../components/common/EmptyState';
 import { INITIAL_CUSTOMERS } from '../../mock/customerData';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
-import { customerApi, customerMarketingAgentApi } from '../../api/customerMarketingApi';
+import { customerApi, customerMarketingAgentApi, notificationsApi } from '../../api/customerMarketingApi';
 
-export const CustomerManagement = () => {
+export const CustomerManagement = ({ tourFocusStep = null }) => {
   const { user, role, selectedBranch } = useAuth();
 
   // Branch filtering based on role
@@ -50,17 +54,20 @@ export const CustomerManagement = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [tierFilter, setTierFilter] = useState('All');
 
-  // AI Agent States
+  // AI Agent States & Notifications Snapshot
   const [churnRisks, setChurnRisks] = useState([]);
   const [aiRecommendations, setAiRecommendations] = useState(null);
   const [loadingRecs, setLoadingRecs] = useState(false);
   const [reengageStatus, setReengageStatus] = useState(null);
+  const [moduleNotifs, setModuleNotifs] = useState([]);
+  const tourOpenedDrawerRef = useRef(false);
 
   // Modals & Drawers
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [formError, setFormError] = useState('');
 
   // Form state
   const [formData, setFormData] = useState({
@@ -68,6 +75,7 @@ export const CustomerManagement = () => {
     email: '',
     phone: '',
     city: '',
+    branchId: 1,
     tier: 'Silver',
     preferredDestinations: 'Goa, Kerala',
     communicationConsent: false,
@@ -91,6 +99,7 @@ export const CustomerManagement = () => {
       ? c.preferred_destinations.split(',').map((s) => s.trim())
       : (c.preferredDestinations || []),
     assignedBranch: c.branch_name || c.assignedBranch || 'Mumbai',
+    branch_id: c.branch_id || 1,
     joinedDate: c.created_at ? c.created_at.slice(0, 10) : (c.joinedDate || 'Recently'),
     lastTrip: c.last_booking_date ? `Trip on ${c.last_booking_date}` : (c.lastTrip || 'No recent trip'),
     history: c.booking_history || c.history || [],
@@ -125,6 +134,15 @@ export const CustomerManagement = () => {
       }
     } catch (e) {
       console.warn('AI churn risks failed to load:', e);
+    }
+
+    try {
+      const notifRes = await notificationsApi.getNotifications({ limit: 30 });
+      if (notifRes && notifRes.notifications) {
+        setModuleNotifs(notifRes.notifications);
+      }
+    } catch (e) {
+      console.warn('Notifications snapshot failed to load:', e);
     } finally {
       setLoading(false);
     }
@@ -134,9 +152,10 @@ export const CustomerManagement = () => {
     loadData();
   }, [selectedBranch, role]);
 
-  const branchScopedCustomers = (branchScope === 'All Branches' || role === ROLES.SUPER_ADMIN)
+  // Backend /customers enforces 4-role RBAC isolation. Only filter by selectedBranch for Super Admin.
+  const branchScopedCustomers = (role !== ROLES.SUPER_ADMIN || selectedBranch === 'All Branches')
     ? customers
-    : customers.filter((c) => c.assignedBranch === branchScope || !c.assignedBranch);
+    : customers.filter((c) => c.assignedBranch === selectedBranch || !c.assignedBranch);
 
   const filteredCustomers = branchScopedCustomers.filter((c) => {
     const matchesSearch =
@@ -148,6 +167,18 @@ export const CustomerManagement = () => {
     return matchesSearch && matchesTier;
   });
 
+  useEffect(() => {
+    if (tourFocusStep === 'profile') {
+      if (!isDrawerOpen && filteredCustomers.length > 0) {
+        tourOpenedDrawerRef.current = true;
+        handleOpenView(filteredCustomers[0]);
+      }
+    } else if (tourOpenedDrawerRef.current) {
+      tourOpenedDrawerRef.current = false;
+      setIsDrawerOpen(false);
+    }
+  }, [tourFocusStep, filteredCustomers.length]);
+
   const totalCount = branchScopedCustomers.length;
   const repeatCount = branchScopedCustomers.filter((c) => c.totalTrips > 1).length;
   const newCount = totalCount - repeatCount;
@@ -155,11 +186,24 @@ export const CustomerManagement = () => {
 
   // Handlers
   const handleOpenAdd = () => {
+    setFormError('');
+    const defaultBranchId =
+      user?.branchId ||
+      (selectedBranch === 'Pune'
+        ? 2
+        : selectedBranch === 'Hyderabad'
+        ? 3
+        : selectedBranch === 'Nagpur'
+        ? 4
+        : selectedBranch === 'Bengaluru'
+        ? 5
+        : 1);
     setFormData({
       name: '',
       email: '',
       phone: '',
       city: branchScope === 'All Branches' ? 'Mumbai' : branchScope,
+      branchId: defaultBranchId,
       tier: 'Silver',
       preferredDestinations: 'Goa, Kerala',
       communicationConsent: false,
@@ -171,12 +215,14 @@ export const CustomerManagement = () => {
   const handleSaveAdd = async (e) => {
     e.preventDefault();
     if (!formData.name) return;
+    setFormError('');
 
     const payload = {
       fullName: formData.name,
       email: formData.email || `traveler_${Date.now()}@travelsphere.demo`,
       phone: formData.phone,
       city: formData.city,
+      branchId: Number(formData.branchId) || user?.branchId || 1,
       tier: formData.tier,
       preferredDestinations: formData.preferredDestinations,
       communicationConsent: Boolean(formData.communicationConsent),
@@ -193,7 +239,13 @@ export const CustomerManagement = () => {
       await customerApi.createCustomer(payload);
       await loadData();
     } catch (err) {
-      console.warn('Saving locally due to API notice:', err);
+      if (err?.response) {
+        const detail = err.response.data?.detail;
+        const msg = Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : (detail || 'Could not save customer profile.');
+        setFormError(msg);
+        return;
+      }
+      console.warn('Saving locally due to offline backend:', err);
       const newCust = normalizeCustomer({
         customer_id: Date.now(),
         full_name: formData.name,
@@ -216,12 +268,14 @@ export const CustomerManagement = () => {
   };
 
   const handleOpenEdit = (c) => {
+    setFormError('');
     setSelectedCustomer(c);
     setFormData({
       name: c.name,
       email: c.email,
       phone: c.phone,
       city: c.city,
+      branchId: c.branch_id || 1,
       tier: c.tier,
       preferredDestinations: Array.isArray(c.preferredDestinations) ? c.preferredDestinations.join(', ') : c.preferredDestinations,
       communicationConsent: Boolean(c.communicationConsent),
@@ -236,11 +290,15 @@ export const CustomerManagement = () => {
 
   const handleSaveEdit = async (e) => {
     e.preventDefault();
+    setFormError('');
     const payload = {
       fullName: formData.name,
       phone: formData.phone,
       tier: formData.tier,
       preferredDestinations: formData.preferredDestinations,
+      ...(role === ROLES.SUPER_ADMIN || role === ROLES.FRANCHISE_OWNER
+        ? { branchId: Number(formData.branchId) || selectedCustomer?.branch_id || 1 }
+        : {}),
       communicationConsent: Boolean(formData.communicationConsent),
       communicationPreferences: formData.communicationConsent
         ? {
@@ -254,6 +312,12 @@ export const CustomerManagement = () => {
       await customerApi.updateCustomer(selectedCustomer.id, payload);
       await loadData();
     } catch (err) {
+      if (err?.response) {
+        const detail = err.response.data?.detail;
+        const msg = Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : (detail || 'Could not update customer profile.');
+        setFormError(msg);
+        return;
+      }
       setCustomers(
         customers.map((c) =>
           c.id === selectedCustomer.id
@@ -331,6 +395,13 @@ export const CustomerManagement = () => {
     }
   };
 
+  const bookingEngagementNotifs = moduleNotifs.filter((n) =>
+    ['Booking', 'Customer Engagement', 'Operations'].includes(n.category)
+  );
+  const reminderNotifs = moduleNotifs.filter((n) =>
+    ['Travel Reminder', 'Customer Travel Reminder'].includes(n.category)
+  );
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -348,7 +419,7 @@ export const CustomerManagement = () => {
           )
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2" data-tour="cm-customer-actions">
             <Button variant="secondary" size="md" icon={RefreshCw} onClick={loadData}>
               Sync Data
             </Button>
@@ -359,9 +430,12 @@ export const CustomerManagement = () => {
         }
       />
 
-      {/* AI Customer Marketing Intelligence Banner */}
-      {churnRisks.length > 0 && (
-        <div className="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      {/* AI Customer Marketing Intelligence & Churn-Risk Insights Banner */}
+      {churnRisks.length > 0 ? (
+        <div
+          data-tour="cm-churn-insights"
+          className="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+        >
           <div className="flex items-start gap-3.5">
             <div className="p-2.5 rounded-xl bg-amber-100/80 text-amber-700 mt-0.5">
               <Sparkles className="w-5 h-5" />
@@ -388,6 +462,26 @@ export const CustomerManagement = () => {
           >
             Review & Re-engage
           </Button>
+        </div>
+      ) : (
+        <div
+          data-tour="cm-churn-insights"
+          className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-4 shadow-xs flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold text-[#142B4A]">
+                Customer Engagement & Churn-Risk Insights
+              </h3>
+              <p className="text-xs text-[#64748B]">
+                All monitored customer accounts currently maintain healthy booking activity (0 high-risk alerts).
+              </p>
+            </div>
+          </div>
+          <Badge variant="success" size="sm">Healthy Engagement</Badge>
         </div>
       )}
 
@@ -426,8 +520,76 @@ export const CustomerManagement = () => {
         />
       </div>
 
+      {/* Automated Notifications & Smart Travel Reminders Strip */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div
+          data-tour="cm-notifications-summary"
+          className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-xs flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="p-2.5 rounded-xl bg-[#EAF4FA] text-[#0F9D9A] shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-xs sm:text-sm font-bold text-[#142B4A]">
+                  In-App Notifications & Confirmations
+                </h3>
+                <Badge variant="primary" size="sm">
+                  {bookingEngagementNotifs.length} Recent
+                </Badge>
+              </div>
+              <p className="text-xs text-[#64748B] mt-1 line-clamp-1">
+                {bookingEngagementNotifs[0]?.title || 'Booking confirmations, thank-you notices, status updates & Super Admin alerts.'}
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/notifications"
+            className="text-xs font-bold text-[#0F9D9A] hover:text-[#0c8481] inline-flex items-center gap-1 shrink-0 mt-0.5"
+          >
+            <span>View</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+
+        <div
+          data-tour="cm-travel-reminders"
+          className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-xs flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="p-2.5 rounded-xl bg-amber-50 text-amber-600 shrink-0">
+              <Clock className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-xs sm:text-sm font-bold text-[#142B4A]">
+                  Smart Travel Reminders (10-Day & 3-Day)
+                </h3>
+                <Badge variant="warning" size="sm">
+                  {reminderNotifs.length} Active
+                </Badge>
+              </div>
+              <p className="text-xs text-[#64748B] mt-1 line-clamp-1">
+                {reminderNotifs[0]?.title || 'Automated 10-day destination & 3-day pre-departure staff-preview reminders.'}
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/booking-resources?tab=bookings"
+            className="text-xs font-bold text-[#0F9D9A] hover:text-[#0c8481] inline-flex items-center gap-1 shrink-0 mt-0.5"
+          >
+            <span>Bookings</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      </div>
+
       {/* Customers Table Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div
+        data-tour="cm-customers-table"
+        className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden"
+      >
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative w-full sm:w-80">
@@ -586,6 +748,11 @@ export const CustomerManagement = () => {
         }
       >
         <form onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {formError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label>
             <input
@@ -646,6 +813,27 @@ export const CustomerManagement = () => {
               </select>
             </div>
           </div>
+
+          {(role === ROLES.SUPER_ADMIN || role === ROLES.FRANCHISE_OWNER) && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Assigned Franchise Branch *</label>
+              <select
+                value={formData.branchId}
+                onChange={(e) => setFormData({ ...formData, branchId: Number(e.target.value) })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              >
+                <option value={1}>Mumbai (West Coast Tourism Holdings)</option>
+                <option value={2}>Pune (West Coast Tourism Holdings)</option>
+                {role === ROLES.SUPER_ADMIN && (
+                  <>
+                    <option value={3}>Hyderabad (Deccan Travel Enterprises)</option>
+                    <option value={4}>Nagpur (Vidarbha Holiday Network)</option>
+                    <option value={5}>Bengaluru (Deccan Travel Enterprises)</option>
+                  </>
+                )}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Preferred Destinations (comma separated)</label>
@@ -764,6 +952,11 @@ export const CustomerManagement = () => {
         }
       >
         <form onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {formError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
             <input
@@ -797,6 +990,27 @@ export const CustomerManagement = () => {
               </select>
             </div>
           </div>
+
+          {(role === ROLES.SUPER_ADMIN || role === ROLES.FRANCHISE_OWNER) && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Assigned Franchise Branch *</label>
+              <select
+                value={formData.branchId}
+                onChange={(e) => setFormData({ ...formData, branchId: Number(e.target.value) })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              >
+                <option value={1}>Mumbai (West Coast Tourism Holdings)</option>
+                <option value={2}>Pune (West Coast Tourism Holdings)</option>
+                {role === ROLES.SUPER_ADMIN && (
+                  <>
+                    <option value={3}>Hyderabad (Deccan Travel Enterprises)</option>
+                    <option value={4}>Nagpur (Vidarbha Holiday Network)</option>
+                    <option value={5}>Bengaluru (Deccan Travel Enterprises)</option>
+                  </>
+                )}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Preferred Destinations (comma separated)</label>
@@ -900,9 +1114,12 @@ export const CustomerManagement = () => {
       {/* Customer Profile & Trip History Drawer */}
       <Drawer
         isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
+        onClose={() => {
+          tourOpenedDrawerRef.current = false;
+          setIsDrawerOpen(false);
+        }}
         title={selectedCustomer?.name}
-        subtitle={`${selectedCustomer?.city} &bull; ${selectedCustomer?.tier} Member`}
+        subtitle={`${selectedCustomer?.city} • ${selectedCustomer?.tier} Member`}
       >
         {selectedCustomer && (
           <div className="space-y-6 text-xs sm:text-sm">
@@ -983,9 +1200,10 @@ export const CustomerManagement = () => {
               )}
             </div>
 
-            {/* Contact & Preferences */}
-            <div className="space-y-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">Contact & Preferences</h4>
+            {/* Contact, Preferences & Booking History */}
+            <div data-tour="cm-profile-history" className="space-y-4">
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">Contact & Preferences</h4>
               <div className="p-3.5 rounded-xl border border-slate-100 bg-white space-y-2">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Phone:</span>
@@ -1080,6 +1298,7 @@ export const CustomerManagement = () => {
                 </div>
               </div>
             )}
+            </div>
           </div>
         )}
       </Drawer>

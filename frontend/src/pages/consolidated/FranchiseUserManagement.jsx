@@ -200,33 +200,37 @@ export const FranchiseUserManagement = () => {
       )}
 
       {/* Consolidated Internal Tab Navigation */}
-      <div className="flex border-b border-slate-200 gap-2">
+      <div className="flex border-b border-slate-200 gap-2 bg-white px-2 pt-2 rounded-t-2xl">
         <button
           onClick={() => handleTabChange('directory')}
-          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition-colors ${
+          className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
             activeTab === 'directory'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <Building2 className="w-4 h-4" />
           <span>Franchise Directory</span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">
+          <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
+            activeTab === 'directory' ? 'bg-[#0F9D9A]/10 text-[#0F9D9A]' : 'bg-slate-100 text-slate-600'
+          }`}>
             {totalBranches}
           </span>
         </button>
 
         <button
           onClick={() => handleTabChange('users')}
-          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition-colors ${
+          className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
             activeTab === 'users'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <Users className="w-4 h-4" />
           <span>User Management</span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">
+          <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
+            activeTab === 'users' ? 'bg-[#0F9D9A]/10 text-[#0F9D9A]' : 'bg-slate-100 text-slate-600'
+          }`}>
             {usersList.length}
           </span>
         </button>

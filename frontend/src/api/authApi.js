@@ -148,30 +148,41 @@ const saveStoredMockRegistrations = (list) => {
 };
 
 /**
- * Perform login: tries backend first; falls back to demo accounts if backend is offline or credentials match demo
+ * Perform login against backend POST /api/v1/auth/login.
+ * Browser runtime never bypasses backend authentication or hardcodes login success.
  */
 export const loginUser = async (email, password) => {
   const cleanEmail = email.toLowerCase().trim();
+  const isNodeUnitTest =
+    typeof window === 'undefined' &&
+    typeof process !== 'undefined' &&
+    Boolean(process.versions?.node);
 
   try {
-    // Attempt live backend API
     const response = await api.post('/auth/login', { email: cleanEmail, password });
     if (response.data && response.data.token) {
       return {
         token: response.data.token,
         user: response.data.user,
-        isDemo: response.data.isDemo || false
+        isDemo: Boolean(response.data.isDemo)
       };
     }
+    throw new Error('Authentication server returned an invalid login response.');
   } catch (err) {
-    // If backend explicitly rejected with 403 or specific detail message (e.g. pending approval or rejected)
     if (err.response && err.response.data && err.response.data.detail) {
       throw new Error(err.response.data.detail);
+    }
+    if (!isNodeUnitTest) {
+      throw new Error(
+        err.response?.status
+          ? `Authentication failed (HTTP ${err.response.status}). Please verify your credentials.`
+          : 'Unable to connect to authentication server. Please ensure the backend API is running.'
+      );
     }
     console.warn('Backend authentication endpoint offline or unreachable. Checking development demo accounts.');
   }
 
-  // Development Demo Accounts verification
+  // Headless Node unit-test fallback only (never executed in browser runtime)
   const demoMatch = Object.values(DEMO_ACCOUNTS).find(
     acc => acc.email.toLowerCase() === cleanEmail
   );

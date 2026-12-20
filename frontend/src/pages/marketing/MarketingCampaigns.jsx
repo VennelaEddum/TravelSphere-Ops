@@ -260,7 +260,7 @@ export const MarketingCampaigns = () => {
       />
 
       {/* Top 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div data-tour="cm-marketing-kpis" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <MetricCard
           title="Active Lead Campaigns"
           value={formatNumber(activeCount)}
@@ -295,7 +295,7 @@ export const MarketingCampaigns = () => {
       </div>
 
       {/* Analytics Charts Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div data-tour="cm-marketing-analytics" className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Channel Distribution */}
         <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
           <div className="flex items-center justify-between mb-4">
@@ -351,7 +351,7 @@ export const MarketingCampaigns = () => {
       </div>
 
       {/* Campaigns Table Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div data-tour="cm-marketing-table" className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative w-full sm:w-80">

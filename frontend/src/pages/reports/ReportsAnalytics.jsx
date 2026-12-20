@@ -209,13 +209,13 @@ export const ReportsAnalytics = () => {
       />
 
       {/* Report Categories Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto pb-1">
+      <div className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto pb-1 bg-white px-2 pt-2 rounded-t-2xl">
         <button
           onClick={() => setActiveReportTab('performance')}
-          className={`pb-3 px-4 text-xs sm:text-sm font-semibold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all ${
+          className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeReportTab === 'performance'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <BarChart3 className="w-4 h-4" />
@@ -224,10 +224,10 @@ export const ReportsAnalytics = () => {
 
         <button
           onClick={() => setActiveReportTab('finance')}
-          className={`pb-3 px-4 text-xs sm:text-sm font-semibold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all ${
+          className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeReportTab === 'finance'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <DollarSign className="w-4 h-4" />
@@ -236,10 +236,10 @@ export const ReportsAnalytics = () => {
 
         <button
           onClick={() => setActiveReportTab('bookings')}
-          className={`pb-3 px-4 text-xs sm:text-sm font-semibold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all ${
+          className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeReportTab === 'bookings'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <FileText className="w-4 h-4" />
@@ -248,10 +248,10 @@ export const ReportsAnalytics = () => {
 
         <button
           onClick={() => setActiveReportTab('packages')}
-          className={`pb-3 px-4 text-xs sm:text-sm font-semibold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all ${
+          className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeReportTab === 'packages'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <Package className="w-4 h-4" />
@@ -260,10 +260,10 @@ export const ReportsAnalytics = () => {
 
         <button
           onClick={() => setActiveReportTab('satisfaction')}
-          className={`pb-3 px-4 text-xs sm:text-sm font-semibold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all ${
+          className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeReportTab === 'satisfaction'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <Star className="w-4 h-4" />

@@ -42,6 +42,8 @@ export const Notifications = () => {
 
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [evaluatingReminders, setEvaluatingReminders] = useState(false);
+  const [evalBanner, setEvalBanner] = useState(null);
   const [activeCategory, setActiveCategory] = useState('All');
   const [priorityFilter, setPriorityFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -85,10 +87,11 @@ export const Notifications = () => {
     loadNotifications();
   }, [userBranch, role]);
 
-  // Scoping notifications by branch (or show all if branch is 'All Branches' or Super Admin)
-  const branchScopedNotifications = (userBranch === 'All Branches' || role === ROLES.SUPER_ADMIN)
+  // Backend /notifications already enforces strict 4-tier RBAC scoping.
+  // Only filter by header branch selector when Super Admin chooses a specific branch.
+  const branchScopedNotifications = (role !== ROLES.SUPER_ADMIN || selectedBranch === 'All Branches')
     ? notifications
-    : notifications.filter((n) => !n.branch || n.branch === userBranch || n.category === 'System' || n.category === 'Marketing');
+    : notifications.filter((n) => !n.branch || n.branch === selectedBranch);
 
   const filteredNotifications = branchScopedNotifications.filter((n) => {
     const matchesSearch =
@@ -154,7 +157,39 @@ export const Notifications = () => {
     }
   };
 
-  const categories = ['All', 'Branch Performance', 'Customer Engagement', 'Marketing', 'Inventory', 'System', 'Bookings', 'Staff', 'Finance'];
+  const handleEvaluateReminders = async () => {
+    setEvaluatingReminders(true);
+    setEvalBanner(null);
+    try {
+      const res = await notificationsApi.evaluateReminders();
+      setEvalBanner({
+        type: 'success',
+        text: `Evaluated ${res.evaluated_bookings} confirmed booking(s): ${res.destination_10d_reminders} 10-day destination, ${res.predeparture_3d_reminders} 3-day pre-departure, ${res.admin_upcoming_notifications} Super Admin alert(s) generated (${res.duplicates_suppressed} duplicates suppressed).`
+      });
+      await loadNotifications();
+    } catch (e) {
+      setEvalBanner({
+        type: 'error',
+        text: e?.response?.data?.detail || 'Failed to evaluate travel reminders.'
+      });
+    } finally {
+      setEvaluatingReminders(false);
+    }
+  };
+
+  const categories = [
+    'All',
+    'Booking',
+    'Travel Reminder',
+    'Customer Travel Reminder',
+    'Customer Engagement',
+    'Operations',
+    'Marketing',
+    'Administrative',
+    'System',
+    'Branch Performance',
+    'Finance'
+  ];
 
   return (
     <div className="space-y-6">
@@ -166,7 +201,18 @@ export const Notifications = () => {
           { label: 'Notifications' }
         ]}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {role === ROLES.SUPER_ADMIN && (
+              <Button
+                variant="primary"
+                size="md"
+                icon={Sparkles}
+                onClick={handleEvaluateReminders}
+                disabled={evaluatingReminders}
+              >
+                {evaluatingReminders ? 'Evaluating...' : 'Evaluate Travel Reminders (10d / 3d)'}
+              </Button>
+            )}
             <Button variant="secondary" size="md" icon={RefreshCw} onClick={loadNotifications}>
               Refresh
             </Button>
@@ -182,6 +228,17 @@ export const Notifications = () => {
           </div>
         }
       />
+
+      {evalBanner && (
+        <div className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2 ${
+          evalBanner.type === 'success'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : 'bg-rose-50 border-rose-200 text-rose-900'
+        }`}>
+          <span>{evalBanner.text}</span>
+          <button onClick={() => setEvalBanner(null)} className="font-bold px-2">×</button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -226,10 +283,10 @@ export const Notifications = () => {
             <button
               key={cat}
               onClick={() => setActiveCategory(cat)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                 activeCategory === cat
-                  ? 'bg-teal-600 text-white shadow-xs'
-                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  ? 'bg-[#0F9D9A] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
               {cat}
@@ -246,7 +303,7 @@ export const Notifications = () => {
               placeholder="Search notifications..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3.5 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className="w-full pl-9 pr-3.5 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0F9D9A] text-slate-900 transition-all"
             />
           </div>
 

@@ -400,8 +400,16 @@ def update_customer(customer_id: int, payload: CustomerUpdate, authorization: Op
         updates.append("full_name = ?")
         params.append(payload.fullName.strip())
     if payload.email is not None:
+        clean_email = payload.email.strip().lower()
+        cursor.execute(
+            "SELECT customer_id FROM customers WHERE LOWER(email) = ? AND customer_id != ?",
+            (clean_email, customer_id)
+        )
+        if cursor.fetchone():
+            conn.close()
+            raise HTTPException(status_code=400, detail="Another customer with this email already exists.")
         updates.append("email = ?")
-        params.append(payload.email.strip().lower())
+        params.append(clean_email)
     if payload.phone is not None:
         updates.append("phone = ?")
         params.append(payload.phone.strip())

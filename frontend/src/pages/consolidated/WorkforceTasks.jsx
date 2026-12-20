@@ -89,14 +89,14 @@ export const WorkforceTasks = () => {
   return (
     <div className="space-y-6">
       {/* Role Navigation Bar */}
-      <div className="flex border-b border-slate-200 gap-2 overflow-x-auto">
+      <div className="flex border-b border-slate-200 gap-2 overflow-x-auto bg-white px-2 pt-2 rounded-t-2xl">
         {!isStaff && (
           <button
             onClick={() => handleTabChange('directory')}
-            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+            className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
               activeTab === 'directory'
-                ? 'border-teal-600 text-teal-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-[#0F9D9A] text-[#0F9D9A]'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
             }`}
           >
             <Users className="w-4 h-4" />
@@ -106,10 +106,10 @@ export const WorkforceTasks = () => {
 
         <button
           onClick={() => handleTabChange('tasks')}
-          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'tasks'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <CheckSquare className="w-4 h-4" />
@@ -118,10 +118,10 @@ export const WorkforceTasks = () => {
 
         <button
           onClick={() => handleTabChange('attendance')}
-          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'attendance'
-              ? 'border-teal-600 text-teal-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-[#0F9D9A] text-[#0F9D9A]'
+              : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
           }`}
         >
           <Clock className="w-4 h-4" />
@@ -131,10 +131,10 @@ export const WorkforceTasks = () => {
         {isStaff && (
           <button
             onClick={() => handleTabChange('personal')}
-            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+            className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
               activeTab === 'personal'
-                ? 'border-teal-600 text-teal-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-[#0F9D9A] text-[#0F9D9A]'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
             }`}
           >
             <UserCheck className="w-4 h-4" />
@@ -145,10 +145,10 @@ export const WorkforceTasks = () => {
         {!isStaff && (
           <button
             onClick={() => handleTabChange('productivity')}
-            className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+            className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
               activeTab === 'productivity'
-                ? 'border-teal-600 text-teal-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-[#0F9D9A] text-[#0F9D9A]'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
             }`}
           >
             <TrendingUp className="w-4 h-4" />

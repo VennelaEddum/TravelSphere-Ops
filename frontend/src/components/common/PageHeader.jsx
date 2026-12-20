@@ -9,19 +9,19 @@ export const PageHeader = ({
   badge
 }) => {
   return (
-    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6 pb-4 border-b border-slate-200/80">
+    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6 pb-4 border-b border-[#E2E8F0]">
       <div>
         {breadcrumbs.length > 0 && (
-          <nav className="flex items-center gap-1.5 text-xs text-slate-500 mb-1.5">
+          <nav className="flex items-center gap-1.5 text-xs text-[#64748B] mb-2 font-medium">
             {breadcrumbs.map((crumb, idx) => (
               <React.Fragment key={idx}>
                 {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
                 {crumb.href ? (
-                  <a href={crumb.href} className="hover:text-teal-600 transition-colors">
+                  <a href={crumb.href} className="hover:text-[#0F9D9A] transition-colors">
                     {crumb.label}
                   </a>
                 ) : (
-                  <span className={idx === breadcrumbs.length - 1 ? 'text-slate-800 font-medium' : ''}>
+                  <span className={idx === breadcrumbs.length - 1 ? 'text-[#142B4A] font-semibold' : ''}>
                     {crumb.label}
                   </span>
                 )}
@@ -30,14 +30,14 @@ export const PageHeader = ({
           </nav>
         )}
 
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+        <div className="flex items-center gap-3">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#142B4A] tracking-tight">
             {title}
           </h1>
           {badge}
         </div>
         {subtitle && (
-          <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-3xl leading-relaxed">
+          <p className="text-xs sm:text-sm text-[#64748B] mt-1 max-w-3xl leading-relaxed">
             {subtitle}
           </p>
         )}

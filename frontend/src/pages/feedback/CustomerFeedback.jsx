@@ -171,7 +171,7 @@ export const CustomerFeedback = () => {
       />
 
       {/* Top 5 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div data-tour="cm-feedback-kpis" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <MetricCard
           title="Average Customer Rating"
           value={`${summary?.averageRating || 4.7} / 5.0`}
@@ -218,7 +218,7 @@ export const CustomerFeedback = () => {
       </div>
 
       {/* Chart Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div data-tour="cm-feedback-analytics" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Rating Breakdown */}
         <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
           <h3 className="text-sm font-bold text-slate-900 mb-4">Rating Star Breakdown</h3>
@@ -256,7 +256,7 @@ export const CustomerFeedback = () => {
       </div>
 
       {/* Reviews Table Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div data-tour="cm-feedback-reviews" className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative w-full sm:w-80">

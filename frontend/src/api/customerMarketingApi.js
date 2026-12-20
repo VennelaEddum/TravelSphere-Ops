@@ -236,6 +236,17 @@ export const notificationsApi = {
       console.error('Error creating notification:', err.message);
       throw err;
     }
+  },
+
+  async evaluateReminders(referenceDate = null) {
+    try {
+      const params = referenceDate ? { reference_date: referenceDate } : {};
+      const response = await api.post('/reminders/evaluate', null, { params });
+      return response.data;
+    } catch (err) {
+      console.error('Error evaluating travel reminders:', err.message);
+      throw err;
+    }
   }
 };
 
@@ -420,6 +431,22 @@ export const customerMarketingAgentApi = {
         count: 1
       };
     }
+  },
+
+  async generateThankYou(bookingIdentifier) {
+    const payload = typeof bookingIdentifier === 'number'
+      ? { bookingId: bookingIdentifier }
+      : { bookingReference: String(bookingIdentifier) };
+    const response = await api.post('/agent/customer-marketing/generate-thank-you', payload);
+    return response.data;
+  },
+
+  async generateReminder(bookingIdentifier, reminderType = 'DESTINATION_10D') {
+    const payload = typeof bookingIdentifier === 'number'
+      ? { bookingId: bookingIdentifier, reminderType }
+      : { bookingReference: String(bookingIdentifier), reminderType };
+    const response = await api.post('/agent/customer-marketing/generate-reminder', payload);
+    return response.data;
   }
 };
 

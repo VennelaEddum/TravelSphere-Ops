@@ -74,15 +74,15 @@ export const SuperAdminDashboard = () => {
   return (
     <div className="space-y-6">
       {/* Scope banner */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-navy-900 to-navy-800 text-white shadow-md">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-[#142B4A] to-[#0C1B30] text-white shadow-md border border-slate-800">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-teal-500/20 text-teal-400 border border-teal-500/30">
+          <div className="p-2.5 rounded-xl bg-[#0F9D9A]/20 text-[#2DD4BF] border border-[#0F9D9A]/30">
             <Building2 className="w-5 h-5" />
           </div>
           <div>
             <h2 className="text-base font-bold flex items-center gap-2">
               Franchise-Wide Executive Command Center
-              <Badge variant="navy" size="sm" className="bg-teal-500/20 text-teal-300 border-teal-500/30">
+              <Badge variant="navy" size="sm" className="bg-[#0F9D9A]/20 text-[#2DD4BF] border-[#0F9D9A]/30">
                 Head Office
               </Badge>
             </h2>
@@ -100,8 +100,8 @@ export const SuperAdminDashboard = () => {
               className="h-full w-auto object-contain"
             />
           </div>
-          <div className="text-right flex items-center gap-2 text-xs text-teal-300 bg-navy-950/60 px-3 py-1.5 rounded-lg border border-navy-700 hidden sm:flex">
-            <Sparkles className="w-4 h-4 text-teal-400" />
+          <div className="text-right flex items-center gap-2 text-xs text-[#2DD4BF] bg-black/30 px-3 py-1.5 rounded-xl border border-white/10 hidden sm:flex">
+            <Sparkles className="w-4 h-4 text-[#2DD4BF]" />
             <span>Agentic Intelligence Active</span>
           </div>
         </div>
@@ -170,11 +170,11 @@ export const SuperAdminDashboard = () => {
                 <YAxis stroke="#64748b" fontSize={11} tickFormatter={(val) => `₹${val / 1000}k`} tickLine={false} />
                 <Tooltip
                   formatter={(value) => [formatCurrency(value), '']}
-                  contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
+                  contentStyle={{ backgroundColor: '#142B4A', color: '#fff', borderRadius: '12px', border: '1px solid #1E3A5F', fontSize: '12px', boxShadow: '0 10px 25px -5px rgba(0,0,0,0.3)' }}
                 />
                 <Legend iconType="circle" wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
-                <Bar dataKey="revenue" name="Actual Revenue (₹)" fill="#0d9488" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="target" name="Target (₹)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="revenue" name="Actual Revenue (₹)" fill="#0F9D9A" radius={[6, 6, 0, 0]} />
+                <Bar dataKey="target" name="Target (₹)" fill="#CBD5E1" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -187,7 +187,7 @@ export const SuperAdminDashboard = () => {
               <h3 className="text-sm font-bold text-slate-900">Daily Revenue Trajectory</h3>
               <p className="text-xs text-slate-500">4-day historical trend across top branches</p>
             </div>
-            <span className="text-xs text-teal-600 font-semibold flex items-center gap-1">
+            <span className="text-xs text-[#0F9D9A] font-semibold flex items-center gap-1">
               <TrendingUp className="w-3.5 h-3.5" /> Upward
             </span>
           </div>
@@ -200,19 +200,19 @@ export const SuperAdminDashboard = () => {
                 <YAxis stroke="#64748b" fontSize={11} tickFormatter={(val) => `₹${val / 1000}k`} tickLine={false} />
                 <Tooltip
                   formatter={(value) => [formatCurrency(value), '']}
-                  contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
+                  contentStyle={{ backgroundColor: '#142B4A', color: '#fff', borderRadius: '12px', border: '1px solid #1E3A5F', fontSize: '12px', boxShadow: '0 10px 25px -5px rgba(0,0,0,0.3)' }}
                 />
                 <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
                 {selectedBranch === 'All Branches' ? (
                   <>
-                    <Line type="monotone" dataKey="Bengaluru" stroke="#0d9488" strokeWidth={2.5} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Mumbai" stroke="#3b82f6" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Hyderabad" stroke="#8b5cf6" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Pune" stroke="#f59e0b" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Nagpur" stroke="#f43f5e" strokeWidth={2} strokeDasharray="4 4" dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="Bengaluru" stroke="#0F9D9A" strokeWidth={2.5} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="Mumbai" stroke="#142B4A" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="Hyderabad" stroke="#2563EB" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="Pune" stroke="#F59E0B" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="Nagpur" stroke="#DC2626" strokeWidth={2} strokeDasharray="4 4" dot={{ r: 3 }} />
                   </>
                 ) : (
-                  <Line type="monotone" dataKey={selectedBranch} stroke="#0d9488" strokeWidth={3} dot={{ r: 4 }} name={`${selectedBranch} Daily Revenue`} />
+                  <Line type="monotone" dataKey={selectedBranch} stroke="#0F9D9A" strokeWidth={3} dot={{ r: 4 }} name={`${selectedBranch} Daily Revenue`} />
                 )}
               </LineChart>
             </ResponsiveContainer>
@@ -368,14 +368,14 @@ export const SuperAdminDashboard = () => {
         </div>
 
         {/* AI Insight Preview */}
-        <div className="lg:col-span-6 bg-gradient-to-br from-teal-900 to-navy-950 text-white p-5 rounded-2xl shadow-sm flex flex-col justify-between">
+        <div className="lg:col-span-6 bg-gradient-to-br from-[#142B4A] to-[#0C1B30] text-white p-5 rounded-2xl shadow-sm border border-slate-800 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold text-teal-400 flex items-center gap-1.5 uppercase tracking-wider">
+              <span className="text-xs font-bold text-[#2DD4BF] flex items-center gap-1.5 uppercase tracking-wider">
                 <Sparkles className="w-3.5 h-3.5" />
                 Outlet Performance Agent Recommendation
               </span>
-              <Badge variant="navy" size="sm" className="bg-teal-400/20 text-teal-300 border-teal-400/30">
+              <Badge variant="navy" size="sm" className="bg-[#0F9D9A]/20 text-[#2DD4BF] border-[#0F9D9A]/30">
                 Automated
               </Badge>
             </div>
@@ -387,7 +387,7 @@ export const SuperAdminDashboard = () => {
             </p>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-teal-800/60 flex items-center justify-between text-xs text-teal-300">
+          <div className="mt-4 pt-3 border-t border-slate-700/60 flex items-center justify-between text-xs text-[#2DD4BF]">
             <span>Confidence Index: 94.8%</span>
             <span className="font-semibold text-white cursor-pointer hover:underline flex items-center gap-1">
               View Detailed AI Analysis &rarr;

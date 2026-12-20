@@ -54,6 +54,9 @@ export const AuthProvider = ({ children }) => {
     setAuthError(null);
     try {
       const result = await loginUser(email, password);
+      localStorage.setItem('travelsphere_token', result.token);
+      localStorage.setItem('travelsphere_user', JSON.stringify(result.user));
+      localStorage.setItem('travelsphere_is_demo', result.isDemo ? 'true' : 'false');
       setUser(result.user);
       setToken(result.token);
       setIsDemo(result.isDemo);
@@ -72,27 +75,32 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Quick Demo Login helper (for rapid evaluator role-switching)
+  // Quick Demo Login helper (authenticates strictly via backend /auth/login)
   const loginAsDemo = async (roleName) => {
     setLoading(true);
     setAuthError(null);
     try {
       const demoAccount = DEMO_ACCOUNTS[roleName];
       if (!demoAccount) throw new Error(`Demo role ${roleName} not found`);
-      
-      const demoToken = `demo_jwt_${roleName.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`;
-      setUser(demoAccount);
-      setToken(demoToken);
-      setIsDemo(true);
-      if (roleName === ROLES.SUPER_ADMIN) {
+
+      const result = await loginUser(demoAccount.email, demoAccount.password);
+      const isDemoSession = Boolean(result.isDemo);
+      localStorage.setItem('travelsphere_token', result.token);
+      localStorage.setItem('travelsphere_user', JSON.stringify(result.user));
+      localStorage.setItem('travelsphere_is_demo', isDemoSession ? 'true' : 'false');
+      setUser(result.user);
+      setToken(result.token);
+      setIsDemo(isDemoSession);
+      if (result.user.role === ROLES.SUPER_ADMIN) {
         setSelectedBranch('All Branches');
       } else {
-        setSelectedBranch(demoAccount.branchName);
+        setSelectedBranch(result.user.branchName || demoAccount.branchName);
       }
-      return demoAccount;
+      return result.user;
     } catch (err) {
-      setAuthError(err.message);
-      throw err;
+      const msg = err.message || 'Demo login failed.';
+      setAuthError(msg);
+      throw new Error(msg);
     } finally {
       setLoading(false);
     }

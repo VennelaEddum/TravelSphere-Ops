@@ -231,8 +231,6 @@ def update_campaign(campaign_id: int, payload: CampaignUpdate, authorization: Op
     if role == "Franchise Owner" and camp_dict.get("franchise_id") != user_franchise_id:
         conn.close()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: Cannot edit campaign from another franchise.")
-        conn.close()
-        raise HTTPException(status_code=404, detail="Campaign not found.")
 
     updates = []
     params = []

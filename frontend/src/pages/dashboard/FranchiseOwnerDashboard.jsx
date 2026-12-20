@@ -64,15 +64,15 @@ export const FranchiseOwnerDashboard = () => {
   return (
     <div className="space-y-6">
       {/* Branch Identity Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-navy-900 to-navy-800 text-white shadow-md">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-[#142B4A] to-[#0C1B30] text-white shadow-md border border-slate-800">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-teal-500/20 text-teal-400 border border-teal-500/30">
+          <div className="p-2.5 rounded-xl bg-[#0F9D9A]/20 text-[#2DD4BF] border border-[#0F9D9A]/30">
             <MapPin className="w-5 h-5" />
           </div>
           <div>
             <h2 className="text-base font-bold flex items-center gap-2">
               {branchName} Franchise Outlet &bull; Operational Dashboard
-              <Badge variant="navy" size="sm" className="bg-teal-500/20 text-teal-300 border-teal-500/30">
+              <Badge variant="navy" size="sm" className="bg-[#0F9D9A]/20 text-[#2DD4BF] border-[#0F9D9A]/30">
                 Franchise Owner
               </Badge>
             </h2>
@@ -90,7 +90,7 @@ export const FranchiseOwnerDashboard = () => {
               className="h-full w-auto object-contain"
             />
           </div>
-          <div className="text-right flex items-center gap-2 text-xs text-emerald-300 bg-emerald-950/60 px-3 py-1.5 rounded-lg border border-emerald-800 hidden sm:flex">
+          <div className="text-right flex items-center gap-2 text-xs text-emerald-300 bg-emerald-950/60 px-3 py-1.5 rounded-xl border border-emerald-800 hidden sm:flex">
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
             <span>Revenue Target Achieved (112.5%)</span>
           </div>

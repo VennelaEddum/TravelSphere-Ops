@@ -31,6 +31,46 @@ def get_churn_risks(authorization: Optional[str] = Header(None)):
         "data_scope": f"Branch #{branch_id}" if branch_id else f"Franchise #{franchise_id}" if franchise_id else "Global Network"
     }
 
+def check_customer_access(customer_id: int, user: dict) -> dict:
+    """Validates customer existence and enforces 4-role tenant isolation."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM customers WHERE customer_id = ?", (customer_id,))
+    row = cursor.fetchone()
+    conn.close()
+
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+
+    cust = dict(row)
+    role = user.get("role")
+    if role == "Super Admin":
+        return cust
+    if role == "Franchise Owner":
+        if cust.get("franchise_id") != user.get("franchiseId"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Customer belongs to another franchise."
+            )
+        return cust
+    if role == "Branch Manager":
+        if cust.get("branch_id") != user.get("branchId"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Customer belongs to another branch."
+            )
+        return cust
+    if role == "Staff":
+        if cust.get("assigned_staff_id") != user.get("userId"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Staff members are restricted to their assigned customers."
+            )
+        return cust
+
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized role.")
+
+
 @router.get("/recommendations/{customer_id}")
 def get_recommendations(customer_id: int, authorization: Optional[str] = Header(None)):
     """
@@ -38,6 +78,7 @@ def get_recommendations(customer_id: int, authorization: Optional[str] = Header(
     travel history, preferred destinations, and spend profile.
     """
     user = get_auth_user(authorization)
+    check_customer_access(customer_id, user)
     try:
         rec = CustomerMarketingAgent.recommend_packages_for_customer(customer_id)
         return rec
@@ -51,6 +92,7 @@ def get_offer_recommendations(customer_id: int, authorization: Optional[str] = H
     tier, booking history, and active promotional offers with package associations.
     """
     user = get_auth_user(authorization)
+    check_customer_access(customer_id, user)
     try:
         offers_rec = CustomerMarketingAgent.recommend_offers_for_customer(customer_id, user_claims=user)
         return offers_rec
@@ -77,6 +119,7 @@ def trigger_reengagement(payload: AgentReengagementRequest, authorization: Optio
     Dispatches automated AI re-engagement touchpoint to an at-risk customer.
     """
     user = get_auth_user(authorization)
+    check_customer_access(payload.customerId, user)
     user_id = user.get("userId") or 1
     try:
         result = CustomerMarketingAgent.execute_reengagement(

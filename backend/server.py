@@ -17,6 +17,7 @@ from database.migrate_four_roles_hierarchy import migrate_database
 from database.migrate_milestone2_customer_marketing import migrate_milestone2
 from database.migrate_milestone2_phase1_foundation import migrate_milestone2_phase1_foundation
 from database.migrate_milestone2_phase2_tour_packages import migrate_tour_packages
+from database.seed_demo_users import seed_demo_users
 from database.db_connection import get_connection
 
 from datetime import datetime, date
@@ -48,6 +49,7 @@ async def lifespan(app: FastAPI):
         migrate_milestone2()
         migrate_milestone2_phase1_foundation()
         migrate_tour_packages()
+        seed_demo_users()
         print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, Milestone 2 Phase 1 & 2, and verified.")
     except Exception as e:
         print(f"Warning during DB startup migration: {e}")
