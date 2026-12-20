@@ -715,6 +715,167 @@ def test_workforce_analyst_answers_scoped_questions_distinctly(isolated_client, 
     assert cross_branch.status_code == 403
 
 
+def test_workforce_analyst_branch_filters_and_question_intents(isolated_client, monkeypatch):
+    client, get_conn = isolated_client
+    owner = _login(client, "owner1@test.demo")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    conn = get_conn()
+    owner_row = conn.execute(
+        "SELECT franchise_id FROM users WHERE email = 'owner1@test.demo'"
+    ).fetchone()
+    branches = {
+        str(row["branch_name"]).casefold(): dict(row)
+        for row in conn.execute(
+            """
+            SELECT branch_id, branch_name, franchise_id
+            FROM branches WHERE franchise_id = ?
+            """,
+            (owner_row["franchise_id"],),
+        ).fetchall()
+    }
+    mumbai = branches["mumbai"]
+    pune = branches["pune"]
+    branch_ids = {"mumbai": int(mumbai["branch_id"]), "pune": int(pune["branch_id"])}
+    staff_counts = {
+        name: int(conn.execute(
+            """
+            SELECT COUNT(*) FROM users
+            WHERE branch_id = ? AND COALESCE(is_active, 1) = 1
+              AND LOWER(REPLACE(COALESCE(role, ''), '_', ' ')) IN ('staff', 'branch manager')
+            """,
+            (branch_id,),
+        ).fetchone()[0])
+        for name, branch_id in branch_ids.items()
+    }
+    password_hash = conn.execute(
+        "SELECT password_hash FROM users WHERE id = 104"
+    ).fetchone()[0]
+    target_staff_branch = min(staff_counts, key=staff_counts.get)
+    extra_staff = max(staff_counts.values()) - staff_counts[target_staff_branch] + 1
+    for offset in range(extra_staff):
+        user_id = 900100 + offset
+        branch = branches[target_staff_branch]
+        conn.execute(
+            """
+            INSERT INTO users
+                (id, email, password_hash, full_name, phone, role, title, franchise_id,
+                 branch_id, branch_name, city, is_active)
+            VALUES (?, ?, ?, ?, ?, 'Staff', 'Analyst Test', ?, ?, ?, ?, 1)
+            """,
+            (
+                user_id,
+                f"analyst.branch.{user_id}@test.demo",
+                password_hash,
+                f"Analyst Branch Staff {offset}",
+                f"90000{user_id:05d}",
+                branch["franchise_id"],
+                branch["branch_id"],
+                branch["branch_name"],
+                branch["branch_name"],
+            ),
+        )
+
+    open_counts = {
+        name: int(conn.execute(
+            """
+            SELECT COUNT(*) FROM tasks
+            WHERE branch_id = ? AND LOWER(COALESCE(status, '')) != 'completed'
+            """,
+            (branch_id,),
+        ).fetchone()[0])
+        for name, branch_id in branch_ids.items()
+    }
+    task_target = min(open_counts, key=open_counts.get)
+    extra_tasks = max(open_counts.values()) - open_counts[task_target] + 1
+    conn.commit()
+    conn.close()
+    for index in range(extra_tasks):
+        created = client.post(
+            "/api/v1/workforce/tasks",
+            headers=owner,
+            json={
+                "title": f"Analyst branch scope task {index}",
+                "branch_id": branch_ids[task_target],
+                "franchise_id": owner_row["franchise_id"],
+                "due_date": date.today().isoformat(),
+                "priority": "Medium",
+            },
+        )
+        assert created.status_code == 201, created.text
+
+    mumbai_response = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=owner,
+        json={"question": "give only of mumbai branch"},
+    )
+    pune_response = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=owner,
+        json={"question": "give only of pune branch"},
+    )
+    assert mumbai_response.status_code == pune_response.status_code == 200
+    mumbai_result = mumbai_response.json()
+    pune_result = pune_response.json()
+    assert mumbai_result["scope"] == "Branch: Mumbai"
+    assert pune_result["scope"] == "Branch: Pune"
+    assert mumbai_result["answer_title"] == "Branch Workforce Brief — Mumbai"
+    assert pune_result["answer_title"] == "Branch Workforce Brief — Pune"
+    assert mumbai_result["metrics"]["active_staff"] != pune_result["metrics"]["active_staff"]
+    assert mumbai_result["metrics"]["open_tasks"] != pune_result["metrics"]["open_tasks"]
+
+    explicit_branch = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=owner,
+        json={"branch_id": branch_ids["mumbai"], "question": "Show staffing risk"},
+    )
+    assert explicit_branch.status_code == 200
+    assert explicit_branch.json()["scope"] == "Branch: Mumbai"
+    conn = get_conn()
+    unauthorized_branch = conn.execute(
+        """
+        SELECT branch_id FROM branches
+        WHERE franchise_id != ? ORDER BY branch_id LIMIT 1
+        """,
+        (owner_row["franchise_id"],),
+    ).fetchone()
+    conn.close()
+    forbidden_branch = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=owner,
+        json={"branch_id": unauthorized_branch["branch_id"], "question": "Show staffing risk"},
+    )
+    assert forbidden_branch.status_code == 403
+
+    selected_staff = mumbai_result["workload_radar"][0]
+    staff_response = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=owner,
+        json={"question": f"Show workload details for {selected_staff['staff_name']}"},
+    )
+    assert staff_response.status_code == 200
+    staff_result = staff_response.json()
+    assert staff_result["focus_section"] == "staff_detail"
+    assert staff_result["staff_detail"]["staff_id"] == selected_staff["staff_id"]
+    assert staff_result["staff_detail"]["branch_name"] == "Mumbai"
+    assert "overdue_tasks" in staff_result["staff_detail"]
+    assert "available_today" in staff_result["staff_detail"]
+
+    comparison = client.post(
+        "/api/v1/workforce/agent/analyze",
+        headers=owner,
+        json={"question": "Compare Mumbai and Pune branch workload and risk"},
+    )
+    assert comparison.status_code == 200
+    comparison_result = comparison.json()
+    assert comparison_result["focus_section"] == "branch_comparison"
+    assert {row["branch_name"] for row in comparison_result["branch_comparison"]} == {"Mumbai", "Pune"}
+    assert all(
+        {"available_staff", "open_tasks", "overdue_tasks", "workload_ratio"}.issubset(row)
+        for row in comparison_result["branch_comparison"]
+    )
+
+
 def test_workforce_analyst_redacts_staff_pii_from_gemini_payload(isolated_client, monkeypatch):
     client, get_conn = isolated_client
     manager = _login(client, "mgr_mum@test.demo")

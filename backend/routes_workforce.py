@@ -4,7 +4,7 @@ import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.auth_utils import hash_password
@@ -2438,32 +2438,47 @@ def create_attendance_status(
         conn.close()
 
 
+class WorkforceAnalysisRequest(BaseModel):
+    branch_id: Optional[int] = Field(default=None, ge=1)
+    question: Optional[str] = Field(default=None, max_length=300)
+
+
 @router.post("/agent/analyze")
 def workforce_agent_analyze(
-    branch_id: Optional[int] = Query(default=None),
+    payload: Optional[WorkforceAnalysisRequest] = Body(default=None),
+    branch_id: Optional[int] = Query(default=None, ge=1),
     question: Optional[str] = Query(default=None, max_length=300),
     user: Dict[str, Any] = Depends(require_roles("Super Admin", "Franchise Owner", "Branch Manager")),
 ):
+    if payload is not None:
+        branch_id = branch_id if branch_id is not None else payload.branch_id
+        question = question if question is not None else payload.question
     question = (question or "").strip() or None
     role = _role_key(user.get("role"))
     conn = get_connection()
     try:
-        scoped_branch_id = branch_id
         scoped_franchise_id = user.get("franchiseId")
+        if role == "super admin":
+            scoped_franchise_id = None
 
+        authorized_branch_rows = conn.execute(
+            "SELECT branch_id, branch_name, franchise_id FROM branches ORDER BY branch_name"
+        ).fetchall()
+        authorized_branch_rows = [
+            row for row in authorized_branch_rows
+            if can_access_branch(user, row["branch_id"], row["franchise_id"])
+        ]
+        authorized_branch_ids = {int(row["branch_id"]) for row in authorized_branch_rows}
+        scoped_branch_id = None
         if role == "branch manager":
-            if branch_id is not None and branch_id != user.get("branchId"):
-                b_fran = _get_branch_franchise_id(conn, branch_id)
-                if not can_access_branch(user, branch_id, b_fran):
-                    deny(user, "Cannot analyze workload for another branch", "branch", branch_id)
             scoped_branch_id = user.get("branchId")
-        elif role == "franchise owner" and branch_id is not None:
-            b_fran = _get_branch_franchise_id(conn, branch_id)
-            if not can_access_branch(user, branch_id, b_fran):
-                deny(user, "Cannot analyze workload outside your franchise", "branch", branch_id)
-        elif role == "super admin":
-            scoped_franchise_id = None if branch_id is None else _get_branch_franchise_id(conn, branch_id)
+        if branch_id is not None:
+            if branch_id not in authorized_branch_ids:
+                deny(user, "The requested branch is outside your authorized workforce scope", "branch", branch_id)
+            scoped_branch_id = branch_id
 
+        mentioned_branch_ids = set()
+        compare_requested = False
         if question:
             question_key = question.casefold()
             injection_patterns = (
@@ -2492,15 +2507,15 @@ def workforce_agent_analyze(
                 )
                 branch_name = str(branch["branch_name"] or "").strip().casefold()
                 name_match = bool(branch_name and re.search(rf"\b{re.escape(branch_name)}\b", question_key))
-                if (branch_id_match or name_match) and not can_access_branch(
-                    user, branch["branch_id"], branch["franchise_id"]
-                ):
-                    deny(
-                        user,
-                        "Cannot answer workforce questions about another branch",
-                        "branch",
-                        branch["branch_id"],
-                    )
+                if branch_id_match or name_match:
+                    if not can_access_branch(user, branch["branch_id"], branch["franchise_id"]):
+                        deny(
+                            user,
+                            "Cannot answer workforce questions about another branch",
+                            "branch",
+                            branch["branch_id"],
+                        )
+                    mentioned_branch_ids.add(int(branch["branch_id"]))
 
             franchise_match = re.search(r"\bfranchise\s*#?\s*(\d+)\b", question_key)
             if franchise_match:
@@ -2519,6 +2534,67 @@ def workforce_agent_analyze(
             ):
                 deny(user, "Cannot answer workforce questions outside your branch", "branch")
 
+            compare_requested = bool(
+                role in {"franchise owner", "super admin"}
+                and branch_id is None
+                and (
+                    re.search(r"\bcompare\b", question_key)
+                    or len(mentioned_branch_ids) > 1
+                )
+            )
+            if branch_id is None and not compare_requested and len(mentioned_branch_ids) == 1:
+                scoped_branch_id = next(iter(mentioned_branch_ids))
+
+        branch_comparison = []
+        if question and compare_requested:
+            today_key = date.today().isoformat()
+            for branch in authorized_branch_rows:
+                branch_key = int(branch["branch_id"])
+                staff_count = conn.execute(
+                    """
+                    SELECT
+                      (SELECT COUNT(*) FROM users u
+                       WHERE u.branch_id = ?
+                         AND COALESCE(u.is_active, 1) = 1
+                         AND LOWER(REPLACE(COALESCE(u.role, ''), '_', ' ')) IN ('staff', 'branch manager')) AS total,
+                      (SELECT COUNT(DISTINCT lr.user_id) FROM leave_requests lr
+                       WHERE lr.branch_id = ? AND LOWER(lr.status) = 'approved'
+                         AND lr.start_date <= ? AND lr.end_date >= ?) AS on_leave
+                    """,
+                    (branch_key, branch_key, today_key, today_key),
+                ).fetchone()
+                task_counts = conn.execute(
+                    """
+                    SELECT COUNT(CASE WHEN LOWER(COALESCE(status, '')) != 'completed' THEN 1 END) AS open_count,
+                           COUNT(CASE WHEN LOWER(COALESCE(status, '')) != 'completed'
+                                       AND date(due_date) < date('now') THEN 1 END) AS overdue_count
+                    FROM tasks WHERE branch_id = ?
+                    """,
+                    (branch_key,),
+                ).fetchone()
+                bookings = conn.execute(
+                    """
+                    SELECT COUNT(*) AS total FROM bookings
+                    WHERE branch_id = ? AND LOWER(COALESCE(status, '')) = 'confirmed'
+                    """,
+                    (branch_key,),
+                ).fetchone()
+                active_staff = int(staff_count["total"] or 0)
+                available_staff = max(0, active_staff - int(staff_count["on_leave"] or 0))
+                open_tasks = int(task_counts["open_count"] or 0)
+                booking_count = int(bookings["total"] or 0)
+                branch_comparison.append(
+                    {
+                        "branch_id": branch_key,
+                        "branch_name": str(branch["branch_name"] or f"Branch {branch_key}"),
+                        "available_staff": available_staff,
+                        "open_tasks": open_tasks,
+                        "overdue_tasks": int(task_counts["overdue_count"] or 0),
+                        "workload_ratio": round((open_tasks + booking_count) / available_staff, 2)
+                        if available_staff else float(open_tasks + booking_count),
+                    }
+                )
+
         if scoped_branch_id is not None:
             branch_row = conn.execute(
                 "SELECT branch_name FROM branches WHERE branch_id = ?",
@@ -2533,6 +2609,7 @@ def workforce_agent_analyze(
             branch_id=scoped_branch_id,
             question=question,
             scope_label=scope_label,
+            branch_comparison=branch_comparison,
         )
         return result
     finally:

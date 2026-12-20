@@ -387,6 +387,10 @@ export const WorkforceTasks = () => {
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState('');
   const [analysisResult, setAnalysisResult] = useState(null);
+  const [analysisBranchId, setAnalysisBranchId] = useState(
+    isBranchManager && user?.branchId != null ? String(user.branchId) : 'ALL'
+  );
+  const [analysisSnapshotExpanded, setAnalysisSnapshotExpanded] = useState(false);
   const [analyticsRange, setAnalyticsRange] = useState('all');
   const [analyticsPriorityFilter, setAnalyticsPriorityFilter] = useState('ALL');
   const [analyticsFranchiseFilter, setAnalyticsFranchiseFilter] = useState('ALL');
@@ -1518,19 +1522,11 @@ export const WorkforceTasks = () => {
     setAnalysisQuestion(trimmedQuestion);
     setAnalysisError('');
     setAnalysisLoading(true);
+    setAnalysisSnapshotExpanded(false);
     try {
-      const params = { question: trimmedQuestion };
-      let analysisBranchId = branchFilter !== 'ALL' ? Number(branchFilter) : null;
-      if (isSuperAdmin && selectedBranch && selectedBranch !== 'All Branches') {
-        const selected = branches.find(
-          (branch) => branch.branch_name?.trim().toLowerCase() === selectedBranch.trim().toLowerCase()
-        );
-        if (!selected) throw new Error(`Could not resolve the selected branch "${selectedBranch}".`);
-        analysisBranchId = selected.branch_id;
-      }
-      if (analysisBranchId != null) params.branch_id = analysisBranchId;
-
-      const response = await api.post('/workforce/agent/analyze', null, { params });
+      const payload = { question: trimmedQuestion };
+      if (analysisBranchId !== 'ALL') payload.branch_id = Number(analysisBranchId);
+      const response = await api.post('/workforce/agent/analyze', payload);
       if (!response.data?.metrics || !response.data?.recommendation) {
         throw new Error('The workforce analyst returned an unexpected response.');
       }
@@ -1783,6 +1779,13 @@ export const WorkforceTasks = () => {
     : isFranchiseOwner
     ? user?.franchiseName || 'Your franchise'
     : user?.branchName || 'Your branch';
+  const workforceAnalysisBranches = branches.filter((branch) => (
+    isRecordActive(branch)
+    && (!isFranchiseOwner || String(branch.franchise_id) === String(user?.franchiseId))
+  ));
+  const analysisShowsRadar = ['understaffing', 'overload', 'tasks', 'urgent_assignee']
+    .includes(analysisResult?.focus_section);
+  const showAnalysisSnapshot = analysisShowsRadar || analysisSnapshotExpanded;
   const roleLabel = role === 'Franchise Manager' ? 'Branch Manager' : role || 'Workforce access';
   const pageSubtitle = isSuperAdmin
     ? `Review workforce activity across ${scopeLabel}.`
@@ -4101,16 +4104,38 @@ export const WorkforceTasks = () => {
 
           {canManageTasks && (
             <section data-tour-id="tour-ai-analyst" className="space-y-5 rounded-2xl border border-teal-200 bg-gradient-to-br from-white via-white to-emerald-50/70 p-5 shadow-sm sm:p-6">
-            <div className="flex items-start gap-3">
-              <div className="rounded-xl bg-teal-100 p-2.5 text-teal-700">
-                <Sparkles className="h-5 w-5" />
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <div className="rounded-xl bg-teal-100 p-2.5 text-teal-700">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">AI Workforce &amp; Understaffing Analyst</h3>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Ask for an operational summary using live booking, task, staffing and leave metrics in your authorized scope.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">AI Workforce &amp; Understaffing Analyst</h3>
-                <p className="mt-1 text-xs text-slate-600">
-                  Ask for an operational summary using live booking, task, staffing and leave metrics in your authorized scope.
-                </p>
-              </div>
+              {isBranchManager ? (
+                <Badge variant="default" size="sm">
+                  Branch: {branches.find((branch) => String(branch.branch_id) === String(user?.branchId))?.branch_name || user?.branchName || 'Your branch'}
+                </Badge>
+              ) : (isFranchiseOwner || isSuperAdmin) && (
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                  <span>Branch</span>
+                  <select
+                    aria-label="Analyst branch scope"
+                    value={analysisBranchId}
+                    onChange={(event) => setAnalysisBranchId(event.target.value)}
+                    className="min-w-48 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
+                  >
+                    <option value="ALL">All Authorized Branches</option>
+                    {workforceAnalysisBranches.map((branch) => (
+                      <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -4120,7 +4145,9 @@ export const WorkforceTasks = () => {
                 'Show overdue, blocked, unassigned tasks and reassignment requests',
                 'Summarize late, half-day, and absent attendance',
                 'What pending leaves create branch coverage risk?',
-                'Who should take the next urgent task?'
+                'Who should take the next urgent task?',
+                'Check audit & onboarding checklist progress',
+                ...((isFranchiseOwner || isSuperAdmin) ? ['Compare branch workload & risk'] : [])
               ].map((question) => (
                 <Button
                   key={question}
@@ -4163,9 +4190,12 @@ export const WorkforceTasks = () => {
             )}
 
             {analysisResult ? (
-              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-bold text-slate-900">Live workload assessment</h4>
+              <div className="space-y-4">
+                <section className="rounded-xl border border-teal-200 bg-white p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <h4 className="text-sm font-bold text-slate-900">
+                      {analysisResult.answer_title || 'Workforce Answer'}
+                    </h4>
                   <div className="flex flex-wrap gap-2">
                     <Badge
                       variant={analysisResult.ai_mode === 'gemini_live' ? 'success' : 'default'}
@@ -4181,12 +4211,11 @@ export const WorkforceTasks = () => {
                       {String(analysisResult.status || 'Analysis').replace(/_/g, ' ')}
                     </Badge>
                   </div>
-                </div>
-                <section className="rounded-xl border border-teal-200 bg-teal-50/60 p-4">
-                  <h4 className="text-sm font-bold text-teal-950">
-                    {analysisResult.answer_title || 'Workforce Answer'}
-                  </h4>
+                  </div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-700">{analysisResult.summary}</p>
+                  {analysisResult.answer && (
+                    <p className="mt-2 text-xs leading-relaxed text-slate-700">{analysisResult.answer}</p>
+                  )}
                   {analysisResult.key_findings?.length > 0 && (
                     <ul className="mt-3 list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-700">
                       {analysisResult.key_findings.map((finding, index) => (
@@ -4201,65 +4230,84 @@ export const WorkforceTasks = () => {
                       ))}
                     </ol>
                   )}
+                  {analysisResult.ai_narrative && analysisResult.ai_mode === 'gemini_live' && (
+                    <p className="mt-3 rounded-lg border border-teal-100 bg-teal-50/70 p-3 text-xs leading-relaxed text-slate-600">
+                      {analysisResult.ai_narrative}
+                    </p>
+                  )}
                 </section>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {[
-                    ['Active staff', analysisResult.metrics.active_staff],
-                    ['Available staff', analysisResult.metrics.available_staff],
-                    ['On leave today', analysisResult.metrics.on_leave_today],
-                    ['Active bookings', analysisResult.metrics.active_bookings],
-                    ['Open tasks', analysisResult.metrics.open_tasks],
-                    ['Workload / available staff', analysisResult.metrics.workload_per_available_staff]
-                  ].map(([label, value]) => (
-                    <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
-                      <p className="text-[10px] font-medium text-slate-500">{label}</p>
-                      <p className="mt-0.5 text-sm font-bold text-slate-900">{value ?? '—'}</p>
-                    </div>
-                  ))}
-                </div>
-                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[10px] font-bold uppercase tracking-wide text-amber-900">Overload &amp; SLA Risk Radar</p>
-                    <div className="flex gap-1">
-                      <Badge variant="danger" size="sm">
-                        {analysisResult.metrics.overloaded_staff_count || 0} overloaded
-                      </Badge>
-                      <Badge variant="default" size="sm">
-                        {analysisResult.metrics.underutilized_staff_count || 0} underutilized
-                      </Badge>
-                      <Badge variant="warning" size="sm">
-                        {analysisResult.metrics.sla_at_risk_task_count || 0} SLA at risk
-                      </Badge>
-                    </div>
-                  </div>
-                  {analysisResult.workload_radar?.length > 0 && (
-                    <div className="mt-2 grid gap-1 sm:grid-cols-2">
-                      {analysisResult.workload_radar.map((staff) => (
-                        <div key={staff.staff_id} className="flex items-center justify-between rounded bg-white/80 px-2 py-1.5 text-[10px]">
-                          <span className="font-medium text-slate-700">
-                            {staff.staff_name}{staff.designation ? ` (${staff.designation})` : ''}
-                          </span>
-                          <span className="text-slate-500">
-                            Index {staff.workload_index} · {staff.open_tasks} open · {staff.overdue_tasks} overdue · {staff.blocked_tasks} blocked
-                          </span>
+                {!analysisShowsRadar && (
+                  <button
+                    type="button"
+                    aria-expanded={analysisSnapshotExpanded}
+                    onClick={() => setAnalysisSnapshotExpanded((expanded) => !expanded)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {analysisSnapshotExpanded ? 'Hide Full Snapshot' : 'Show Full Scope Metrics & Risk Radar'}
+                  </button>
+                )}
+                {showAnalysisSnapshot && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {[
+                        ['Active staff', analysisResult.metrics.active_staff],
+                        ['Available staff', analysisResult.metrics.available_staff],
+                        ['On leave today', analysisResult.metrics.on_leave_today],
+                        ['Active bookings', analysisResult.metrics.active_bookings],
+                        ['Open tasks', analysisResult.metrics.open_tasks],
+                        ['Workload / available staff', analysisResult.metrics.workload_per_available_staff]
+                      ].map(([label, value]) => (
+                        <div key={label} className="rounded-lg bg-white px-3 py-2">
+                          <p className="text-[10px] font-medium text-slate-500">{label}</p>
+                          <p className="mt-0.5 text-sm font-bold text-slate-900">{value ?? '—'}</p>
                         </div>
                       ))}
                     </div>
-                  )}
-                  {analysisResult.sla_at_risk_tasks?.length > 0 && (
-                    <div className="mt-3 space-y-1">
-                      {analysisResult.sla_at_risk_tasks.slice(0, 5).map((task) => (
-                        <p key={task.task_id} className="text-[10px] text-rose-800">
-                          {task.overdue ? 'Overdue' : 'Due soon'} · {task.title} · due {formatDate(task.due_date)}
-                        </p>
-                      ))}
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-amber-900">Overload &amp; SLA Risk Radar</p>
+                        <div className="flex gap-1">
+                          <Badge variant="danger" size="sm">
+                            {analysisResult.metrics.overloaded_staff_count || 0} overloaded
+                          </Badge>
+                          <Badge variant="default" size="sm">
+                            {analysisResult.metrics.underutilized_staff_count || 0} underutilized
+                          </Badge>
+                          <Badge variant="warning" size="sm">
+                            {analysisResult.metrics.sla_at_risk_task_count || 0} SLA at risk
+                          </Badge>
+                        </div>
+                      </div>
+                      {analysisResult.workload_radar?.length > 0 && (
+                        <div className="mt-2 grid gap-1 sm:grid-cols-2">
+                          {analysisResult.workload_radar.map((staff) => (
+                            <div key={staff.staff_id} className="flex items-center justify-between gap-2 rounded bg-white/80 px-2 py-1.5 text-[10px]">
+                              <span className="font-medium text-slate-700">
+                                {staff.staff_name}{staff.designation ? ` (${staff.designation})` : ''}
+                                {!String(analysisResult.scope || '').startsWith('Branch:') && staff.branch_name && (
+                                  <span className="ml-1 inline-flex rounded-full bg-teal-50 px-1.5 py-0.5 text-[9px] text-teal-800">
+                                    {staff.branch_name}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="shrink-0 text-slate-500">
+                                Index {staff.workload_index} · {staff.open_tasks} open · {staff.overdue_tasks} overdue · {staff.blocked_tasks} blocked
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {analysisResult.sla_at_risk_tasks?.length > 0 && (
+                        <div className="mt-3 space-y-1">
+                          {analysisResult.sla_at_risk_tasks.slice(0, 5).map((task) => (
+                            <p key={task.task_id} className="text-[10px] text-rose-800">
+                              {task.overdue ? 'Overdue' : 'Due soon'} · {task.title} · due {formatDate(task.due_date)}
+                            </p>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-                {analysisResult.ai_narrative && analysisResult.ai_mode === 'gemini_live' && (
-                  <p className="rounded-lg border border-teal-100 bg-teal-50/70 p-3 text-xs leading-relaxed text-slate-600">
-                    {analysisResult.ai_narrative}
-                  </p>
+                  </>
                 )}
               </div>
             ) : !analysisError && (

@@ -18,6 +18,7 @@ def _question_answer(
     question: Optional[str],
     *,
     scope_label: str,
+    branch_only: bool,
     metrics: Dict[str, Any],
     task_counts: Dict[str, int],
     leave_counts: Dict[str, int],
@@ -30,6 +31,8 @@ def _question_answer(
     pending_leaves: list[Dict[str, Any]],
     urgent_candidates: list[Dict[str, Any]],
     priority_counts: Dict[str, int],
+    staff_details: list[Dict[str, Any]],
+    branch_comparison: list[Dict[str, Any]],
 ) -> tuple[str, str, str, list[str], list[str]]:
     text = (question or "").strip().lower()
 
@@ -56,6 +59,99 @@ def _question_answer(
         return summary
 
     actions: list[str]
+    comparison_requested = bool(branch_comparison)
+    if comparison_requested:
+        ranked_branches = sorted(
+            branch_comparison,
+            key=lambda branch: (-branch["workload_ratio"], -branch["overdue_tasks"], branch["branch_name"].casefold()),
+        )
+        comparison_summary = "; ".join(
+            f"{branch['branch_name']}: {branch['available_staff']} available, "
+            f"{branch['open_tasks']} open / {branch['overdue_tasks']} overdue, "
+            f"workload ratio {branch['workload_ratio']}"
+            for branch in ranked_branches
+        )
+        urgent_branch = ranked_branches[0]
+        return (
+            "Branch Workforce Comparison",
+            f"Branch workload comparison: {comparison_summary}. "
+            f"{urgent_branch['branch_name']} needs immediate rebalancing based on its workload ratio.",
+            "Prioritize the branch with the highest workload ratio, then recheck coverage after redistribution.",
+            [
+                f"{branch['branch_name']}: {branch['available_staff']} available staff, "
+                f"{branch['open_tasks']} open tasks, {branch['overdue_tasks']} overdue, "
+                f"workload ratio {branch['workload_ratio']}."
+                for branch in ranked_branches[:5]
+            ] or ["No authorized branch data is available for comparison."],
+            [
+                f"Rebalance suitable tasks from {urgent_branch['branch_name']} first.",
+                "Review overdue work and available coverage in each branch before assigning new urgent tasks.",
+            ],
+        )
+
+    named_member = next(
+        (member for member in staff_details if member["staff_name"].casefold() in text),
+        None,
+    )
+    if named_member:
+        member_tasks = named_member["tasks"]
+        task_summary = "; ".join(
+            f"{task['title']} (due {task['due_date'] or 'date not set'}, {task['status']})"
+            for task in member_tasks[:8]
+        ) or "No open, overdue, or blocked tasks."
+        attendance = named_member["recent_attendance"]
+        attendance_summary = (
+            f"{attendance['status']} on {attendance['work_date']}"
+            if attendance else "No recent attendance record."
+        )
+        availability = "available today" if named_member["available_today"] else "not available today"
+        classification = named_member["classification"]
+        return (
+            f"Staff Workforce Detail — {named_member['staff_name']}",
+            f"{named_member['staff_name']} is a {named_member['designation']} in "
+            f"{named_member['branch_name']}: {classification}, {availability}.",
+            "Use the staff member's workload and current availability before assigning additional tasks.",
+            [
+                f"Branch: {named_member['branch_name']}; designation: {named_member['designation']}.",
+                f"Tasks: {task_summary}.",
+                f"Recent attendance: {attendance_summary}.",
+                f"Workload index {named_member['workload_index']} ({named_member['open_tasks']} open, "
+                f"{named_member['overdue_tasks']} overdue, {named_member['blocked_tasks']} blocked).",
+            ],
+            [
+                f"Review {member_tasks[0]['title']} first." if member_tasks else "Review the next task before assigning more work.",
+                f"Rebalance work because {named_member['staff_name']} is overloaded."
+                if classification == "overloaded"
+                else f"Confirm {named_member['staff_name']}'s availability before assigning urgent work."
+                if not named_member["available_today"]
+                else f"Consider {named_member['staff_name']} for suitable work based on their current workload.",
+            ],
+        )
+
+    if branch_only:
+        overloaded = [
+            f"{member['staff_name']} ({member['workload_index']})"
+            for member in workload_radar if member["classification"] == "overloaded"
+        ]
+        bottlenecks = ", ".join(named_task(task) for task in risk_tasks[:3]) or "No overdue or due-soon bottlenecks."
+        return (
+            f"Branch Workforce Brief — {scope_label.split(': ', 1)[-1]}",
+            f"{scope_label} has {metrics['available_staff']} of {metrics['active_staff']} staff available "
+            f"against {metrics['open_tasks']} open tasks; key bottlenecks: {bottlenecks}",
+            "Address the branch's immediate coverage and task bottlenecks before accepting additional urgent work.",
+            [
+                f"{metrics['available_staff']} of {metrics['active_staff']} staff are available today.",
+                f"Top branch bottlenecks: {bottlenecks}.",
+                "Overloaded staff: " + (", ".join(overloaded) or "None identified."),
+            ],
+            [
+                f"Prioritize {risk_tasks[0]['title']} ({risk_tasks[0]['due_date'] or 'no due date'})."
+                if risk_tasks else "Review the oldest open task and confirm ownership.",
+                f"Rebalance work from {overloaded[0].split(' (', 1)[0]}."
+                if overloaded else "Protect coverage by assigning open tasks to available staff.",
+            ],
+        )
+
     if any(word in text for word in ("who should", "next urgent", "assign", "assignee")):
         answer_title = "Next Urgent Task Recommendation"
         candidates = urgent_candidates[:2]
@@ -217,16 +313,18 @@ def _question_answer(
         ]
         return answer_title, answer, "Protect minimum shift coverage and rebalance open tasks before accepting additional urgent work.", findings, actions
 
-    if any(word in text for word in ("checklist", "audit", "sop")):
+    if any(word in text for word in ("checklist", "audit", "sop", "onboarding")):
         answer_title = "Checklist & Audit Progress"
         findings = [
-            f"{checklist_counts['completed']} checklist items completed, {checklist_counts['open']} open, and {checklist_counts['overdue']} overdue in {scope_label}.",
+            f"{checklist_counts['runs']} checklist runs; {checklist_counts['completed']} of {checklist_counts['total']} items completed ({checklist_counts['completion_percent']}%), "
+            f"{checklist_counts['open']} open, and {checklist_counts['overdue']} overdue in {scope_label}.",
             f"There are {task_counts['open']} open workforce tasks, including {task_counts['blocked']} blocked.",
             f"{metrics['active_staff']} active staff are in scope; {metrics['pending_leave_requests']} leave requests are pending.",
         ]
         answer = (
-            f"In {scope_label}, tracked checklist items show {checklist_counts['completed']} completed "
-            f"and {checklist_counts['open']} still open; {checklist_counts['overdue']} are overdue."
+            f"In {scope_label}, {checklist_counts['runs']} checklist runs contain "
+            f"{checklist_counts['completed']} of {checklist_counts['total']} completed items "
+            f"({checklist_counts['completion_percent']}%); {checklist_counts['overdue']} items are overdue."
         )
         actions = [
             f"Assign an owner to {checklist_counts['overdue']} overdue checklist item(s)." if checklist_counts["overdue"] else "Continue evidence capture on the in-progress checklist runs.",
@@ -277,6 +375,7 @@ def analyze_branch_workload(
     branch_id: Optional[int] = None,
     question: Optional[str] = None,
     scope_label: Optional[str] = None,
+    branch_comparison: Optional[list[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     scope_params = (branch_id, branch_id, franchise_id, franchise_id)
     staff_row = conn.execute(
@@ -352,7 +451,7 @@ def analyze_branch_workload(
 
     staff_rows = conn.execute(
         """
-        SELECT u.id, u.full_name, u.title,
+        SELECT u.id, u.full_name, u.title, b.branch_name,
                COALESCE(sp.work_capabilities, '{}') AS work_capabilities,
                SUM(CASE WHEN LOWER(COALESCE(t.status, '')) != 'completed'
                         THEN 1 ELSE 0 END) AS open_tasks,
@@ -362,6 +461,7 @@ def analyze_branch_workload(
                SUM(CASE WHEN LOWER(COALESCE(t.status, '')) = 'blocked'
                         THEN 1 ELSE 0 END) AS blocked_tasks
         FROM users u
+        LEFT JOIN branches b ON b.branch_id = u.branch_id
         LEFT JOIN staff_profiles sp ON sp.user_id = u.id
         LEFT JOIN tasks t ON t.assigned_to = u.id AND t.branch_id = u.branch_id
         WHERE (? IS NULL OR u.branch_id = ?)
@@ -402,6 +502,7 @@ def analyze_branch_workload(
                 "staff_id": int(row["id"]),
                 "staff_name": _redact_contact_details(row["full_name"] or "Unknown staff member"),
                 "designation": _redact_contact_details(row["title"] or "Staff"),
+                "branch_name": _redact_contact_details(row["branch_name"] or "Unknown branch"),
                 "open_tasks": open_count,
                 "overdue_tasks": overdue_count,
                 "blocked_tasks": blocked_count,
@@ -548,10 +649,30 @@ def analyze_branch_workload(
         scope_params,
     ).fetchone()
     checklist_counts = {
+        "total": int(checklist_row["total"] or 0),
         "completed": int(checklist_row["completed"] or 0),
         "open": max(0, int(checklist_row["total"] or 0) - int(checklist_row["completed"] or 0)),
         "overdue": int(checklist_row["overdue"] or 0),
+        "completion_percent": round(
+            int(checklist_row["completed"] or 0) * 100 / int(checklist_row["total"] or 0)
+        ) if int(checklist_row["total"] or 0) else 0,
     }
+    checklist_run_row = conn.execute(
+        """
+        SELECT COUNT(*) AS runs,
+               SUM(CASE WHEN NOT EXISTS (
+                   SELECT 1 FROM tasks t
+                   WHERE t.checklist_run_id = cr.id
+                     AND LOWER(COALESCE(t.status, '')) != 'completed'
+               ) THEN 1 ELSE 0 END) AS completed_runs
+        FROM checklist_runs cr
+        WHERE (? IS NULL OR cr.branch_id = ?)
+          AND (? IS NULL OR cr.franchise_id = ?)
+        """,
+        scope_params,
+    ).fetchone()
+    checklist_counts["runs"] = int(checklist_run_row["runs"] or 0)
+    checklist_counts["completed_runs"] = int(checklist_run_row["completed_runs"] or 0)
 
     pending_leave_rows = conn.execute(
         """
@@ -651,6 +772,59 @@ def analyze_branch_workload(
         [*scope_params, today_key, today_key],
     ).fetchall()
     on_leave_user_ids = {int(row["user_id"]) for row in on_leave_today_rows}
+    open_staff_task_rows = conn.execute(
+        """
+        SELECT t.assigned_to, t.title, t.due_date, t.status
+        FROM tasks t
+        JOIN users u ON u.id = t.assigned_to
+        WHERE LOWER(COALESCE(t.status, '')) != 'completed'
+          AND (? IS NULL OR t.branch_id = ?)
+          AND (? IS NULL OR t.franchise_id = ?)
+        ORDER BY CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date, t.task_id
+        """,
+        scope_params,
+    ).fetchall()
+    staff_tasks: Dict[int, list[Dict[str, Any]]] = {}
+    for row in open_staff_task_rows:
+        staff_tasks.setdefault(int(row["assigned_to"]), []).append(
+            {
+                "title": _redact_contact_details(row["title"] or "Untitled task"),
+                "due_date": str(row["due_date"] or "")[:10] or None,
+                "status": str(row["status"] or "Pending"),
+            }
+        )
+    recent_attendance_rows = conn.execute(
+        """
+        SELECT u.id, al.status, al.work_date
+        FROM users u
+        LEFT JOIN attendance_logs al
+          ON al.user_id = u.id
+         AND al.work_date = (
+             SELECT MAX(latest.work_date) FROM attendance_logs latest WHERE latest.user_id = u.id
+         )
+        WHERE (? IS NULL OR u.branch_id = ?)
+          AND (? IS NULL OR u.franchise_id = ?)
+          AND COALESCE(u.is_active, 1) = 1
+          AND LOWER(COALESCE(u.role, '')) = 'staff'
+        """,
+        scope_params,
+    ).fetchall()
+    recent_attendance = {
+        int(row["id"]): (
+            {"status": str(row["status"]), "work_date": str(row["work_date"])}
+            if row["status"] else None
+        )
+        for row in recent_attendance_rows
+    }
+    staff_details = [
+        {
+            **staff,
+            "tasks": staff_tasks.get(staff["staff_id"], []),
+            "recent_attendance": recent_attendance.get(staff["staff_id"]),
+            "available_today": staff["staff_id"] not in on_leave_user_ids,
+        }
+        for staff in workload_radar
+    ]
     urgent_candidates = sorted(
         (
             {
@@ -703,9 +877,28 @@ def analyze_branch_workload(
     scope = _redact_contact_details(
         scope_label or (f"Branch {branch_id}" if branch_id is not None else f"Franchise {franchise_id}")
     )
+    question_key = (question or "").casefold()
+    branch_row = conn.execute(
+        "SELECT branch_name FROM branches WHERE branch_id = ?", (branch_id,)
+    ).fetchone() if branch_id is not None else None
+    branch_name = str(branch_row["branch_name"] or "") if branch_row else ""
+    specific_intent_terms = (
+        "attendance", "late", "half day", "absent", "leave", "checklist", "audit",
+        "onboarding", "overload", "workload", "understaff", "staffing", "capacity",
+        "task", "urgent", "assignee", "compare",
+    )
+    branch_only = bool(
+        branch_id is not None
+        and question_key
+        and branch_name
+        and re.search(rf"\b{re.escape(branch_name.casefold())}\b", question_key)
+        and not any(term in question_key for term in specific_intent_terms)
+        and ("only" in question_key or question_key.strip() == branch_name.casefold())
+    )
     answer_title, answer, question_recommendation, key_findings, recommended_actions = _question_answer(
         question,
         scope_label=scope,
+        branch_only=branch_only,
         metrics=metrics,
         task_counts=task_counts,
         leave_counts={"pending": pending_leaves, "approved": approved_leaves},
@@ -718,7 +911,49 @@ def analyze_branch_workload(
         pending_leaves=pending_leave_details,
         urgent_candidates=urgent_candidates,
         priority_counts=priority_counts,
+        staff_details=staff_details,
+        branch_comparison=branch_comparison or [],
     )
+    if branch_only:
+        summary = (
+            f"{scope}: {available_staff} of {active_staff} staff available today against "
+            f"{task_counts['open']} open tasks; {task_counts['overdue']} overdue and "
+            f"{len(sla_at_risk_tasks)} SLA-risk tasks."
+        )
+    named_staff = next(
+        (staff for staff in staff_details if staff["staff_name"].casefold() in question_key),
+        None,
+    )
+    if branch_comparison:
+        focus_section = "branch_comparison"
+    elif named_staff is not None:
+        focus_section = "staff_detail"
+    elif any(term in question_key for term in ("checklist", "audit", "onboarding", "sop")):
+        focus_section = "checklists"
+    elif any(term in question_key for term in ("attendance", "late", "half day", "half-day", "absent")):
+        focus_section = "attendance"
+    elif any(term in question_key for term in ("leave", "coverage", "availability")):
+        focus_section = "leave"
+    elif any(term in question_key for term in ("who should", "next urgent", "assign", "assignee")):
+        focus_section = "urgent_assignee"
+    elif any(term in question_key for term in ("overdue", "blocked", "unassigned", "task", "priority", "reassignment")):
+        focus_section = "tasks"
+    elif any(term in question_key for term in ("understaff", "capacity", "staffing", "branch risk")):
+        focus_section = "understaffing"
+    elif any(term in question_key for term in ("overload", "underutilized", "under-utilized", "workload")):
+        focus_section = "overload"
+    else:
+        focus_section = "overview"
+    staff_detail = None
+    if focus_section == "staff_detail" and named_staff is not None:
+        staff_detail = {
+            key: named_staff[key]
+            for key in (
+                "staff_id", "staff_name", "branch_name", "designation", "open_tasks",
+                "overdue_tasks", "blocked_tasks", "workload_index", "classification",
+                "available_today", "recent_attendance", "tasks",
+            )
+        }
     summary = (
         f"Status: {status_flag}. {available_staff}/{active_staff} staff available today "
         f"({on_leave_count} on approved leave) against {task_counts['open']} open tasks and {active_bookings} active bookings."
@@ -789,6 +1024,7 @@ def analyze_branch_workload(
         "summary": summary,
         "answer": answer,
         "answer_title": answer_title,
+        "focus_section": focus_section,
         "key_findings": key_findings,
         "recommended_actions": recommended_actions,
         "recommendation": question_recommendation or recommendation,
@@ -807,6 +1043,8 @@ def analyze_branch_workload(
         "leave_counts": {"pending": pending_leaves, "approved": approved_leaves},
         "pending_leave_risks": pending_leave_details,
         "checklist_counts": checklist_counts,
+        "staff_detail": staff_detail,
+        "branch_comparison": branch_comparison or [],
         "sla_at_risk_tasks": sla_at_risk_tasks,
     }
 
