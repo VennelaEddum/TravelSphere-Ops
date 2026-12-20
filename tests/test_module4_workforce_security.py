@@ -956,17 +956,18 @@ def test_5_workforce_agent_numerical_accuracy_and_pii_minimization(isolated_clie
 
     captured_payloads = []
 
-    def _fake_urlopen(req, timeout=12):
-        captured_payloads.append(req.data.decode("utf-8"))
+    def _fake_post(url, *args, **kwargs):
+        payload = kwargs.get("json")
+        captured_payloads.append(json.dumps(payload) if payload is not None else "")
         class _Resp:
-            def __enter__(self): return self
-            def __exit__(self, *a): pass
-            def read(self):
-                return json.dumps({"candidates": [{"content": {"parts": [{"text": "Verified summary."}]}}]}).encode("utf-8")
+            status_code = 200
+            def raise_for_status(self): return None
+            def json(self):
+                return {"candidates": [{"content": {"parts": [{"text": "Verified summary."}]}}]}
         return _Resp()
 
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-test-key")
-    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+    with patch("httpx.post", side_effect=_fake_post):
         result = analyze_branch_workload(conn, franchise_id=1, branch_id=1)
     conn.close()
 

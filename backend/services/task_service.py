@@ -20,7 +20,12 @@ def insert_task_record(
     checklist_run_id: Optional[int] = None,
     checklist_category: Optional[str] = None,
 ) -> int:
-    values = [
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    has_m4 = {"source_recommendation_id", "checklist_run_id", "checklist_category"}.issubset(existing_cols)
+    has_created = "created_at" in existing_cols
+    has_updated = "updated_at" in existing_cols
+
+    base_values = [
         title,
         description,
         assigned_to,
@@ -30,25 +35,76 @@ def insert_task_record(
         due_date,
         priority,
         status,
-        source_recommendation_id,
-        checklist_run_id,
-        checklist_category,
-        created_at,
     ]
-    cursor = conn.execute(
-        """
-        INSERT INTO tasks (
-            title, description, assigned_to, assigned_by, branch_id, franchise_id,
-            due_date, priority, status, source_recommendation_id, checklist_run_id,
-            checklist_category, created_at
+
+    if has_m4 and has_created and update_timestamp and has_updated:
+        cursor = conn.execute(
+            """
+            INSERT INTO tasks (
+                title, description, assigned_to, assigned_by, branch_id, franchise_id,
+                due_date, priority, status, source_recommendation_id, checklist_run_id,
+                checklist_category, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+            """,
+            [*base_values, source_recommendation_id, checklist_run_id, checklist_category, created_at, created_at],
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
-        """,
-        values,
-    )
-    if update_timestamp:
-        conn.execute(
-            "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP WHERE task_id = ?",
-            (cursor.lastrowid,),
+    elif has_m4 and has_created:
+        cursor = conn.execute(
+            """
+            INSERT INTO tasks (
+                title, description, assigned_to, assigned_by, branch_id, franchise_id,
+                due_date, priority, status, source_recommendation_id, checklist_run_id,
+                checklist_category, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+            """,
+            [*base_values, source_recommendation_id, checklist_run_id, checklist_category, created_at],
         )
+    elif has_m4:
+        cursor = conn.execute(
+            """
+            INSERT INTO tasks (
+                title, description, assigned_to, assigned_by, branch_id, franchise_id,
+                due_date, priority, status, source_recommendation_id, checklist_run_id,
+                checklist_category
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [*base_values, source_recommendation_id, checklist_run_id, checklist_category],
+        )
+    elif has_created and update_timestamp and has_updated:
+        cursor = conn.execute(
+            """
+            INSERT INTO tasks (
+                title, description, assigned_to, assigned_by, branch_id, franchise_id,
+                due_date, priority, status, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+            """,
+            [*base_values, created_at, created_at],
+        )
+    elif has_created:
+        cursor = conn.execute(
+            """
+            INSERT INTO tasks (
+                title, description, assigned_to, assigned_by, branch_id, franchise_id,
+                due_date, priority, status, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+            """,
+            [*base_values, created_at],
+        )
+    else:
+        cursor = conn.execute(
+            """
+            INSERT INTO tasks (
+                title, description, assigned_to, assigned_by, branch_id, franchise_id,
+                due_date, priority, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            base_values,
+        )
+
     return int(cursor.lastrowid)
