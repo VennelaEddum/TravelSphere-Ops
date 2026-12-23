@@ -1,6 +1,10 @@
 import os
 import sys
 
+# Opt in to demo account seeding for this development test suite only.
+os.environ["SEED_DEMO_ACCOUNTS"] = "1"
+os.environ["ENVIRONMENT"] = "development"
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -86,7 +90,13 @@ def run_tests():
         print(f"   Pending login blocked as expected (403 Forbidden). Message: {res.json()['detail']}")
 
         print("7. Testing Super Admin listing registrations...")
-        res = client.get("/api/v1/admin/registrations")
+        admin_login = client.post("/api/v1/auth/login", json={
+            "email": "admin@travelsphere.demo",
+            "password": "Admin@123"
+        })
+        assert admin_login.status_code == 200, f"Admin login failed: {admin_login.text}"
+        admin_headers = {"Authorization": f"Bearer {admin_login.json()['token']}"}
+        res = client.get("/api/v1/admin/registrations", headers=admin_headers)
         assert res.status_code == 200
         reqs = res.json()["requests"]
         found = any(r["reference_id"] == ref_id for r in reqs)
@@ -94,7 +104,7 @@ def run_tests():
         print(f"   Super Admin fetched {len(reqs)} registration requests successfully.")
 
         print("8. Testing Super Admin APPROVAL workflow...")
-        res = client.post(f"/api/v1/admin/registrations/{ref_id}/approve", json={
+        res = client.post(f"/api/v1/admin/registrations/{ref_id}/approve", headers=admin_headers, json={
             "reviewed_by": "Rujaal Ghate (Head Office)"
         })
         assert res.status_code == 200, f"Expected 200, got {res.status_code}: {res.text}"
@@ -128,7 +138,7 @@ def run_tests():
         assert res.status_code == 201
         owner_ref = res.json()["referenceId"]
 
-        res = client.post(f"/api/v1/admin/registrations/{owner_ref}/reject", json={
+        res = client.post(f"/api/v1/admin/registrations/{owner_ref}/reject", headers=admin_headers, json={
             "reason": "Territory documentation incomplete. Please re-apply with tax registration certificate.",
             "reviewed_by": "Super Admin"
         })

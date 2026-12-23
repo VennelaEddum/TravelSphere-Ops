@@ -1,6 +1,19 @@
 import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute } from './src/utils/rolePermissions.js';
-import { formatCurrency, formatLakhs, formatPercent, formatNumber, formatDate } from './src/utils/formatters.js';
-import { aggregateExpenseCategories, getTargetAchievement } from './src/utils/financeMetrics.js';
+import { formatCurrency, formatLakhs, formatPercent, formatNumber, formatDate, formatNetAfterExpenses, formatRecordedExpenses } from './src/utils/formatters.js';
+import { aggregateExpenseCategories, getTargetAchievement, buildFinanceQueryParams, toApiDateParam, deriveFranchiseOptions, filterBranchesByFranchise, getFinanceReportCsv, financeNetCsvCell, simulateFinancialScenario, describeFinanceScope, buildSimulatorChartData } from './src/utils/financeMetrics.js';
+import { getLocalAssistantReply, resolveAssistantScopeLabel } from './src/utils/assistantIntents.js';
+import { countOpenTasksForUser, getWorkloadLevel, hasReachedOpenTaskLimit, isTaskOpen, MAX_OPEN_TASKS_PER_ASSIGNEE } from './src/utils/workload.js';
+import {
+  TASK_PRIORITY_FILTERS,
+  applyTaskFilters,
+  countTasksByPriority,
+  getLocalToday,
+  getTaskPriorityBucket,
+  isTaskDueToday,
+  isTaskOverdue,
+  isTaskUpcoming,
+  parseTaskDueDate,
+} from './src/utils/taskPriority.js';
 import api from './src/api/client.js';
 import {
   getAllFinanceExpenses,
@@ -13,6 +26,7 @@ import {
   getFinanceExpenses,
   getFinanceSummary,
   getFinanceTrends,
+  getFinanceErrorMessage,
   reviewFinanceRecommendation,
 } from './src/api/financeApi.js';
 import {
@@ -46,6 +60,12 @@ console.log('--- 1. Testing Formatters ---');
 assert(formatCurrency(450000).includes('4,50,000'), 'formatCurrency handles INR formatting');
 assert(formatLakhs(2000000) === '₹20.00 L', 'formatLakhs formats ₹20.00 L correctly');
 assert(formatPercent(112.5) === '112.5%', 'formatPercent formats 112.5%');
+assert(formatPercent(21.456) === '21.46%', 'formatPercent keeps two-decimal precision');
+assert(formatPercent(50) === '50%', 'formatPercent trims trailing zeros');
+assert(formatCurrency(7410000) === '₹74,10,000', 'formatCurrency uses Indian grouping');
+assert(formatRecordedExpenses(null, 'UNVERIFIABLE') === 'UNVERIFIABLE', 'Missing expense evidence is UNVERIFIABLE, not ₹0');
+assert(formatRecordedExpenses(0, 'AVAILABLE') === formatCurrency(0), 'Genuine recorded zero expenses render ₹0');
+assert(formatRecordedExpenses(1234.5, 'AVAILABLE') === formatCurrency(1234.5), 'Recorded expenses render as INR');
 assert(formatNumber(845) === '845', 'formatNumber formats 845');
 assert(formatDate('2026-11-18').includes('2026'), 'formatDate formats 2026-11-18');
 
@@ -58,6 +78,273 @@ const expenseMix = aggregateExpenseCategories([
 assert(expenseMix[0].name === 'Rent' && expenseMix[0].amount === 15, 'Finance expense categories aggregate actual entries');
 assert(getTargetAchievement(75, 100) === 75, 'Target achievement uses actual revenue and target');
 assert(getTargetAchievement(75, 0) === null, 'Target achievement is unavailable when no target exists');
+
+// Expense-evidence formatting: missing records are UNVERIFIABLE, never zero-profit.
+assert(formatNetAfterExpenses(null, 'UNVERIFIABLE') === 'UNVERIFIABLE', 'Missing expense evidence renders UNVERIFIABLE');
+assert(formatNetAfterExpenses(null, 'NO_RECORDED_EXPENSES') === 'UNVERIFIABLE', 'No recorded expenses renders UNVERIFIABLE');
+assert(formatNetAfterExpenses(800, 'AVAILABLE') === formatCurrency(800), 'Recorded expenses render calculated net');
+assert(formatNetAfterExpenses(0, 'AVAILABLE') === formatCurrency(0), 'Recorded zero net renders as currency, not UNVERIFIABLE');
+
+// TEST 1b: Reports & Analytics finance scope filters
+console.log('\n--- 1b. Testing Reports Finance Scope Filters ---');
+const scopeBranches = [
+  { branch_id: 1, branch_name: 'Mumbai', franchise_id: 1, franchise_name: 'West Coast', revenue: 100 },
+  { branch_id: 2, branch_name: 'Pune', franchise_id: 1, franchise_name: 'West Coast', revenue: 90 },
+  { branch_id: 3, branch_name: 'Hyderabad', franchise_id: 2, franchise_name: 'Deccan', revenue: 80 },
+];
+// Role-scoped option sources mirror what /finance/branches returns per role.
+const adminOptions = deriveFranchiseOptions(scopeBranches);
+assert(adminOptions.length === 2 && adminOptions[0].name === 'West Coast', 'Super Admin sees all authorized franchises');
+const ownerOptions = deriveFranchiseOptions(scopeBranches.filter((b) => b.franchise_id === 1));
+assert(ownerOptions.length === 1 && ownerOptions[0].id === '1', 'Franchise Owner sees only own franchise option');
+const managerOptions = filterBranchesByFranchise([{ branch_id: 1, branch_name: 'Mumbai', franchise_id: 1 }], '');
+assert(managerOptions.length === 1 && managerOptions[0].branch_name === 'Mumbai', 'Branch Manager options limited to assigned branch');
+assert(filterBranchesByFranchise(scopeBranches, '2').every((b) => b.franchise_id === 2), 'Branch options narrow to selected franchise');
+assert(filterBranchesByFranchise(scopeBranches, '').length === 3, 'Empty franchise selection keeps all permitted branches');
+
+// Query params: selected IDs/dates must reach the API as the exact numeric values.
+const reportParams = buildFinanceQueryParams({ branchId: '2', franchiseId: '1', startDate: '2026-12-01', endDate: '2026-12-31' });
+assert(reportParams.branch_id === 2 && reportParams.franchise_id === 1, 'Reports branch/franchise selection maps to numeric API params');
+assert(reportParams.start_date === '2026-12-01' && reportParams.end_date === '2026-12-31', 'Reports date range maps to API params');
+assert(!('branch_id' in buildFinanceQueryParams({})), 'Empty selections send no scope params');
+
+// CSV consistency: finance report rows come from the same scoped branch records.
+const csvBranchMissing = { branch_id: 1, branch_name: 'Mumbai', revenue: 500, expenses: 0, net_after_expenses: null, expense_evidence_status: 'UNVERIFIABLE', target: 600, target_achievement_percent: 83.33 };
+const csvBranchRecorded = { branch_id: 2, branch_name: 'Pune', revenue: 500, expenses: 120, net_after_expenses: 380, expense_evidence_status: 'AVAILABLE', target: 600, target_achievement_percent: 83.33 };
+const financeCsv = getFinanceReportCsv([csvBranchMissing, csvBranchRecorded]);
+assert(financeCsv.rows[0][3] === 'UNVERIFIABLE' && financeCsv.rows[0][4] === 'UNVERIFIABLE', 'CSV marks missing expense evidence UNVERIFIABLE');
+assert(financeCsv.rows[1][3] === 380 && financeCsv.rows[1][4] === 'AVAILABLE', 'CSV emits recorded net after expenses');
+assert(financeNetCsvCell(csvBranchMissing) === 'UNVERIFIABLE', 'financeNetCsvCell never fabricates net profit');
+assert(financeCsv.rows.every((row) => row[0] === csvBranchMissing.branch_name || row[0] === csvBranchRecorded.branch_name), 'CSV rows use only the filtered branch set');
+
+// TEST 1d: Financial What-If Simulator calculations
+console.log('\n--- 1d. Testing Financial Scenario Simulator ---');
+const sim = simulateFinancialScenario({ revenue: '500000', target: '600000', expenses: '120000' });
+assert(sim.targetAchievementPercent === (500000 / 600000) * 100, 'Simulator computes target achievement %');
+assert(sim.targetGap === 100000, 'Simulator computes remaining target gap');
+assert(sim.netAfterExpenses === 380000, 'Simulator computes hypothetical net after expenses');
+const simSurplus = simulateFinancialScenario({ revenue: '700000', target: '600000', expenses: '0' });
+assert(simSurplus.targetGap === -100000, 'Simulator reports surplus as negative gap');
+const simNoTarget = simulateFinancialScenario({ revenue: '500000', target: '0', expenses: '100' });
+assert(simNoTarget.targetAchievementPercent === null && simNoTarget.targetGap === null, 'Zero target yields no achievement/gap');
+const simNoExpenses = simulateFinancialScenario({ revenue: '500000', target: '600000', expenses: '' });
+assert(simNoExpenses.netAfterExpenses === null, 'Blank expenses never assumes zero-cost profit');
+const simBadInput = simulateFinancialScenario({ revenue: 'abc', target: '', expenses: '-5' });
+assert(simBadInput.revenue === null && simBadInput.expenses === null, 'Invalid inputs produce nulls, not fabricated numbers');
+assert(simulateFinancialScenario({}).revenue === null, 'Empty scenario produces nulls');
+
+// Simulator actual-data scope: filters must flow into the API params and the
+// scope label must reflect date range plus branch/franchise selection.
+const simScopeBranches = [
+  { branch_id: 1, branch_name: 'Mumbai', franchise_id: 1, franchise_name: 'Franchise One' },
+  { branch_id: 2, branch_name: 'Pune', franchise_id: 1, franchise_name: 'Franchise One' },
+  { branch_id: 3, branch_name: 'Delhi', franchise_id: 2, franchise_name: 'Franchise Two' },
+];
+const simParamsAll = buildFinanceQueryParams({ startDate: '2026-12-01', endDate: '2026-12-23' });
+assert(simParamsAll.start_date === '2026-12-01' && simParamsAll.end_date === '2026-12-23' && !('branch_id' in simParamsAll) && !('franchise_id' in simParamsAll), 'Simulator all-branch comparison sends date range only');
+const simParamsBranch = buildFinanceQueryParams({ branchId: '2', startDate: '2026-12-01', endDate: '2026-12-23' });
+assert(simParamsBranch.branch_id === 2 && !('franchise_id' in simParamsBranch), 'Simulator branch filter scopes actuals to one branch');
+const simParamsFranchise = buildFinanceQueryParams({ franchiseId: '2', startDate: '2026-12-01', endDate: '2026-12-23' });
+assert(simParamsFranchise.franchise_id === 2 && !('branch_id' in simParamsFranchise), 'Simulator franchise filter scopes actuals to one franchise');
+assert(describeFinanceScope({ startDate: '2026-12-01', endDate: '2026-12-23', branches: simScopeBranches }).includes('2026-12-01') && describeFinanceScope({ startDate: '2026-12-01', endDate: '2026-12-23', branches: simScopeBranches }).includes('all permitted branches'), 'Scope label shows dates and all-branches for unfiltered actuals');
+assert(describeFinanceScope({ startDate: '2026-12-01', endDate: '2026-12-23', branchId: '2', branches: simScopeBranches }).includes('Pune'), 'Scope label names the selected branch');
+assert(describeFinanceScope({ startDate: '2026-12-01', endDate: '2026-12-23', franchiseId: '2', branches: simScopeBranches }).includes('Franchise Two'), 'Scope label names the selected franchise');
+assert(describeFinanceScope({ startDate: '2026-12-01', endDate: '2026-12-23', branchId: '99', branches: simScopeBranches }).includes('branch #99'), 'Unknown branch id still labels scope honestly');
+// Simulated figures are computed purely from inputs — identical regardless of scope params.
+const simScoped = simulateFinancialScenario({ revenue: '500000', target: '600000', expenses: '120000' });
+assert(simScoped.targetGap === sim.targetGap && simScoped.netAfterExpenses === sim.netAfterExpenses, 'Simulation results independent of actual-data filters');
+
+// TEST 1d-ii: Simulator chart null handling — blank input must stay null, explicit 0 stays 0
+console.log('\n--- 1d-ii. Testing Simulator Chart Null Handling ---');
+const simBlank = simulateFinancialScenario({ revenue: '500000', target: '', expenses: '' });
+assert(simBlank.expenses === null && simBlank.netAfterExpenses === null, 'Blank expenses simulate to null, not 0');
+const simZero = simulateFinancialScenario({ revenue: '500000', target: '', expenses: '0' });
+assert(simZero.expenses === 0 && simZero.netAfterExpenses === 500000, 'Explicit 0 expenses is a genuine recorded zero');
+const chartBlank = buildSimulatorChartData({
+  summary: { revenue: 7410000, expenses: 0, net_after_expenses: 7410000 },
+  simulated: simBlank,
+  actualNet: 7410000,
+  expensesUnverifiable: true,
+});
+const expRowBlank = chartBlank.find((r) => r.metric === 'Expenses');
+assert(expRowBlank.simulated === null, 'Blank expenses produce null simulated bar value (no bar, no ₹0)');
+assert(expRowBlank.actual === null, 'UNVERIFIABLE actual expenses produce null actual bar value');
+const netRowBlank = chartBlank.find((r) => r.metric === 'Net after expenses');
+assert(netRowBlank.simulated === null && netRowBlank.actual === null, 'Net row stays null on both sides when expenses unverifiable/blank');
+const chartZero = buildSimulatorChartData({
+  summary: { revenue: 7410000, expenses: 120000, net_after_expenses: 7290000 },
+  simulated: simZero,
+  actualNet: 7290000,
+  expensesUnverifiable: false,
+});
+const expRowZero = chartZero.find((r) => r.metric === 'Expenses');
+assert(expRowZero.simulated === 0, 'Explicit 0 expenses renders as genuine ₹0 value');
+assert(expRowZero.actual === 120000, 'Recorded actual expenses still shown when evidence exists');
+const simAllBlank = simulateFinancialScenario({});
+const chartAllBlank = buildSimulatorChartData({ summary: {}, simulated: simAllBlank, actualNet: null, expensesUnverifiable: false });
+assert(chartAllBlank.every((r) => r.actual === null && r.simulated === null), 'Fully blank scenario yields all-null chart rows (no fabricated zeros)');
+// Exact crash repro: useFinanceDashboard returns summary=null before first fetch resolves.
+let chartNullCrashed = false;
+try {
+  const chartNullSummary = buildSimulatorChartData({ summary: null, simulated: null, actualNet: null, expensesUnverifiable: false });
+  assert(chartNullSummary.length === 4 && chartNullSummary.every((r) => r.actual === null && r.simulated === null), 'Null summary/simulated (pre-load state) yields all-null rows without throwing');
+} catch (e) {
+  chartNullCrashed = true;
+}
+assert(!chartNullCrashed, 'buildSimulatorChartData does not throw on null summary (regression for Cannot read properties of null)');
+const chartPartial = buildSimulatorChartData({
+  summary: { revenue: 0, expenses: null },
+  simulated: { revenue: 0, expenses: 0, netAfterExpenses: 0 },
+  actualNet: null,
+  expensesUnverifiable: true,
+});
+const partialRev = chartPartial.find((r) => r.metric === 'Revenue');
+assert(partialRev.actual === 0 && partialRev.simulated === 0, 'Genuine numeric zero preserved (not converted to missing)');
+assert(chartPartial.find((r) => r.metric === 'Expenses').actual === null, 'Partial summary with null expenses stays null');
+assert(describeFinanceScope({ branches: null }) === 'all dates · all permitted branches', 'describeFinanceScope tolerates null branches');
+
+// TEST 1e: Smart workload indicator
+console.log('\n--- 1e. Testing Workload Indicator ---');
+const wlTasks = [
+  { task_id: 1, assigned_to: 4, status: 'Pending' },
+  { task_id: 2, assigned_to: 4, status: 'In Progress' },
+  { task_id: 3, assigned_to: 4, status: 'Completed' },
+  { task_id: 4, assigned_to: 5, status: 'Pending' },
+  { task_id: 5, assigned_to: 5, status: 'Pending' },
+  { task_id: 6, assigned_to: 5, status: 'Pending' },
+  { task_id: 7, assigned_to: 5, status: 'In Progress' },
+  { task_id: 8, assigned_to: 5, status: 'Pending' },
+  { task_id: 9, assigned_to: 5, status: 'In Progress' },
+];
+assert(countOpenTasksForUser(wlTasks, 4) === 2, 'Completed tasks excluded from open workload');
+assert(countOpenTasksForUser(wlTasks, 5) === 6, 'Open tasks counted across non-completed statuses');
+assert(countOpenTasksForUser(wlTasks, 99) === 0, 'Unknown user has zero workload');
+assert(getWorkloadLevel(0) === 'LOW' && getWorkloadLevel(2) === 'LOW', '0-2 open tasks is LOW');
+assert(getWorkloadLevel(3) === 'MODERATE' && getWorkloadLevel(5) === 'MODERATE', '3-5 open tasks is MODERATE');
+assert(getWorkloadLevel(6) === 'HIGH' && getWorkloadLevel(12) === 'HIGH', '6+ open tasks is HIGH');
+assert(isTaskOpen({ status: 'Pending' }) && isTaskOpen({ status: 'In Progress' }) && !isTaskOpen({ status: 'Completed' }), 'isTaskOpen excludes only Completed');
+
+// TEST 1e-ii: 4-open-task assignment limit
+console.log('\n--- 1e-ii. Testing open-task assignment limit ---');
+assert(MAX_OPEN_TASKS_PER_ASSIGNEE === 4, 'Assignment limit constant is 4 open tasks');
+assert(!hasReachedOpenTaskLimit(0) && !hasReachedOpenTaskLimit(3), '0 and 3 open tasks are below the limit');
+assert(hasReachedOpenTaskLimit(4) && hasReachedOpenTaskLimit(6), '4+ open tasks reach the limit');
+assert(!hasReachedOpenTaskLimit(null) && !hasReachedOpenTaskLimit(undefined) && !hasReachedOpenTaskLimit(NaN), 'Missing/invalid counts never trigger the limit');
+const limitTasks = [
+  { task_id: 1, assigned_to: 7, status: 'Pending' },
+  { task_id: 2, assigned_to: 7, status: 'In Progress' },
+  { task_id: 3, assigned_to: 7, status: 'Pending' },
+  { task_id: 4, assigned_to: 7, status: 'Completed' },
+  { task_id: 5, assigned_to: 7, status: 'Completed' },
+];
+assert(countOpenTasksForUser(limitTasks, 7) === 3, 'Completed tasks excluded from limit count');
+assert(!hasReachedOpenTaskLimit(countOpenTasksForUser(limitTasks, 7)), '3 open + 2 completed stays below limit');
+
+// TEST 1f: Smart Task Priority filters
+console.log('\n--- 1f. Testing Smart Task Priority Filters ---');
+const FIXED_TODAY = new Date(2026, 9, 19); // local 2026-10-19, avoids UTC drift
+const prioTasks = [
+  { task_id: 1, status: 'Pending', due_date: '2026-10-18' },   // overdue
+  { task_id: 2, status: 'In Progress', due_date: '2026-10-17' }, // overdue
+  { task_id: 3, status: 'Pending', due_date: '2026-10-19' },   // due today
+  { task_id: 4, status: 'Pending', due_date: '2026-10-20' },   // upcoming
+  { task_id: 5, status: 'Pending', due_date: '2026-11-01' },   // upcoming
+  { task_id: 6, status: 'Completed', due_date: '2026-10-10' }, // completed -> excluded everywhere
+  { task_id: 7, status: 'Pending', due_date: null },           // no due date -> unclassified
+  { task_id: 8, status: 'Pending', due_date: '' },             // empty -> unclassified
+  { task_id: 9, status: 'Pending', due_date: 'not-a-date' },   // invalid -> unclassified
+];
+assert(getTaskPriorityBucket(prioTasks[0], FIXED_TODAY) === TASK_PRIORITY_FILTERS.OVERDUE, 'Past due date classified OVERDUE');
+assert(getTaskPriorityBucket(prioTasks[2], FIXED_TODAY) === TASK_PRIORITY_FILTERS.DUE_TODAY, 'Today due date classified DUE_TODAY');
+assert(getTaskPriorityBucket(prioTasks[3], FIXED_TODAY) === TASK_PRIORITY_FILTERS.UPCOMING, 'Future due date classified UPCOMING');
+assert(getTaskPriorityBucket(prioTasks[5], FIXED_TODAY) === null, 'Completed task excluded from all priority buckets');
+assert(getTaskPriorityBucket(prioTasks[6], FIXED_TODAY) === null, 'Missing due date unclassified');
+assert(getTaskPriorityBucket(prioTasks[7], FIXED_TODAY) === null, 'Empty due date unclassified');
+assert(getTaskPriorityBucket(prioTasks[8], FIXED_TODAY) === null, 'Invalid due date unclassified');
+assert(isTaskOverdue(prioTasks[0], FIXED_TODAY) && !isTaskOverdue(prioTasks[2], FIXED_TODAY) && !isTaskOverdue(prioTasks[5], FIXED_TODAY), 'isTaskOverdue respects today and completion');
+assert(isTaskDueToday(prioTasks[2], FIXED_TODAY) && !isTaskDueToday(prioTasks[4], FIXED_TODAY), 'isTaskDueToday only matches today');
+assert(isTaskUpcoming(prioTasks[4], FIXED_TODAY) && !isTaskUpcoming(prioTasks[0], FIXED_TODAY), 'isTaskUpcoming only matches future');
+const prioCounts = countTasksByPriority(prioTasks, FIXED_TODAY);
+assert(prioCounts.OVERDUE === 2 && prioCounts.DUE_TODAY === 1 && prioCounts.UPCOMING === 2, 'Priority counts correct (2 overdue, 1 today, 2 upcoming)');
+assert(applyTaskFilters(prioTasks, { priority: TASK_PRIORITY_FILTERS.OVERDUE }, FIXED_TODAY).map((t) => t.task_id).join(',') === '1,2', 'Overdue filter returns only overdue open tasks');
+assert(applyTaskFilters(prioTasks, { priority: TASK_PRIORITY_FILTERS.DUE_TODAY }, FIXED_TODAY).map((t) => t.task_id).join(',') === '3', 'Due-today filter returns only today tasks');
+assert(applyTaskFilters(prioTasks, { priority: TASK_PRIORITY_FILTERS.UPCOMING }, FIXED_TODAY).map((t) => t.task_id).join(',') === '4,5', 'Upcoming filter returns only future tasks');
+assert(applyTaskFilters(prioTasks, { status: 'Completed', priority: TASK_PRIORITY_FILTERS.ALL }, FIXED_TODAY).length === 1, 'Status filter still works with ALL priority');
+assert(applyTaskFilters(prioTasks, { status: 'Pending', priority: TASK_PRIORITY_FILTERS.UPCOMING }, FIXED_TODAY).map((t) => t.task_id).join(',') === '4,5', 'Status + priority filters compose');
+assert(applyTaskFilters(prioTasks, { priority: TASK_PRIORITY_FILTERS.ALL }, FIXED_TODAY).length === prioTasks.length, 'ALL priority returns full list incl. undated/completed');
+const parsed = parseTaskDueDate('2026-10-19');
+assert(parsed && parsed.getFullYear() === 2026 && parsed.getMonth() === 9 && parsed.getDate() === 19, 'Date-only string parsed as LOCAL calendar date (no UTC shift)');
+assert(parseTaskDueDate(null) === null && parseTaskDueDate('garbage') === null, 'Unparseable due dates return null');
+
+// TEST 1f-ii: getLocalToday robustness — non-Date input must never throw
+// (Array.filter passes the index as the 2nd arg, which previously crashed
+// WorkforceTasks with "now.getFullYear is not a function").
+console.log('\n--- 1f-ii. Testing getLocalToday edge cases ---');
+const realToday = getLocalToday();
+assert(realToday instanceof Date && !Number.isNaN(realToday.getTime()), 'getLocalToday() returns a valid local Date');
+assert(getLocalToday(FIXED_TODAY).getTime() === FIXED_TODAY.getTime(), 'getLocalToday(Date) preserves the given local day');
+assert(getLocalToday(0) instanceof Date && !Number.isNaN(getLocalToday(0).getTime()), 'getLocalToday(0) (filter index) falls back instead of throwing');
+assert(getLocalToday(3) instanceof Date, 'getLocalToday(3) (filter index) falls back instead of throwing');
+assert(getLocalToday(null) instanceof Date, 'getLocalToday(null) falls back instead of throwing');
+assert(getLocalToday(undefined) instanceof Date, 'getLocalToday(undefined) falls back instead of throwing');
+assert(getLocalToday('not-a-date') instanceof Date, 'getLocalToday(string) falls back instead of throwing');
+assert(getLocalToday(new Date('invalid')) instanceof Date, 'getLocalToday(Invalid Date) falls back instead of throwing');
+assert(getTaskPriorityBucket(prioTasks[0], 0) === TASK_PRIORITY_FILTERS.OVERDUE || getTaskPriorityBucket(prioTasks[0], 0) === null, 'getTaskPriorityBucket tolerates non-Date today arg');
+assert(typeof prioTasks.filter((t) => isTaskOverdue(t)).length === 'number', 'isTaskOverdue usable inside filter callback without index leaking');
+assert(prioTasks.filter((t) => isTaskOverdue(t, FIXED_TODAY)).length === 2, 'Wrapped isTaskOverdue filter returns the 2 overdue tasks');
+
+// TEST 1f-iii: Finance API date param sanitization
+console.log('\n--- 1f-iii. Testing toApiDateParam / buildFinanceQueryParams ---');
+assert(toApiDateParam('2026-11-18') === '2026-11-18', 'Valid ISO date passes through');
+assert(toApiDateParam('2026-02-29') === '', 'Non-existent calendar date rejected (2026 not a leap year)');
+assert(toApiDateParam('2024-02-29') === '2024-02-29', 'Real leap-day date passes through');
+assert(toApiDateParam('0002-11-18') === '', 'Absurd year 0002 rejected');
+assert(toApiDateParam('0020-11-18') === '', 'Absurd year 0020 rejected');
+assert(toApiDateParam('0202-11-18') === '', 'Absurd year 0202 rejected');
+assert(toApiDateParam('1899-12-31') === '', 'Year before 1900 rejected');
+assert(toApiDateParam('2201-01-01') === '', 'Year after 2200 rejected');
+assert(toApiDateParam('18/11/2026') === '', 'Non-ISO format rejected');
+assert(toApiDateParam('2026-11-18T00:00:00Z') === '', 'Full timestamp rejected (date inputs only)');
+assert(toApiDateParam('') === '' && toApiDateParam(null) === '' && toApiDateParam(undefined) === '' && toApiDateParam(20261118) === '', 'Empty/null/non-string rejected');
+const cleanParams = buildFinanceQueryParams({ branchId: '3', startDate: '2026-11-15', endDate: '2026-11-18' });
+assert(cleanParams.start_date === '2026-11-15' && cleanParams.end_date === '2026-11-18' && cleanParams.branch_id === 3, 'Valid dates still sent to finance API');
+const dirtyParams = buildFinanceQueryParams({ startDate: '2026-11-15', endDate: '0002-11-18' });
+assert(dirtyParams.start_date === '2026-11-15' && !('end_date' in dirtyParams), 'Malformed end_date omitted, valid start_date kept');
+const allDirty = buildFinanceQueryParams({ startDate: '0202-11-15', endDate: '0020-11-18' });
+assert(!('start_date' in allDirty) && !('end_date' in allDirty), 'Both malformed dates omitted entirely');
+
+// TEST 1c: AI Assistant local intents
+console.log('\n--- 1c. Testing AI Assistant Local Intents ---');
+assert(getLocalAssistantReply('hello', 'Staff', { name: 'Sneha Rao' })?.includes('Sneha'), 'Greeting returns personalized local reply');
+assert(getLocalAssistantReply('Hi there!') !== null, 'Casual greeting handled locally');
+assert(getLocalAssistantReply('thank you, that helps') !== null, 'Thank-you message handled locally');
+assert(getLocalAssistantReply('what can you do?') !== null, 'General help handled locally');
+assert(getLocalAssistantReply('I need help') !== null, 'Need-help phrasing handled locally');
+
+// TEST 1c-ii: Assistant scope indicator uses the authoritative response scope
+console.log('\n--- 1c-ii. Testing Assistant Scope Indicator ---');
+// All Branches selected + Nagpur-scoped response -> indicator must show Nagpur.
+assert(
+  resolveAssistantScopeLabel({ dataScope: 'Super Admin · Nagpur', selectedBranch: 'All Branches', branchName: 'All Branches' }) === 'Super Admin · Nagpur',
+  'Response data_scope overrides All Branches selector (Nagpur query)'
+);
+// All Branches selected + network response -> indicator shows network scope.
+assert(
+  resolveAssistantScopeLabel({ dataScope: 'Super Admin', selectedBranch: 'All Branches', branchName: 'All Branches' }) === 'Super Admin',
+  'Network response shows network scope, not stale branch'
+);
+// Nagpur selected + Nagpur response -> consistent.
+assert(
+  resolveAssistantScopeLabel({ dataScope: 'Super Admin · Nagpur', selectedBranch: 'Nagpur', branchName: 'All Branches' }) === 'Super Admin · Nagpur',
+  'Selected Nagpur + Nagpur response consistent'
+);
+// No response yet -> falls back to selector, then home branch, then All Branches.
+assert(resolveAssistantScopeLabel({ selectedBranch: 'Nagpur', branchName: 'All Branches' }) === 'Nagpur', 'Pre-response falls back to selected branch');
+assert(resolveAssistantScopeLabel({ selectedBranch: 'All Branches', branchName: 'Mumbai' }) === 'Mumbai', 'Pre-response falls back to user branch');
+assert(resolveAssistantScopeLabel({ selectedBranch: 'All Branches', branchName: 'All Branches' }) === 'All Branches', 'Default scope is All Branches');
+assert(resolveAssistantScopeLabel({ dataScope: '   ', selectedBranch: 'Pune' }) === 'Pune', 'Blank data_scope ignored');
+assert(getLocalAssistantReply('what is my revenue this month?', 'Branch Manager') === null, 'Financial question routes to backend');
+assert(getLocalAssistantReply('show branch bookings', 'Staff') === null, 'Operational question routes to backend');
 
 const financeApiCalls = [];
 const originalApiPost = api.post;
@@ -93,6 +380,25 @@ assert(
 assert(financeApiCalls[4].params.limit === 100 && financeApiCalls[4].params.offset === 0, 'Expense category loading uses API pagination');
 assert(financeApiCalls[7].params.start_date === '2026-11-01', 'Recommendation generation forwards date filters');
 assert(financeApiCalls[5].body.branch_id === 7 && financeApiCalls[5].body.start_date === '2026-11-01', 'Finance Agent analysis forwards dashboard filters');
+
+// Finance error messages: a non-JSON 5xx (Vite proxy when backend is down)
+// must produce an actionable backend-unavailable message, not a bare axios string.
+assert(
+  getFinanceErrorMessage({ response: { status: 500, data: '' }, message: 'Request failed with status code 500' }).includes('Backend service unavailable'),
+  'Non-JSON 500 (proxy/backend down) reports backend unavailable'
+);
+assert(
+  getFinanceErrorMessage({ response: { status: 500, data: '<html>Bad Gateway</html>' }, message: 'Request failed with status code 500' }).includes('Backend service unavailable'),
+  'HTML 500 body reports backend unavailable'
+);
+assert(
+  getFinanceErrorMessage({ response: { status: 500, data: { detail: 'Unable to retrieve finance data.' } }, message: 'Request failed with status code 500' }) === 'Unable to retrieve finance data.',
+  'Structured backend 500 detail is preserved'
+);
+assert(
+  getFinanceErrorMessage({ response: { status: 422, data: { detail: [{ msg: 'bad date' }] } }, message: 'Request failed' }) === 'bad date',
+  'Validation error details still surface'
+);
 
 // TEST 2: Demo Accounts Verification (All 4 Roles)
 console.log('\n--- 2. Testing 4-Role Demo Accounts Configuration ---');

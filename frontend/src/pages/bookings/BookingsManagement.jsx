@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import {
@@ -27,22 +27,64 @@ import { Modal } from '../../components/common/Modal';
 import { Drawer } from '../../components/common/Drawer';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { EmptyState } from '../../components/common/EmptyState';
-import { INITIAL_BOOKINGS } from '../../mock/bookingData';
-import { INITIAL_PACKAGES } from '../../mock/packageData';
-import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { fetchScopedBookings, createBooking, updateBookingStatus } from '../../api/authApi';
+import { getFinanceBranches, getFinanceErrorMessage } from '../../api/financeApi';
+import { formatCurrency, formatNumber, formatDate } from '../../utils/formatters';
+
+// Map a scoped API booking row into the shape rendered by this page.
+const mapApiBooking = (b) => ({
+  id: b.booking_reference || `BK-${b.booking_id}`,
+  bookingId: b.booking_id,
+  customerName: b.customer_name,
+  packageName: b.package_name,
+  branchName: b.branch_name || `Branch #${b.branch_id}`,
+  branchId: b.branch_id,
+  travelDate: b.travel_date,
+  createdAt: b.created_at,
+  pax: b.pax,
+  totalAmount: b.amount,
+  bookingStatus: b.status,
+  assignedStaff: b.assigned_staff_name || null,
+});
 
 export const BookingsManagement = () => {
-  const { user, role, selectedBranch } = useAuth();
+  const { user, role } = useAuth();
+  const isStaff = role === ROLES.STAFF;
 
-  // If Franchise Owner or Manager, data is scoped strictly to user's assigned branch
-  const userBranch = (role === ROLES.FRANCHISE_OWNER || role === ROLES.FRANCHISE_MANAGER)
-    ? (user?.branchName || 'Mumbai')
-    : selectedBranch;
-
-  const [bookings, setBookings] = useState(INITIAL_BOOKINGS);
+  const [bookings, setBookings] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [actionError, setActionError] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [branchOptions, setBranchOptions] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
-  const [paymentFilter, setPaymentFilter] = useState('All');
+
+  const loadBookings = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await fetchScopedBookings(user?.branchId ?? null, user?.franchiseId ?? null);
+      setBookings((res?.bookings || []).map(mapApiBooking));
+    } catch (err) {
+      setLoadError(err.message || 'Unable to load bookings.');
+    } finally {
+      setLoading(false);
+    }
+  }, [user?.branchId, user?.franchiseId]);
+
+  useEffect(() => {
+    loadBookings();
+  }, [loadBookings]);
+
+  // Branch options for the create form (Super Admin / Franchise Owner only;
+  // Staff and Branch Manager are pinned to their own branch by the backend).
+  useEffect(() => {
+    if (isStaff || role === ROLES.BRANCH_MANAGER) return;
+    getFinanceBranches({})
+      .then((res) => setBranchOptions(res?.branches || []))
+      .catch(() => setBranchOptions([]));
+  }, [isStaff, role]);
 
   // Modals & Drawers
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -53,22 +95,18 @@ export const BookingsManagement = () => {
   const [bookingToCancel, setBookingToCancel] = useState(null);
 
   // Form state
-  const [formData, setFormData] = useState({
+  const emptyForm = {
     customerName: '',
-    customerEmail: '',
-    customerPhone: '',
-    packageName: 'Goa Coastal Weekend Break',
-    branchName: userBranch === 'All Branches' ? 'Mumbai' : userBranch,
-    travelDate: '25 Nov 2026',
+    packageName: '',
+    branchId: user?.branchId ? String(user.branchId) : '',
+    travelDate: '',
     pax: 2,
-    totalAmount: 37000,
-    specialRequests: ''
-  });
+    totalAmount: '',
+  };
+  const [formData, setFormData] = useState(emptyForm);
 
-  // Role branch filtering
-  const branchScopedBookings = userBranch === 'All Branches'
-    ? bookings
-    : bookings.filter((b) => b.branchName === userBranch);
+  // Backend already enforces role/branch/franchise scoping on /bookings.
+  const branchScopedBookings = bookings;
 
   // Search & Filter
   const filteredBookings = branchScopedBookings.filter((b) => {
@@ -79,8 +117,7 @@ export const BookingsManagement = () => {
       b.branchName.toLowerCase().includes(searchQuery.toLowerCase());
 
     const matchesStatus = statusFilter === 'All' || b.bookingStatus === statusFilter;
-    const matchesPayment = paymentFilter === 'All' || b.paymentStatus === paymentFilter;
-    return matchesSearch && matchesStatus && matchesPayment;
+    return matchesSearch && matchesStatus;
   });
 
   const totalCount = branchScopedBookings.length;
@@ -90,42 +127,36 @@ export const BookingsManagement = () => {
 
   // Actions
   const handleOpenAdd = () => {
-    setFormData({
-      customerName: '',
-      customerEmail: '',
-      customerPhone: '',
-      packageName: 'Goa Coastal Weekend Break',
-      branchName: userBranch === 'All Branches' ? 'Mumbai' : userBranch,
-      travelDate: '25 Nov 2026',
-      pax: 2,
-      totalAmount: 37000,
-      specialRequests: ''
-    });
+    setFormData({ ...emptyForm });
+    setActionError(null);
     setIsAddOpen(true);
   };
 
-  const handleSaveAdd = (e) => {
+  const handleSaveAdd = async (e) => {
     e.preventDefault();
-    if (!formData.customerName) return;
-
-    const newBooking = {
-      id: `BK-${Math.floor(1000 + Math.random() * 9000)}`,
-      customerName: formData.customerName,
-      customerEmail: formData.customerEmail || 'customer@gmail.com',
-      customerPhone: formData.customerPhone || '+91 98000 00000',
-      packageName: formData.packageName,
-      branchName: formData.branchName,
-      bookingDate: 'Today',
-      travelDate: formData.travelDate,
-      pax: Number(formData.pax),
-      totalAmount: Number(formData.totalAmount),
-      paymentStatus: 'Paid',
-      bookingStatus: 'Confirmed',
-      specialRequests: formData.specialRequests || 'Standard package inclusions.'
-    };
-
-    setBookings([newBooking, ...bookings]);
-    setIsAddOpen(false);
+    if (!formData.customerName.trim() || !formData.packageName.trim() || !formData.branchId || !formData.travelDate || !formData.totalAmount) {
+      setActionError('Please fill in customer name, package, branch, travel date and amount.');
+      return;
+    }
+    setSaving(true);
+    setActionError(null);
+    try {
+      await createBooking({
+        customer_name: formData.customerName.trim(),
+        package_name: formData.packageName.trim(),
+        branch_id: Number(formData.branchId),
+        travel_date: formData.travelDate,
+        pax: Number(formData.pax) || 1,
+        amount: Number(formData.totalAmount),
+        status: 'Pending',
+      });
+      setIsAddOpen(false);
+      await loadBookings();
+    } catch (err) {
+      setActionError(err.message || 'Unable to create booking.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleOpenView = (b) => {
@@ -133,10 +164,14 @@ export const BookingsManagement = () => {
     setIsDrawerOpen(true);
   };
 
-  const handleConfirmStatus = (bookingId) => {
-    setBookings(
-      bookings.map((b) => (b.id === bookingId ? { ...b, bookingStatus: 'Confirmed', paymentStatus: 'Paid' } : b))
-    );
+  const handleConfirmStatus = async (booking) => {
+    setActionError(null);
+    try {
+      await updateBookingStatus(booking.bookingId, 'Confirmed');
+      await loadBookings();
+    } catch (err) {
+      setActionError(getFinanceErrorMessage(err) || 'Unable to confirm booking.');
+    }
   };
 
   const handlePromptCancel = (b) => {
@@ -144,15 +179,18 @@ export const BookingsManagement = () => {
     setIsConfirmCancelOpen(true);
   };
 
-  const handleConfirmCancel = () => {
+  const handleConfirmCancel = async () => {
     if (!bookingToCancel) return;
-    setBookings(
-      bookings.map((b) =>
-        b.id === bookingToCancel.id ? { ...b, bookingStatus: 'Cancelled' } : b
-      )
-    );
-    setIsConfirmCancelOpen(false);
-    setBookingToCancel(null);
+    setActionError(null);
+    try {
+      await updateBookingStatus(bookingToCancel.bookingId, 'Cancelled');
+      setIsConfirmCancelOpen(false);
+      setBookingToCancel(null);
+      await loadBookings();
+    } catch (err) {
+      setActionError(getFinanceErrorMessage(err) || 'Unable to cancel booking.');
+      setIsConfirmCancelOpen(false);
+    }
   };
 
   return (
@@ -165,9 +203,9 @@ export const BookingsManagement = () => {
           { label: 'Bookings Management' }
         ]}
         badge={
-          userBranch !== 'All Branches' && (
+          user?.branchName && (
             <Badge variant="primary" size="sm">
-              Scope: {userBranch}
+              Scope: {user.branchName}
             </Badge>
           )
         }
@@ -240,29 +278,31 @@ export const BookingsManagement = () => {
               <option value="Completed">Completed</option>
               <option value="Cancelled">Cancelled</option>
             </select>
-
-            <select
-              value={paymentFilter}
-              onChange={(e) => setPaymentFilter(e.target.value)}
-              className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            >
-              <option value="All">All Payments</option>
-              <option value="Paid">Fully Paid</option>
-              <option value="Partial">Partial</option>
-              <option value="Pending">Payment Pending</option>
-            </select>
           </div>
         </div>
 
+        {actionError && (
+          <div className="mx-4 mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+            {actionError}
+          </div>
+        )}
+
         {/* Table */}
-        {filteredBookings.length === 0 ? (
+        {loading ? (
+          <div className="p-10 text-center text-sm text-slate-500">Loading bookings…</div>
+        ) : loadError ? (
+          <EmptyState
+            title="Unable to load bookings"
+            description={loadError}
+            onReset={loadBookings}
+          />
+        ) : filteredBookings.length === 0 ? (
           <EmptyState
             title="No bookings match your filter criteria"
             description="Adjust your search query or reset the status filters to view reservations."
             onReset={() => {
               setSearchQuery('');
               setStatusFilter('All');
-              setPaymentFilter('All');
             }}
           />
         ) : (
@@ -277,7 +317,6 @@ export const BookingsManagement = () => {
                   <th className="py-3 px-4 font-semibold">Travel Date</th>
                   <th className="py-3 px-4 font-semibold">Pax</th>
                   <th className="py-3 px-4 font-semibold">Total Amount</th>
-                  <th className="py-3 px-4 font-semibold">Payment</th>
                   <th className="py-3 px-4 font-semibold">Status</th>
                   <th className="py-3 px-4 font-semibold text-right">Actions</th>
                 </tr>
@@ -288,23 +327,15 @@ export const BookingsManagement = () => {
                     <td className="py-3.5 px-4 font-mono font-bold text-slate-800">{b.id}</td>
                     <td className="py-3.5 px-4">
                       <span className="font-bold text-slate-900 block">{b.customerName}</span>
-                      <span className="text-[11px] text-slate-400 block">{b.customerPhone}</span>
+                      {b.assignedStaff && <span className="text-[11px] text-slate-400 block">Staff: {b.assignedStaff}</span>}
                     </td>
                     <td className="py-3.5 px-4 font-medium text-slate-700 truncate max-w-[200px]">
                       {b.packageName}
                     </td>
                     <td className="py-3.5 px-4 text-slate-600">{b.branchName}</td>
-                    <td className="py-3.5 px-4 text-slate-600">{b.travelDate}</td>
+                    <td className="py-3.5 px-4 text-slate-600">{formatDate(b.travelDate)}</td>
                     <td className="py-3.5 px-4 text-slate-700 font-semibold">{b.pax} pax</td>
                     <td className="py-3.5 px-4 font-bold text-slate-900">{formatCurrency(b.totalAmount)}</td>
-                    <td className="py-3.5 px-4">
-                      <Badge
-                        variant={b.paymentStatus === 'Paid' ? 'success' : b.paymentStatus === 'Partial' ? 'warning' : 'danger'}
-                        size="sm"
-                      >
-                        {b.paymentStatus}
-                      </Badge>
-                    </td>
                     <td className="py-3.5 px-4">
                       <Badge
                         variant={
@@ -332,9 +363,9 @@ export const BookingsManagement = () => {
                           <Eye className="w-4 h-4" />
                         </button>
 
-                        {b.bookingStatus === 'Pending' && (
+                        {b.bookingStatus === 'Pending' && !isStaff && (
                           <button
-                            onClick={() => handleConfirmStatus(b.id)}
+                            onClick={() => handleConfirmStatus(b)}
                             className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg"
                             title="Confirm Booking"
                           >
@@ -342,7 +373,7 @@ export const BookingsManagement = () => {
                           </button>
                         )}
 
-                        {b.bookingStatus !== 'Cancelled' && (
+                        {b.bookingStatus !== 'Cancelled' && !isStaff && (
                           <button
                             onClick={() => handlePromptCancel(b)}
                             className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
@@ -372,57 +403,68 @@ export const BookingsManagement = () => {
             <Button variant="secondary" size="sm" onClick={() => setIsAddOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSaveAdd}>
-              Confirm Booking
+            <Button variant="primary" size="sm" onClick={handleSaveAdd} disabled={saving}>
+              {saving ? 'Saving…' : 'Confirm Booking'}
             </Button>
           </>
         }
       >
         <form onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Customer Full Name *</label>
-              <input
-                type="text"
-                required
-                value={formData.customerName}
-                onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
-                placeholder="e.g. Priya Sharma"
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Contact Phone</label>
-              <input
-                type="text"
-                value={formData.customerPhone}
-                onChange={(e) => setFormData({ ...formData, customerPhone: e.target.value })}
-                placeholder="+91 98000 00000"
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Customer Full Name *</label>
+            <input
+              type="text"
+              required
+              value={formData.customerName}
+              onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
+              placeholder="e.g. Priya Sharma"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Select Tour Package *</label>
-            <select
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Package / Itinerary Name *</label>
+            <input
+              type="text"
+              required
               value={formData.packageName}
               onChange={(e) => setFormData({ ...formData, packageName: e.target.value })}
+              placeholder="e.g. Goa Coastal Weekend Break"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
-            >
-              {INITIAL_PACKAGES.map((pkg) => (
-                <option key={pkg.id} value={pkg.name}>
-                  {pkg.name} ({pkg.destination}) - {formatCurrency(pkg.price)}
-                </option>
-              ))}
-            </select>
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Branch *</label>
+            {branchOptions.length > 0 ? (
+              <select
+                required
+                value={formData.branchId}
+                onChange={(e) => setFormData({ ...formData, branchId: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+              >
+                <option value="">Select branch…</option>
+                {branchOptions.map((b) => (
+                  <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="number"
+                required
+                value={formData.branchId}
+                onChange={(e) => setFormData({ ...formData, branchId: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Travel Date</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Travel Date *</label>
               <input
-                type="text"
+                type="date"
+                required
                 value={formData.travelDate}
                 onChange={(e) => setFormData({ ...formData, travelDate: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
@@ -433,16 +475,18 @@ export const BookingsManagement = () => {
               <input
                 type="number"
                 min="1"
-                max="10"
+                max="50"
                 value={formData.pax}
                 onChange={(e) => setFormData({ ...formData, pax: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Total Amount (₹)</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Total Amount (₹) *</label>
               <input
                 type="number"
+                min="0"
+                required
                 value={formData.totalAmount}
                 onChange={(e) => setFormData({ ...formData, totalAmount: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
@@ -450,16 +494,9 @@ export const BookingsManagement = () => {
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Special Requests & Inclusions</label>
-            <textarea
-              rows={2}
-              value={formData.specialRequests}
-              onChange={(e) => setFormData({ ...formData, specialRequests: e.target.value })}
-              placeholder="Dietary preferences, hotel room requests, or airport transfer details..."
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-            />
-          </div>
+          {actionError && (
+            <p className="text-xs text-rose-600 font-medium">{actionError}</p>
+          )}
         </form>
       </Modal>
 
@@ -490,12 +527,12 @@ export const BookingsManagement = () => {
                   <span className="font-semibold text-slate-800">{selectedBooking.customerName}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Email Address:</span>
-                  <span className="text-slate-700">{selectedBooking.customerEmail}</span>
+                  <span className="text-slate-500">Package / Itinerary:</span>
+                  <span className="text-slate-700">{selectedBooking.packageName}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Phone Number:</span>
-                  <span className="text-slate-700">{selectedBooking.customerPhone}</span>
+                  <span className="text-slate-500">Assigned Staff:</span>
+                  <span className="text-slate-700">{selectedBooking.assignedStaff || 'Unassigned'}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Number of Passengers:</span>
@@ -503,7 +540,11 @@ export const BookingsManagement = () => {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Scheduled Travel Date:</span>
-                  <span className="font-medium text-teal-600">{selectedBooking.travelDate}</span>
+                  <span className="font-medium text-teal-600">{formatDate(selectedBooking.travelDate)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Booked On:</span>
+                  <span className="text-slate-700">{selectedBooking.createdAt ? formatDate(selectedBooking.createdAt.slice(0, 10)) : '—'}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Originating Branch:</span>
@@ -511,15 +552,6 @@ export const BookingsManagement = () => {
                 </div>
               </div>
             </div>
-
-            {selectedBooking.specialRequests && (
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Special Requests</h4>
-                <p className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-slate-600 leading-relaxed text-xs">
-                  {selectedBooking.specialRequests}
-                </p>
-              </div>
-            )}
           </div>
         )}
       </Drawer>

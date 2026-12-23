@@ -1,5 +1,6 @@
 import sqlite3
 import json
+import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -11,6 +12,7 @@ from database.db_connection import get_connection
 
 
 router = APIRouter(prefix="/finance", tags=["Finance & Branch Performance"])
+logger = logging.getLogger(__name__)
 
 
 class RecommendationReview(BaseModel):
@@ -167,6 +169,19 @@ def _handle_database_error(exc: sqlite3.Error) -> HTTPException:
     )
 
 
+def _handle_unexpected_error(exc: Exception, context: str) -> HTTPException:
+    """Log the full traceback and return a structured 500.
+
+    Without this, unexpected (non-sqlite) failures escape as a bare Starlette
+    500, which the frontend can only display as a generic axios message.
+    """
+    logger.exception("Unexpected finance error in %s", context)
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Unable to retrieve finance data.",
+    )
+
+
 @router.get("/summary")
 def get_finance_summary(
     branch_id: Optional[int] = Query(None, ge=1),
@@ -208,14 +223,16 @@ def get_finance_summary(
             "SELECT COUNT(*) AS branch_count FROM branches b" + _where(scope),
             tuple(scope_params),
         ).fetchone()["branch_count"]
-        expenses = conn.execute(
+        expense_evidence = conn.execute(
             """
-            SELECT COALESCE(SUM(e.amount), 0) AS expenses
+            SELECT COUNT(*) AS expense_records, COALESCE(SUM(e.amount), 0) AS expenses
             FROM finance_expenses e
             JOIN branches b ON b.branch_id = e.branch_id
             """ + _where(expense_conditions),
             tuple(expense_dates + scope_params),
-        ).fetchone()["expenses"]
+        ).fetchone()
+        expenses = float(expense_evidence["expenses"] or 0)
+        expense_status = "AVAILABLE" if expense_evidence["expense_records"] else "UNVERIFIABLE"
         expense_categories = conn.execute(
             """SELECT e.category, COALESCE(SUM(e.amount), 0) AS amount
                FROM finance_expenses e JOIN branches b ON b.branch_id = e.branch_id"""
@@ -244,8 +261,9 @@ def get_finance_summary(
                 "target_achievement_percent": revenue / target * 100 if target else None,
                 "remaining_target_gap": target_gap,
                 "revenue_gap": target_gap,
-                "expenses": float(expenses or 0),
-                "net_after_expenses": revenue - float(expenses or 0),
+                "expenses": expenses, "recorded_expenses": expenses,
+                "expense_evidence_status": expense_status,
+                "net_after_expenses": revenue - expenses if expense_evidence["expense_records"] else None,
                 "bookings": bookings,
                 "cancellations": cancellations,
                 "cancellation_rate_percent": (cancellations / bookings * 100) if bookings else None,
@@ -254,6 +272,10 @@ def get_finance_summary(
         }
     except sqlite3.Error as exc:
         raise _handle_database_error(exc) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _handle_unexpected_error(exc, "get_finance_summary") from exc
     finally:
         conn.close()
 
@@ -312,6 +334,11 @@ def get_finance_branches(
             tuple(performance_dates + expense_dates + scope_params),
         ).fetchall()
         branches = [dict(row) for row in rows]
+        count_conditions = [condition.replace("expense_date", "e.expense_date").replace("category =", "e.category =") for condition in expense_conditions] + scope
+        expense_counts = {row["branch_id"]: row["expense_records"] for row in conn.execute(
+            "SELECT e.branch_id, COUNT(*) AS expense_records FROM finance_expenses e JOIN branches b ON b.branch_id = e.branch_id" + _where(count_conditions) + " GROUP BY e.branch_id",
+            tuple(expense_dates + scope_params),
+        ).fetchall()}
         for branch in branches:
             revenue = float(branch["revenue"] or 0)
             target = float(branch["target"] or 0)
@@ -323,7 +350,9 @@ def get_finance_branches(
             branch["remaining_target_gap"] = max(target - revenue, 0) if target else None
             branch["revenue_gap"] = branch["remaining_target_gap"]
             branch["cancellation_rate_percent"] = cancellations / bookings * 100 if bookings else None
-            branch["net_after_expenses"] = revenue - expenses
+            branch["recorded_expenses"] = expenses
+            branch["expense_evidence_status"] = "AVAILABLE" if expense_counts.get(branch["branch_id"], 0) else "UNVERIFIABLE"
+            branch["net_after_expenses"] = revenue - expenses if expense_counts.get(branch["branch_id"], 0) else None
             branch["performance_status"] = (
                 "NO_TARGET" if achievement is None else
                 "TARGET_ACHIEVED" if achievement >= 100 else
@@ -348,7 +377,12 @@ def get_finance_branches(
             "underperforming_branches": underperforming,
         }
     except sqlite3.Error as exc:
+        logger.exception("Finance branches query failed")
         raise _handle_database_error(exc) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _handle_unexpected_error(exc, "get_finance_branches") from exc
     finally:
         conn.close()
 
@@ -421,8 +455,11 @@ def get_finance_trends(
                 },
             )["expenses"] = float(row["expenses"] or 0)
         results = [trends[day] for day in sorted(trends)]
+        expense_dates_present = {row["date"] for row in expense_rows}
         for item in results:
-            item["net_after_expenses"] = item["revenue"] - item["expenses"]
+            item["recorded_expenses"] = item["expenses"]
+            item["expense_evidence_status"] = "AVAILABLE" if item["date"] in expense_dates_present else "UNVERIFIABLE"
+            item["net_after_expenses"] = item["revenue"] - item["expenses"] if item["date"] in expense_dates_present else None
         period_change = None
         revenue_results = [item for item in results if item["date"] in {row["date"] for row in performance_rows}]
         if len(revenue_results) > 1 and revenue_results[0]["revenue"]:
@@ -433,6 +470,10 @@ def get_finance_trends(
         return {"trends": results, "count": len(results), "revenue_change_percent": period_change}
     except sqlite3.Error as exc:
         raise _handle_database_error(exc) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _handle_unexpected_error(exc, "get_finance_trends") from exc
     finally:
         conn.close()
 
@@ -472,6 +513,10 @@ def get_finance_expenses(
         return {"expenses": [dict(row) for row in rows], "count": len(rows), "limit": limit, "offset": offset}
     except sqlite3.Error as exc:
         raise _handle_database_error(exc) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _handle_unexpected_error(exc, "get_finance_expenses") from exc
     finally:
         conn.close()
 
@@ -746,6 +791,272 @@ def complete_finance_recommendation(
         )
         conn.commit()
         return {"recommendation_id": recommendation_id, "status": "COMPLETED"}
+    except sqlite3.Error as exc:
+        conn.rollback()
+        raise _handle_database_error(exc) from exc
+    finally:
+        conn.close()
+
+
+class VerifyClaimsRequest(BaseModel):
+    claims: dict[str, Optional[float]] = Field(..., min_length=1)
+    branch_id: Optional[int] = Field(None, ge=1)
+    franchise_id: Optional[int] = Field(None, ge=1)
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    abs_tol: Optional[float] = Field(None, ge=0)
+    rel_tol: float = Field(0.005, ge=0, le=1)
+
+
+class RecommendationFeedbackRequest(BaseModel):
+    outcome_notes: str = Field(..., min_length=3, max_length=2000)
+    evidence_summary: Optional[str] = Field(None, max_length=2000)
+
+
+@router.get("/dataset-info")
+def get_finance_dataset_info(
+    branch_id: Optional[int] = Query(None, ge=1),
+    franchise_id: Optional[int] = Query(None, ge=1),
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Return transparent, role-scoped dataset coverage and availability metadata."""
+    user = get_auth_user(authorization)
+    _validate_date_range(start_date, end_date)
+    conn = _open_connection()
+    try:
+        scope, scope_params = _finance_scope(conn, user, branch_id, franchise_id)
+
+        # Overall available date range across authorized scope (not restricted by requested dates)
+        avail_row = conn.execute(
+            """SELECT MIN(p.record_date) AS min_date, MAX(p.record_date) AS max_date
+               FROM performance_records p
+               JOIN branches b ON b.branch_id = p.branch_id"""
+            + _where(scope),
+            tuple(scope_params),
+        ).fetchone()
+
+        perf_dates, perf_params = _date_conditions("p.record_date", start_date, end_date)
+        exp_dates, exp_params = _date_conditions("e.expense_date", start_date, end_date)
+
+        branch_rows = conn.execute(
+            """SELECT b.branch_id, b.branch_name,
+                      COALESCE(p.cnt, 0) AS performance_records,
+                      COALESCE(e.cnt, 0) AS expense_records
+               FROM branches b
+               LEFT JOIN (
+                   SELECT branch_id, COUNT(1) AS cnt
+                   FROM performance_records p"""
+            + _where(perf_dates)
+            + """ GROUP BY branch_id
+               ) p ON p.branch_id = b.branch_id
+               LEFT JOIN (
+                   SELECT branch_id, COUNT(1) AS cnt
+                   FROM finance_expenses e"""
+            + _where(exp_dates)
+            + """ GROUP BY branch_id
+               ) e ON e.branch_id = b.branch_id"""
+            + _where(scope)
+            + " ORDER BY b.branch_name COLLATE NOCASE",
+            tuple(perf_params + exp_params + scope_params),
+        ).fetchall()
+
+        by_branch = [dict(r) for r in branch_rows]
+        total_perf = sum(r["performance_records"] for r in by_branch)
+        total_exp = sum(r["expense_records"] for r in by_branch)
+
+        return {
+            "source_database": "SQLite (database/travelspere.db)",
+            "source_tables": ["performance_records", "finance_expenses", "branches", "franchises"],
+            "reporting_period": {
+                "start_date": start_date.isoformat() if start_date else None,
+                "end_date": end_date.isoformat() if end_date else None,
+            },
+            "available_date_range": {
+                "min_date": avail_row["min_date"],
+                "max_date": avail_row["max_date"],
+            },
+            "matching_records": {
+                "performance_records": total_perf,
+                "expense_records": total_exp,
+            },
+            "matching_records_by_branch": by_branch,
+            "data_availability": {
+                "revenue": "AVAILABLE" if total_perf > 0 else "NO_MATCHING_RECORDS",
+                "target": "AVAILABLE" if total_perf > 0 else "NO_MATCHING_RECORDS",
+                "bookings_and_cancellations": "AVAILABLE" if total_perf > 0 else "NO_MATCHING_RECORDS",
+                "expenses": "AVAILABLE" if total_exp > 0 else "NO_RECORDED_EXPENSES",
+            },
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/verify-claims")
+def verify_finance_claims(
+    request: VerifyClaimsRequest,
+    authorization: Optional[str] = Header(None),
+):
+    """Independently verify AI-generated financial numerical claims against SQLite."""
+    user = get_auth_user(authorization)
+    _validate_date_range(request.start_date, request.end_date)
+    from backend.numerical_verifier import verify_claims
+
+    return verify_claims(
+        user=user,
+        claims=request.claims,
+        branch_id=request.branch_id,
+        franchise_id=request.franchise_id,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        abs_tol=request.abs_tol,
+        rel_tol=request.rel_tol,
+    )
+
+
+@router.get("/recommendations/{recommendation_id}/outcome")
+def get_recommendation_outcome(
+    recommendation_id: int,
+    authorization: Optional[str] = Header(None),
+):
+    """Return recommendation lifecycle, linked task status, and observed before/after metrics."""
+    user = get_auth_user(authorization)
+    conn = _open_connection()
+    try:
+        rec = _fetch_scoped_recommendation(conn, user, recommendation_id)
+        branch_id = rec["branch_id"]
+
+        activity_rows = conn.execute(
+            """SELECT action, details, created_at, user_id
+               FROM finance_activity_log
+               WHERE recommendation_id = ?
+               ORDER BY created_at ASC""",
+            (recommendation_id,),
+        ).fetchall()
+        activity = []
+        linked_task_id = None
+        for row in activity_rows:
+            try:
+                details = json.loads(row["details"]) if row["details"] else {}
+            except (TypeError, ValueError):
+                details = {}
+            activity.append({
+                "action": row["action"],
+                "details": details,
+                "created_at": row["created_at"],
+                "user_id": row["user_id"],
+            })
+            if row["action"] == "APPROVED" and details.get("task_id"):
+                linked_task_id = details["task_id"]
+
+        # finance_recommendations has no task_id column; the linked Workforce
+        # task is recorded in the APPROVED activity entry's details payload.
+        linked_task = None
+        if linked_task_id:
+            t_row = conn.execute(
+                "SELECT task_id, title, status, priority, due_date FROM tasks WHERE task_id = ? AND branch_id = ?",
+                (linked_task_id, branch_id),
+            ).fetchone()
+            if t_row:
+                linked_task = dict(t_row)
+
+        # Compare branch performance summary (observed only — never claims causation)
+        metrics_row = conn.execute(
+            """SELECT COALESCE(SUM(revenue), 0) AS revenue,
+                      COALESCE(SUM(target), 0) AS target,
+                      COALESCE(SUM(bookings), 0) AS bookings,
+                      COALESCE(SUM(cancellations), 0) AS cancellations
+               FROM performance_records
+               WHERE branch_id = ?""",
+            (branch_id,),
+        ).fetchone()
+        expenses_row = conn.execute(
+            """SELECT COUNT(*) AS expense_records, COALESCE(SUM(amount), 0) AS expenses
+               FROM finance_expenses WHERE branch_id = ?""",
+            (branch_id,),
+        ).fetchone()
+        expense_records = int(expenses_row["expense_records"] or 0)
+
+        return {
+            "recommendation_id": recommendation_id,
+            "branch_id": branch_id,
+            "branch_name": rec["branch_name"],
+            "status": rec["status"],
+            "linked_task": linked_task,
+            "observed_metrics": {
+                "revenue": float(metrics_row["revenue"] or 0),
+                "target": float(metrics_row["target"] or 0),
+                # Null (not 0) when no expense rows exist — a recorded sum of
+                # zero is only reported when expense evidence is present.
+                "expenses": float(expenses_row["expenses"] or 0) if expense_records else None,
+                "expense_evidence_status": "AVAILABLE" if expense_records else "UNVERIFIABLE",
+                "bookings": int(metrics_row["bookings"] or 0),
+                "cancellations": int(metrics_row["cancellations"] or 0),
+            },
+            "causation_notice": (
+                "Observed financial metrics reflect correlation with the reporting period only "
+                "and do not prove that changes were caused by this recommendation."
+            ),
+            "outcome_recorded": rec["status"] == "COMPLETED" or any(
+                a["action"] in {"COMPLETED", "FEEDBACK_RECORDED"} for a in activity
+            ),
+            "activity_log": activity,
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/recommendations/{recommendation_id}/feedback")
+def record_recommendation_feedback(
+    recommendation_id: int,
+    request: RecommendationFeedbackRequest,
+    authorization: Optional[str] = Header(None),
+):
+    """Record manager completion feedback and evidence into the recommendation audit trail."""
+    user = get_auth_user(authorization)
+    if user.get("role") not in {"Super Admin", "Franchise Owner", "Branch Manager"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only authorized managers, owners, or admins can record recommendation feedback.",
+        )
+    conn = _open_connection()
+    try:
+        rec = _fetch_scoped_recommendation(conn, user, recommendation_id)
+        if rec["status"] not in {"APPROVED", "COMPLETED"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Feedback can only be recorded for approved or completed recommendations.",
+            )
+        existing_feedback = conn.execute(
+            """SELECT 1 FROM finance_activity_log
+               WHERE recommendation_id = ? AND action = 'FEEDBACK_RECORDED'
+               LIMIT 1""",
+            (recommendation_id,),
+        ).fetchone()
+        if existing_feedback:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Feedback has already been recorded for this recommendation.",
+            )
+        details = json.dumps({
+            "outcome_notes": request.outcome_notes,
+            "evidence_summary": request.evidence_summary,
+            "recorded_by_role": user.get("role"),
+        })
+        conn.execute(
+            """INSERT INTO finance_activity_log
+               (recommendation_id, branch_id, user_id, action, details)
+               VALUES (?, ?, ?, 'FEEDBACK_RECORDED', ?)""",
+            (recommendation_id, rec["branch_id"], user.get("userId"), details),
+        )
+        conn.commit()
+        return {
+            "recommendation_id": recommendation_id,
+            "status": rec["status"],
+            "feedback_recorded": True,
+        }
     except sqlite3.Error as exc:
         conn.rollback()
         raise _handle_database_error(exc) from exc

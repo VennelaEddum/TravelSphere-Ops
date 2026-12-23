@@ -11,6 +11,17 @@ export const formatCurrency = (amount) => {
   }).format(amount);
 };
 
+export const formatNetAfterExpenses = (net, evidenceStatus) =>
+  net == null || evidenceStatus === 'UNVERIFIABLE' || evidenceStatus === 'NO_RECORDED_EXPENSES'
+    ? 'UNVERIFIABLE'
+    : formatCurrency(net);
+
+/** Recorded expenses cell: ₹0 only when expense rows exist and sum to zero. */
+export const formatRecordedExpenses = (amount, evidenceStatus) =>
+  amount == null || evidenceStatus === 'UNVERIFIABLE' || evidenceStatus === 'NO_RECORDED_EXPENSES'
+    ? 'UNVERIFIABLE'
+    : formatCurrency(amount);
+
 export const formatLakhs = (amount) => {
   if (!amount) return '₹0 L';
   const lakhs = (amount / 100000).toFixed(2);
@@ -24,7 +35,8 @@ export const formatNumber = (num) => {
 
 export const formatPercent = (percent) => {
   if (percent === undefined || percent === null) return '0%';
-  return `${Number(percent).toFixed(1)}%`;
+  // Up to two decimals, trailing zeros trimmed (e.g. 21.46%, 112.5%, 50%).
+  return `${Number(Number(percent).toFixed(2))}%`;
 };
 
 export const formatDate = (dateStr) => {

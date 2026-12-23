@@ -28,15 +28,13 @@ from backend.routes_finance import router as finance_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Ensure database tables exist, are seeded, and migrated to 4-role hierarchy
-    try:
-        create_tables()
-        seed_data()
-        create_auth_tables()
-        migrate_database()
-        print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, and verified.")
-    except Exception as e:
-        print(f"Warning during DB startup migration: {e}")
+    # Ensure database tables exist, are seeded, and migrated to 4-role hierarchy.
+    # Fail fast on initialization errors rather than running with a broken schema.
+    create_tables()
+    seed_data()
+    create_auth_tables()
+    migrate_database()
+    print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, and verified.")
     yield
 
 app = FastAPI(
@@ -46,13 +44,20 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS Middleware
+# CORS Middleware (explicit allowlist; never combine wildcard origins with credentials)
+_default_origins = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000"
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", _default_origins).split(",")
+    if origin.strip() and origin.strip() != "*"
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Mount routes under both /api/v1 (recommended spec) and /api (standard fallback)

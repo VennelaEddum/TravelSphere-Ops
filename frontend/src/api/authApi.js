@@ -276,6 +276,23 @@ export const registerUser = async (data) => {
   };
 };
 
+const rethrowAuthOrHttpError = (err) => {
+  if (err?.response) {
+    const status = err.response.status;
+    const detail = err.response.data?.detail || err.response.data?.message;
+    if (status === 401) {
+      throw new Error(detail || 'Authentication required. Please sign in again.');
+    }
+    if (status === 403) {
+      throw new Error(detail || 'Access denied. You do not have permission for this action.');
+    }
+    if (detail) {
+      throw new Error(detail);
+    }
+    throw new Error(`Request failed with status ${status}.`);
+  }
+};
+
 /**
  * Fetch registration requests for Super Admin review
  */
@@ -288,7 +305,8 @@ export const fetchRegistrationRequests = async (statusFilter = 'ALL') => {
       return response.data;
     }
   } catch (err) {
-    console.warn('Backend admin registrations endpoint unavailable. Returning cached/mock queue.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to reach the registration service.');
   }
 
   const allReqs = getStoredMockRegistrations();
@@ -406,7 +424,8 @@ export const fetchWorkforceTasks = async (branchId = null, franchiseId = null) =
     const response = await api.get('/workforce/tasks', { params });
     if (response.data) return response.data;
   } catch (err) {
-    console.warn('Backend tasks endpoint unavailable, using mock tasks.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to reach the tasks service.');
   }
 
   return {
@@ -477,7 +496,8 @@ export const fetchScopedBookings = async (branchId = null, franchiseId = null) =
     const response = await api.get('/bookings', { params });
     if (response.data) return response.data;
   } catch (err) {
-    console.warn('Backend bookings endpoint unavailable.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to reach the bookings service.');
   }
 
   return {
@@ -525,6 +545,58 @@ export const fetchScopedBookings = async (branchId = null, franchiseId = null) =
 };
 
 /**
+ * Update a workforce task's status (RBAC enforced server-side).
+ */
+export const updateTaskStatus = async (taskId, status) => {
+  try {
+    const response = await api.patch(`/workforce/tasks/${taskId}/status`, { status });
+    if (response.data) return response.data;
+  } catch (err) {
+    rethrowAuthOrHttpError(err);
+    throw new Error(err.response?.data?.detail || 'Unable to update task status.');
+  }
+};
+
+/**
+ * Create a workforce task assigned to a user within the caller's scope.
+ */
+export const createTask = async (payload) => {
+  try {
+    const response = await api.post('/workforce/tasks', payload);
+    if (response.data) return response.data;
+  } catch (err) {
+    rethrowAuthOrHttpError(err);
+    throw new Error(err.response?.data?.detail || 'Unable to create task.');
+  }
+};
+
+/**
+ * Update a booking's status (confirm / complete / cancel) within caller scope.
+ */
+export const updateBookingStatus = async (bookingId, status) => {
+  try {
+    const response = await api.patch(`/bookings/${bookingId}/status`, { status });
+    if (response.data) return response.data;
+  } catch (err) {
+    rethrowAuthOrHttpError(err);
+    throw new Error(err.response?.data?.detail || 'Unable to update booking status.');
+  }
+};
+
+/**
+ * Create a booking within the caller's branch/franchise scope.
+ */
+export const createBooking = async (payload) => {
+  try {
+    const response = await api.post('/bookings', payload);
+    if (response.data) return response.data;
+  } catch (err) {
+    rethrowAuthOrHttpError(err);
+    throw new Error(err.response?.data?.detail || 'Unable to create booking.');
+  }
+};
+
+/**
  * Send query to role-aware TravelSphere AI Assistant
  */
 export const sendAssistantChat = async (message, context = {}) => {
@@ -532,7 +604,8 @@ export const sendAssistantChat = async (message, context = {}) => {
     const response = await api.post('/assistant/chat', { message, context });
     if (response.data) return response.data;
   } catch (err) {
-    console.warn('Backend assistant chat offline. Returning role-aware local simulation.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to reach the TravelSphere AI Assistant service.');
   }
 
   return {
@@ -551,7 +624,8 @@ export const fetchAllUsers = async (roleFilter = 'ALL') => {
     const response = await api.get('/admin/users', { params: { role_filter: roleFilter } });
     if (response.data && response.data.users) return response.data.users;
   } catch (err) {
-    console.warn('Backend users endpoint unavailable.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to reach the users service.');
   }
 
   return Object.values(DEMO_ACCOUNTS).map(acc => ({
@@ -574,7 +648,8 @@ export const toggleUserActive = async (userId) => {
     const response = await api.post(`/admin/users/${userId}/toggle-status`);
     if (response.data) return response.data;
   } catch (err) {
-    console.warn('Backend toggle status unavailable.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to update user status. Backend unreachable.');
   }
   return { success: true, user_id: userId, message: 'Status updated (simulation).' };
 };
@@ -603,7 +678,8 @@ export const fetchFranchiseDirectory = async () => {
     const response = await api.get('/admin/franchises');
     if (response.data && response.data.franchises) return response.data.franchises;
   } catch (err) {
-    console.warn('Backend franchises endpoint unavailable.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to reach the franchises service.');
   }
   return [];
 };

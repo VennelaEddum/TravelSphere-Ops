@@ -2,7 +2,7 @@ import sqlite3
 import os
 import bcrypt
 from datetime import datetime
-from database.db_connection import get_connection, DB_PATH
+from database.db_connection import get_connection, demo_seed_enabled
 
 def create_auth_tables():
     connection = get_connection()
@@ -85,79 +85,85 @@ def create_auth_tables():
             (branch, code, role)
         )
 
-    # Seed default system users (Super Admin and demo accounts) with real bcrypt hashes
-    def hash_password(pwd: str) -> str:
-        return bcrypt.hashpw(pwd.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+    # Seed default system users (Super Admin and demo accounts) with real bcrypt
+    # hashes ONLY when demo seeding is explicitly enabled. This block is skipped
+    # by default and is hard-blocked in production, so application startup can
+    # never (re)introduce known credentials or reset existing passwords.
+    if demo_seed_enabled():
+        def hash_password(pwd: str) -> str:
+            return bcrypt.hashpw(pwd.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
-    seed_users = [
-        (
-            "admin@travelsphere.demo",
-            hash_password("Admin@123"),
-            "Rujaal Ghate",
-            "+91 98200 11223",
-            "Super Admin",
-            "Head Office Administrator",
-            None,
-            "All Branches",
-            "Mumbai HQ"
-        ),
-        (
-            "owner@travelsphere.demo",
-            hash_password("Owner@123"),
-            "Vennela Eddum",
-            "+91 98200 44556",
-            "Franchise Owner",
-            "Franchise Partner & Principal",
-            1,
-            "Mumbai",
-            "Mumbai, Maharashtra"
-        ),
-        (
-            "manager@travelsphere.demo",
-            hash_password("Manager@123"),
-            "Utkarsh Sharma",
-            "+91 98200 77889",
-            "Franchise Manager",
-            "Branch Operations Manager",
-            1,
-            "Mumbai",
-            "Mumbai, Maharashtra"
-        )
-    ]
+        seed_users = [
+            (
+                "admin@travelsphere.demo",
+                hash_password("Admin@123"),
+                "Rujaal Ghate",
+                "+91 98200 11223",
+                "Super Admin",
+                "Head Office Administrator",
+                None,
+                "All Branches",
+                "Mumbai HQ"
+            ),
+            (
+                "owner@travelsphere.demo",
+                hash_password("Owner@123"),
+                "Vennela Eddum",
+                "+91 98200 44556",
+                "Franchise Owner",
+                "Franchise Partner & Principal",
+                1,
+                "Mumbai",
+                "Mumbai, Maharashtra"
+            ),
+            (
+                "manager@travelsphere.demo",
+                hash_password("Manager@123"),
+                "Utkarsh Sharma",
+                "+91 98200 77889",
+                "Franchise Manager",
+                "Branch Operations Manager",
+                1,
+                "Mumbai",
+                "Mumbai, Maharashtra"
+            )
+        ]
 
-    for email, pwd_hash, name, phone, role, title, branch_id, branch_name, city in seed_users:
-        cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
+        for email, pwd_hash, name, phone, role, title, branch_id, branch_name, city in seed_users:
+            cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
+            if not cursor.fetchone():
+                cursor.execute("""
+                    INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, city, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """, (email, pwd_hash, name, phone, role, title, branch_id, branch_name, city))
+
+        # Also seed a realistic pending registration request for Super Admin demonstration
+        cursor.execute("SELECT id FROM registration_requests WHERE reference_id = 'REG-2026-4821'")
         if not cursor.fetchone():
+            demo_pending_pwd = hash_password("Partner@2026")
             cursor.execute("""
-                INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, city, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-            """, (email, pwd_hash, name, phone, role, title, branch_id, branch_name, city))
-
-    # Also seed a realistic pending registration request for Super Admin demonstration
-    cursor.execute("SELECT id FROM registration_requests WHERE reference_id = 'REG-2026-4821'")
-    if not cursor.fetchone():
-        demo_pending_pwd = hash_password("Partner@2026")
-        cursor.execute("""
-            INSERT INTO registration_requests (
-                reference_id, full_name, email, phone, account_type,
-                org_name, branch_name, location, license_type, auth_code,
-                password_hash, status, submitted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            "REG-2026-4821",
-            "Amitabh Sen",
-            "amitabh.sen@bengalurux.in",
-            "+91 98450 12345",
-            "Franchise Owner",
-            "Sen Heritage Journeys LLP",
-            "Bengaluru Central",
-            "Bengaluru, Karnataka",
-            "Master Territory Franchise",
-            None,
-            demo_pending_pwd,
-            "PENDING",
-            datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-        ))
+                INSERT INTO registration_requests (
+                    reference_id, full_name, email, phone, account_type,
+                    org_name, branch_name, location, license_type, auth_code,
+                    password_hash, status, submitted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                "REG-2026-4821",
+                "Amitabh Sen",
+                "amitabh.sen@bengalurux.in",
+                "+91 98450 12345",
+                "Franchise Owner",
+                "Sen Heritage Journeys LLP",
+                "Bengaluru Central",
+                "Bengaluru, Karnataka",
+                "Master Territory Franchise",
+                None,
+                demo_pending_pwd,
+                "PENDING",
+                datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            ))
+    else:
+        print("Demo account seeding skipped (set SEED_DEMO_ACCOUNTS=1 outside production to enable).")
 
     connection.commit()
     connection.close()

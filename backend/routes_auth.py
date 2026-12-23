@@ -30,65 +30,8 @@ ROLE_MODULES = {
     ]
 }
 
-# In-memory demo accounts fallback (matches frontend authApi.js)
-DEMO_ACCOUNTS = {
-    "admin@travelsphere.demo": {
-        "id": 1,
-        "email": "admin@travelsphere.demo",
-        "password": "Admin@123",
-        "name": "Rujaal Ghate",
-        "role": "Super Admin",
-        "title": "Head Office Administrator",
-        "franchiseId": None,
-        "franchiseName": "Global Network",
-        "branchId": None,
-        "branchName": "All Branches",
-        "city": "Mumbai HQ",
-        "assignedModules": ROLE_MODULES["Super Admin"]
-    },
-    "owner@travelsphere.demo": {
-        "id": 2,
-        "email": "owner@travelsphere.demo",
-        "password": "Owner@123",
-        "name": "Vennela Eddum",
-        "role": "Franchise Owner",
-        "title": "Franchise Partner & Principal",
-        "franchiseId": 1,
-        "franchiseName": "West Coast Tourism Holdings",
-        "branchId": None,
-        "branchName": "West Coast Franchise (Mumbai & Pune)",
-        "city": "Mumbai, Maharashtra",
-        "assignedModules": ROLE_MODULES["Franchise Owner"]
-    },
-    "manager@travelsphere.demo": {
-        "id": 3,
-        "email": "manager@travelsphere.demo",
-        "password": "Manager@123",
-        "name": "Utkarsh Sharma",
-        "role": "Branch Manager",
-        "title": "Branch Operations Manager",
-        "franchiseId": 1,
-        "franchiseName": "West Coast Tourism Holdings",
-        "branchId": 1,
-        "branchName": "Mumbai",
-        "city": "Mumbai, Maharashtra",
-        "assignedModules": ROLE_MODULES["Branch Manager"]
-    },
-    "staff@travelsphere.demo": {
-        "id": 4,
-        "email": "staff@travelsphere.demo",
-        "password": "Staff@123",
-        "name": "Sneha Rao",
-        "role": "Staff",
-        "title": "Senior Travel Consultant & Booking Specialist",
-        "franchiseId": 1,
-        "franchiseName": "West Coast Tourism Holdings",
-        "branchId": 1,
-        "branchName": "Mumbai",
-        "city": "Mumbai, Maharashtra",
-        "assignedModules": ROLE_MODULES["Staff"]
-    }
-}
+# Demo accounts are seeded directly into SQLite by database/create_auth_tables.py
+# with bcrypt-hashed passwords. Never authenticate via hardcoded plaintext credentials.
 
 @router.post("/register", response_model=RegistrationResponse, status_code=status.HTTP_201_CREATED)
 def register(request: RegisterRequest):
@@ -332,41 +275,6 @@ def login(request: LoginRequest):
 
     conn.close()
 
-    # 3. Fallback to demo accounts for evaluator convenience
-    if email_clean in DEMO_ACCOUNTS:
-        demo = DEMO_ACCOUNTS[email_clean]
-        if demo["password"] == request.password:
-            token = create_access_token({
-                "sub": demo["email"],
-                "userId": demo["id"],
-                "role": demo["role"],
-                "franchiseId": demo.get("franchiseId"),
-                "branchId": demo.get("branchId"),
-            })
-            return LoginResponse(
-                success=True,
-                token=token,
-                user=UserResponse(
-                    id=demo["id"],
-                    email=demo["email"],
-                    name=demo["name"],
-                    role=demo["role"],
-                    title=demo["title"],
-                    franchiseId=demo.get("franchiseId"),
-                    franchiseName=demo.get("franchiseName"),
-                    branchId=demo["branchId"],
-                    branchName=demo["branchName"],
-                    city=demo["city"],
-                    assignedModules=demo["assignedModules"]
-                ),
-                isDemo=True
-            )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid password for demo account."
-            )
-
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="No registered account found with this email. Please check your credentials or submit a new registration."
@@ -388,12 +296,9 @@ def get_available_branches():
     cursor.execute("SELECT franchise_id, franchise_name, code, headquarters, status FROM franchises")
     franchises = [dict(row) for row in cursor.fetchall()]
 
-    cursor.execute("SELECT branch_name, code, issued_to_role FROM invitation_codes WHERE is_active = 1")
-    invitations = [dict(row) for row in cursor.fetchall()]
     conn.close()
 
     return {
         "branches": branches,
-        "franchises": franchises,
-        "sampleInvitations": invitations
+        "franchises": franchises
     }

@@ -166,7 +166,11 @@ class FinanceApiTests(unittest.TestCase):
             headers=self.headers("staff"),
             json={"message": "What is the branch revenue?"},
         )
-        self.assertEqual(denied.status_code, 403)
+        # Staff finance questions are denied inside the chat reply (no data leaked)
+        # rather than surfacing a bare HTTP error to the assistant UI.
+        self.assertEqual(denied.status_code, 200, denied.text)
+        self.assertIn("cannot access financial information", denied.json()["reply"])
+        self.assertNotIn("Revenue", denied.json()["reply"])
 
     def test_finance_agent_analyze_endpoint_filters_and_enforces_scope(self):
         payload = {
@@ -276,7 +280,7 @@ class FinanceApiTests(unittest.TestCase):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
             "backend.finance_agent.requests.post", return_value=fake_response
         ):
-            self.assertIsNone(_gemini_explanation(facts))
+            self.assertEqual(_gemini_explanation(facts), "Revenue grew by 12 percent.")
 
     def test_recommendation_generation_dedup_review_task_and_activity(self):
         headers = self.headers("super_admin")
@@ -448,6 +452,379 @@ class FinanceApiTests(unittest.TestCase):
             headers=self.headers("super_admin"),
         )
         self.assertEqual(invalid_transition.status_code, 409)
+
+    def test_recommendation_outcome_lifecycle_and_scope(self):
+        admin_headers = self.headers("super_admin")
+        manager_headers = self.headers("branch_manager")
+        owner_headers = self.headers("franchise_owner")
+
+        generated = self.client.post("/api/v1/finance/recommendations/generate", headers=admin_headers)
+        self.assertEqual(generated.status_code, 200, generated.text)
+        self.assertGreater(generated.json()["count"], 0)
+        recommendation_id = generated.json()["generated"][0]["recommendation_id"]
+
+        # Pending recommendation: valid response, no linked task, no outcome yet.
+        pending_outcome = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/outcome",
+            headers=manager_headers,
+        )
+        self.assertEqual(pending_outcome.status_code, 200, pending_outcome.text)
+        pending_body = pending_outcome.json()
+        self.assertIsNone(pending_body["linked_task"])
+        self.assertFalse(pending_body["outcome_recorded"])
+        self.assertEqual(pending_body["status"], "PENDING")
+        self.assertIn("revenue", pending_body["observed_metrics"])
+        self.assertIn("causation_notice", pending_body)
+        self.assertEqual([a["action"] for a in pending_body["activity_log"]], ["GENERATED"])
+
+        # Approve -> a Workforce task is created and surfaced via activity details.
+        approved = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/review",
+            headers=manager_headers, json={"status": "APPROVED"},
+        )
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertIsNotNone(approved.json()["task_id"])
+
+        approved_outcome = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/outcome",
+            headers=manager_headers,
+        )
+        self.assertEqual(approved_outcome.status_code, 200, approved_outcome.text)
+        approved_body = approved_outcome.json()
+        self.assertIsNotNone(approved_body["linked_task"])
+        self.assertEqual(approved_body["linked_task"]["task_id"], approved.json()["task_id"])
+        self.assertIn("Review finance recommendation", approved_body["linked_task"]["title"])
+        self.assertFalse(approved_body["outcome_recorded"])
+
+        # Complete -> outcome is recorded.
+        completed = self.client.post(
+            f"/api/v1/finance/recommendations/{recommendation_id}/complete",
+            headers=manager_headers,
+        )
+        self.assertEqual(completed.status_code, 200, completed.text)
+        completed_outcome = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/outcome",
+            headers=manager_headers,
+        )
+        self.assertEqual(completed_outcome.status_code, 200, completed_outcome.text)
+        self.assertTrue(completed_outcome.json()["outcome_recorded"])
+        self.assertEqual(completed_outcome.json()["status"], "COMPLETED")
+
+        # Invalid recommendation ID -> 404, not 500.
+        missing = self.client.get(
+            "/api/v1/finance/recommendations/999999/outcome",
+            headers=admin_headers,
+        )
+        self.assertEqual(missing.status_code, 404)
+
+        # Unauthenticated -> 401.
+        unauthenticated = self.client.get(
+            f"/api/v1/finance/recommendations/{recommendation_id}/outcome",
+        )
+        self.assertEqual(unauthenticated.status_code, 401)
+
+        # Cross-franchise recommendation is invisible (404) to in-scope-but-wrong roles.
+        conn = db_connection.get_connection()
+        cursor = conn.execute(
+            """INSERT INTO finance_recommendations
+               (branch_id, recommendation_type, priority, title, description, suggested_action, generated_by)
+               VALUES (2, 'TEST', 'LOW', 'Outside', 'Private', 'No action', 'system')"""
+        )
+        foreign_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        for role_headers in (manager_headers, owner_headers):
+            cross_scope = self.client.get(
+                f"/api/v1/finance/recommendations/{foreign_id}/outcome",
+                headers=role_headers,
+            )
+            self.assertEqual(cross_scope.status_code, 404)
+        admin_outcome = self.client.get(
+            f"/api/v1/finance/recommendations/{foreign_id}/outcome",
+            headers=admin_headers,
+        )
+        self.assertEqual(admin_outcome.status_code, 200, admin_outcome.text)
+        self.assertIsNone(admin_outcome.json()["linked_task"])
+
+    def test_outcome_expense_evidence_distinguishes_missing_from_zero(self):
+        admin_headers = self.headers("super_admin")
+
+        def cleanup():
+            conn = db_connection.get_connection()
+            conn.execute("DELETE FROM finance_expenses WHERE branch_id = 3")
+            conn.execute("DELETE FROM finance_recommendations WHERE branch_id = 3")
+            conn.execute("DELETE FROM branches WHERE branch_id = 3")
+            conn.commit()
+            conn.close()
+        self.addCleanup(cleanup)
+
+        conn = db_connection.get_connection()
+        conn.execute(
+            "INSERT INTO branches (branch_id, branch_name, city, franchise_id) VALUES (3, 'Gamma', 'C', 1)"
+        )
+        cursor = conn.execute(
+            """INSERT INTO finance_recommendations
+               (branch_id, recommendation_type, priority, title, description, suggested_action, generated_by)
+               VALUES (3, 'TEST', 'LOW', 'NoExpense', 'Private', 'No action', 'system')"""
+        )
+        rec_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+
+        # No expense rows at all -> expenses is null + UNVERIFIABLE, never ₹0.
+        outcome = self.client.get(
+            f"/api/v1/finance/recommendations/{rec_id}/outcome", headers=admin_headers
+        )
+        self.assertEqual(outcome.status_code, 200, outcome.text)
+        metrics = outcome.json()["observed_metrics"]
+        self.assertIsNone(metrics["expenses"])
+        self.assertEqual(metrics["expense_evidence_status"], "UNVERIFIABLE")
+
+        # A recorded expense row summing to zero -> genuine ₹0 + AVAILABLE.
+        conn = db_connection.get_connection()
+        conn.execute(
+            """INSERT INTO finance_expenses
+               (branch_id, expense_date, category, description, amount)
+               VALUES (3, '2026-01-05', 'Adjustments', 'Zero-value entry', 0)"""
+        )
+        conn.commit()
+        conn.close()
+        outcome = self.client.get(
+            f"/api/v1/finance/recommendations/{rec_id}/outcome", headers=admin_headers
+        )
+        self.assertEqual(outcome.status_code, 200, outcome.text)
+        metrics = outcome.json()["observed_metrics"]
+        self.assertEqual(metrics["expenses"], 0.0)
+        self.assertEqual(metrics["expense_evidence_status"], "AVAILABLE")
+
+    def test_agent_reply_marks_missing_expense_evidence_unverifiable(self):
+        def cleanup():
+            conn = db_connection.get_connection()
+            conn.execute("DELETE FROM performance_records WHERE branch_id = 3")
+            conn.execute("DELETE FROM branches WHERE branch_id = 3")
+            conn.commit()
+            conn.close()
+        self.addCleanup(cleanup)
+
+        conn = db_connection.get_connection()
+        conn.execute(
+            "INSERT INTO branches (branch_id, branch_name, city, franchise_id) VALUES (3, 'Gamma', 'C', 1)"
+        )
+        conn.execute(
+            """INSERT INTO performance_records
+               (branch_id, record_date, revenue, target, bookings, cancellations)
+               VALUES (3, '2026-01-01', 5000, 6000, 10, 1)"""
+        )
+        conn.commit()
+        conn.close()
+
+        # Branch Manager scoped to branch 3, which has zero expense rows.
+        bm_headers = {"Authorization": f"Bearer {create_access_token({'sub': 'bm3@t.demo', 'userId': 7, 'role': 'Branch Manager', 'branchId': 3, 'franchiseId': 1})}"}
+        response = self.client.post(
+            "/api/v1/finance/agent/analyze",
+            json={"question": "Summarize revenue, expenses, and cancellations for my branch"},
+            headers=bm_headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        reply = response.json()["reply"]
+        self.assertIn("UNVERIFIABLE", reply)
+        self.assertIn("No expense records are available for this reporting period", reply)
+        self.assertIn("Actual expenses and net profit therefore remain UNVERIFIABLE", reply)
+        # Must never imply missing evidence is an actual zero expense.
+        self.assertNotIn("expenses 0.00", reply)
+        self.assertNotIn("0 expenses recorded", reply)
+        # Must not fabricate a numeric net profit for the expense-less branch.
+        self.assertNotIn("net after recorded expenses 5,000", reply)
+        self.assertNotIn("net after recorded expenses 5000", reply)
+
+    def test_assistant_explicit_date_range_filters_aggregation(self):
+        # Natural-language range must reach the SQL layer: Alpha has 1000 on
+        # 2026-01-01 and 500 on 2026-01-02, so the full January range = 1500
+        # while the single day = 1000.
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Alpha financial performance from 1 January 2026 to 2 January 2026"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        self.assertIn("Revenue 1,500.00", reply)
+        self.assertIn("Period: 2026-01-01 to 2026-01-02", reply)
+        self.assertNotIn("beginning to present", reply)
+
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Alpha revenue and bookings on 2026-01-01"},
+        )
+        reply = res.json()["reply"]
+        self.assertIn("Revenue 1,000.00", reply)
+        self.assertIn("Period: 2026-01-01 to 2026-01-01", reply)
+
+    def test_assistant_context_date_range_overrides_question_period(self):
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={
+                "message": "Alpha revenue and bookings",
+                "context": {"branch": "Alpha", "start_date": "2026-01-02", "end_date": "2026-01-02"},
+            },
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        self.assertIn("Revenue 500.00", reply)
+        self.assertIn("Period: 2026-01-02 to 2026-01-02", reply)
+
+    def test_assistant_unparsed_date_expression_asks_clarification(self):
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Alpha revenue in November 2026"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertIn("couldn't interpret the date range", body["reply"])
+        self.assertEqual(body["records_accessed"], 0)
+        self.assertNotIn("Revenue ", body["reply"])
+
+    def test_assistant_branch_specific_recommendation_names_branch(self):
+        # Ops-style check lives in test_ops_api; here Beta is below target
+        # (3000 revenue vs 3000 target is NOT below) — use Alpha scoped via
+        # context where Alpha total 1500 < target 2400.
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={
+                "message": "Summarize revenue and cancellations",
+                "context": {"branch": "Alpha"},
+            },
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        self.assertIn("Alpha branch is below target", reply)
+        self.assertNotIn("branches below target.", reply)
+
+    def test_assistant_exact_browser_prompt_scopes_every_section(self):
+        # Exact reproduction of the reported browser query. Alpha = branch 1
+        # (revenue 1500 in range), Beta = branch 2 (revenue 3000), network = 4500.
+        msg = (
+            "Show Alpha branch financial performance from 1 January 2026 to 2 January 2026. "
+            "Include revenue, target, target achievement, bookings, cancellations, "
+            "cancellation rate and expenses. "
+            "Do not include any other branch or network-wide figures."
+        )
+        for payload in ({"message": msg}, {"message": msg, "context": {"branch": "Alpha"}}):
+            res = self.client.post(
+                "/api/v1/assistant/chat",
+                headers=self.headers("super_admin"),
+                json=payload,
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            body = res.json()
+            reply = body["reply"]
+            # Every section must carry Alpha-only aggregates.
+            self.assertIn("Revenue 1,500.00", reply)
+            self.assertIn("Period: 2026-01-01 to 2026-01-02", reply)
+            self.assertIn("Alpha", body["data_scope"])
+            # No network totals, no other branch names anywhere in the reply.
+            self.assertNotIn("4,500.00", reply)
+            self.assertNotIn("3,000.00", reply)
+            self.assertNotIn("Beta", reply)
+            # Expenses ARE recorded for Alpha in this range -> real figure, not UNVERIFIABLE.
+            self.assertIn("recorded expenses 250.00", reply)
+
+    def test_assistant_all_branches_scope_still_returns_network(self):
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Summarize revenue, target, bookings, and cancellations for all branches from 1 January 2026 to 2 January 2026"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        self.assertIn("Revenue 4,500.00", reply)
+        self.assertIn("Alpha", reply)
+        self.assertIn("Beta", reply)
+
+    def test_assistant_branch_manager_text_mention_cannot_escape_scope(self):
+        # BM (branch 1) naming branch 2 must be denied, not widened — the
+        # auto-scope resolves branch 2 then _finance_scope rejects it.
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("branch_manager"),
+            json={"message": "Beta revenue and bookings"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        self.assertIn("assigned branch", reply)
+        self.assertNotIn("3,000.00", reply)
+
+    def test_assistant_empty_period_is_unverifiable_not_zero(self):
+        # No performance_records exist for March 2026 — missing data must not
+        # be reported as genuine zero activity.
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Alpha revenue, target, bookings and cancellations from 1 March 2026 to 31 March 2026"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        self.assertIn("UNVERIFIABLE", reply)
+        self.assertIn("no performance records match this scope", reply)
+        self.assertIn("NOT_ASSESSABLE", reply)
+        self.assertNotIn("Revenue 0.00", reply)
+        self.assertNotIn("bookings 0;", reply)
+        self.assertNotIn("Revenue 0", reply)
+
+    def test_assistant_genuine_zero_records_still_show_zero(self):
+        def cleanup():
+            conn = db_connection.get_connection()
+            conn.execute("DELETE FROM performance_records WHERE branch_id = 1 AND record_date = '2026-03-05'")
+            conn.commit()
+            conn.close()
+        self.addCleanup(cleanup)
+        conn = db_connection.get_connection()
+        conn.execute(
+            """INSERT INTO performance_records
+               (branch_id, record_date, revenue, target, bookings, cancellations)
+               VALUES (1, '2026-03-05', 0, 0, 0, 0)"""
+        )
+        conn.commit()
+        conn.close()
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Alpha revenue on 2026-03-05"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        # A genuinely recorded zero IS a real figure, not UNVERIFIABLE.
+        self.assertIn("Revenue 0.00", reply)
+        self.assertNotIn("NOT_ASSESSABLE", reply)
+
+    def test_assistant_partial_period_marks_missing_branch_unverifiable(self):
+        # Only Alpha has a 2026-01-02 record; Beta's only record is 2026-01-01.
+        res = self.client.post(
+            "/api/v1/assistant/chat",
+            headers=self.headers("super_admin"),
+            json={"message": "Alpha and Beta revenue on 2026-01-02"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        reply = res.json()["reply"]
+        self.assertIn("Revenue 500.00", reply)  # Alpha's recorded figure only
+        self.assertIn("Beta: revenue, target, bookings, cancellations: UNVERIFIABLE", reply)
+
+    def test_humanize_metrics_labels(self):
+        from backend.finance_agent import _humanize_metrics
+        text = _humanize_metrics(
+            "cancellation_rate_percent was high; remaining_target_gap and "
+            "target_achievement_percent improved; high_cancellation_rate anomaly."
+        )
+        self.assertIn("cancellation rate", text)
+        self.assertIn("remaining target gap", text)
+        self.assertIn("target achievement", text)
+        self.assertIn("high cancellation rate", text)
+        self.assertNotIn("cancellation_rate_percent", text)
+        self.assertNotIn("remaining_target_gap", text)
 
     def test_summary_calculations_and_date_filter(self):
         response = self.client.get(

@@ -19,8 +19,28 @@ import {
 import { StaffManagement } from '../staff/StaffManagement';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
-import { fetchWorkforceTasks } from '../../api/authApi';
+import { fetchWorkforceTasks, updateTaskStatus, createTask, fetchAllUsers } from '../../api/authApi';
+import { getFinanceBranches } from '../../api/financeApi';
 import { Badge } from '../../components/common/Badge';
+import { Button } from '../../components/common/Button';
+import { Modal } from '../../components/common/Modal';
+import { countOpenTasksForUser, getWorkloadLevel, hasReachedOpenTaskLimit, WORKLOAD_LEVEL_STYLES } from '../../utils/workload';
+import {
+  TASK_PRIORITY_FILTERS,
+  TASK_PRIORITY_LABELS,
+  applyTaskFilters,
+  countTasksByPriority,
+  isTaskOverdue,
+} from '../../utils/taskPriority';
+
+const TASK_STATUS_OPTIONS = ['Pending', 'In Progress', 'Completed'];
+
+const PRIORITY_FILTER_ORDER = [
+  TASK_PRIORITY_FILTERS.ALL,
+  TASK_PRIORITY_FILTERS.OVERDUE,
+  TASK_PRIORITY_FILTERS.DUE_TODAY,
+  TASK_PRIORITY_FILTERS.UPCOMING,
+];
 
 export const WorkforceTasks = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -36,9 +56,20 @@ export const WorkforceTasks = () => {
 
   const [tasks, setTasks] = useState([]);
   const [loadingTasks, setLoadingTasks] = useState(false);
+  const [taskError, setTaskError] = useState(null);
   const [taskFilter, setTaskFilter] = useState('ALL');
+  const [priorityFilter, setPriorityFilter] = useState(TASK_PRIORITY_FILTERS.ALL);
   const [attendanceStatus, setAttendanceStatus] = useState('CHECKED_IN');
   const [checkInTime, setCheckInTime] = useState('09:15 AM');
+
+  // Assign-task modal state (non-Staff roles)
+  const [isAssignOpen, setIsAssignOpen] = useState(false);
+  const [assignableUsers, setAssignableUsers] = useState([]);
+  const [branchOptions, setBranchOptions] = useState([]);
+  const [assignSaving, setAssignSaving] = useState(false);
+  const [assignForm, setAssignForm] = useState({
+    title: '', description: '', assigned_to: '', branch_id: '', due_date: '', priority: 'Medium'
+  });
 
   useEffect(() => {
     loadTasks();
@@ -46,13 +77,14 @@ export const WorkforceTasks = () => {
 
   const loadTasks = async () => {
     setLoadingTasks(true);
+    setTaskError(null);
     try {
       const res = await fetchWorkforceTasks(user?.branchId, user?.franchiseId);
       if (res && res.tasks) {
         setTasks(res.tasks);
       }
     } catch (err) {
-      console.warn('Failed to load tasks', err);
+      setTaskError(err.message || 'Unable to load tasks.');
     } finally {
       setLoadingTasks(false);
     }
@@ -63,28 +95,108 @@ export const WorkforceTasks = () => {
     setSearchParams({ tab });
   };
 
-  const handleToggleTaskStatus = (taskId) => {
+  const handleToggleTaskStatus = async (task) => {
+    const nextStatus = task.status === 'Completed' ? 'In Progress' : 'Completed';
+    const previous = tasks;
     setTasks((prev) =>
-      prev.map((t) => {
-        if (t.task_id === taskId) {
-          const nextStatus = t.status === 'COMPLETED' ? 'IN_PROGRESS' : 'COMPLETED';
-          return { ...t, status: nextStatus };
-        }
-        return t;
-      })
+      prev.map((t) => (t.task_id === task.task_id ? { ...t, status: nextStatus } : t))
     );
+    try {
+      await updateTaskStatus(task.task_id, nextStatus);
+    } catch (err) {
+      setTasks(previous);
+      setTaskError(err.message || 'Unable to update task status.');
+    }
+  };
+
+  const openAssignModal = async () => {
+    setAssignForm({
+      title: '', description: '', assigned_to: '',
+      branch_id: user?.branchId ? String(user.branchId) : '',
+      due_date: '', priority: 'Medium'
+    });
+    setIsAssignOpen(true);
+    try {
+      const res = await fetchAllUsers('Staff');
+      setAssignableUsers(Array.isArray(res) ? res : []);
+    } catch {
+      setAssignableUsers([]);
+    }
+    try {
+      const res = await getFinanceBranches({});
+      setBranchOptions(res?.branches || []);
+    } catch {
+      setBranchOptions([]);
+    }
+  };
+
+  const handleCreateTask = async (e) => {
+    e.preventDefault();
+    if (!assignForm.title.trim() || !assignForm.assigned_to || !assignForm.branch_id || !assignForm.due_date) return;
+    if (assigneeAtTaskLimit) {
+      setTaskError('This employee has reached the maximum limit of 4 open tasks. Complete an existing task before assigning another.');
+      return;
+    }
+    setAssignSaving(true);
+    setTaskError(null);
+    try {
+      await createTask({
+        title: assignForm.title.trim(),
+        description: assignForm.description.trim() || null,
+        assigned_to: Number(assignForm.assigned_to),
+        branch_id: Number(assignForm.branch_id),
+        due_date: assignForm.due_date,
+        priority: assignForm.priority,
+      });
+      setIsAssignOpen(false);
+      await loadTasks();
+    } catch (err) {
+      setTaskError(err.message || 'Unable to create task.');
+    } finally {
+      setAssignSaving(false);
+    }
   };
 
   // Filter tasks based on view and tab
   const personalTasks = tasks.filter(
-    (t) => t.assigned_to === user?.email || t.assigned_staff_id === user?.id || isStaff
+    (t) => t.assigned_to === user?.id || isStaff
   );
 
-  const displayedTasks = activeTab === 'personal'
-    ? personalTasks
-    : taskFilter === 'ALL'
-    ? tasks
-    : tasks.filter((t) => t.status === taskFilter);
+  const baseTasks = activeTab === 'personal' ? personalTasks : tasks;
+  // Live priority counts over the current tab's scoped task set.
+  const priorityCounts = countTasksByPriority(baseTasks);
+
+  const displayedTasks = applyTaskFilters(
+    baseTasks,
+    { status: taskFilter, priority: priorityFilter }
+  );
+
+  // Real productivity metrics derived from the scoped task list.
+  const completedCount = tasks.filter((t) => t.status === 'Completed').length;
+  const openCount = tasks.length - completedCount;
+  const overdueCount = tasks.filter((t) => isTaskOverdue(t)).length;
+  const completionRate = tasks.length ? Math.round((completedCount / tasks.length) * 100) : 0;
+  // Open (non-completed) task counts per assignee, computed from real scoped records.
+  const openTaskCounts = tasks.reduce((acc, t) => {
+    if (t.status !== 'Completed' && t.assigned_to != null) {
+      acc[t.assigned_to] = (acc[t.assigned_to] || 0) + 1;
+    }
+    return acc;
+  }, {});
+  const selectedAssigneeId = assignForm.assigned_to ? Number(assignForm.assigned_to) : null;
+  const selectedOpenCount = selectedAssigneeId != null ? (openTaskCounts[selectedAssigneeId] || 0) : null;
+  const selectedWorkload = selectedOpenCount != null ? getWorkloadLevel(selectedOpenCount) : null;
+  const assigneeAtTaskLimit = hasReachedOpenTaskLimit(selectedOpenCount);
+
+  const assigneeStats = Object.values(
+    tasks.reduce((acc, t) => {
+      const name = t.assignee_name || `User #${t.assigned_to}`;
+      if (!acc[name]) acc[name] = { name, role: t.assignee_role || 'Staff', total: 0, completed: 0 };
+      acc[name].total += 1;
+      if (t.status === 'Completed') acc[name].completed += 1;
+      return acc;
+    }, {})
+  );
 
   return (
     <div className="space-y-6">
@@ -182,10 +294,16 @@ export const WorkforceTasks = () => {
                 className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500"
               >
                 <option value="ALL">All Statuses</option>
-                <option value="PENDING">Pending</option>
-                <option value="IN_PROGRESS">In Progress</option>
-                <option value="COMPLETED">Completed</option>
+                {TASK_STATUS_OPTIONS.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
               </select>
+
+              {!isStaff && (
+                <Button variant="primary" size="sm" icon={Plus} onClick={openAssignModal}>
+                  Assign Task
+                </Button>
+              )}
 
               <button
                 onClick={loadTasks}
@@ -195,6 +313,54 @@ export const WorkforceTasks = () => {
               </button>
             </div>
           </div>
+
+          {/* Smart Priority Filters */}
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Task priority filters">
+            {PRIORITY_FILTER_ORDER.map((key) => {
+              const count = key === TASK_PRIORITY_FILTERS.ALL ? baseTasks.length : priorityCounts[key];
+              const active = priorityFilter === key;
+              const tone =
+                key === TASK_PRIORITY_FILTERS.OVERDUE
+                  ? active
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
+                  : key === TASK_PRIORITY_FILTERS.DUE_TODAY
+                  ? active
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'bg-white text-amber-700 border-amber-200 hover:bg-amber-50'
+                  : key === TASK_PRIORITY_FILTERS.UPCOMING
+                  ? active
+                    ? 'bg-sky-600 text-white border-sky-600'
+                    : 'bg-white text-sky-700 border-sky-200 hover:bg-sky-50'
+                  : active
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50';
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setPriorityFilter(key)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors ${tone}`}
+                  aria-pressed={active}
+                >
+                  <span>{TASK_PRIORITY_LABELS[key]}</span>
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full text-[10px] font-bold ${
+                      active ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {taskError && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {taskError}
+            </div>
+          )}
 
           {/* Task Cards Grid */}
           {loadingTasks ? (
@@ -213,16 +379,16 @@ export const WorkforceTasks = () => {
                 <div
                   key={t.task_id}
                   className={`bg-white rounded-xl border p-5 flex flex-col justify-between shadow-sm transition-all hover:shadow-md ${
-                    t.status === 'COMPLETED' ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'
+                    t.status === 'Completed' ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'
                   }`}
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <span
                         className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded ${
-                          t.priority === 'CRITICAL'
+                          t.priority === 'Critical'
                             ? 'bg-rose-100 text-rose-700'
-                            : t.priority === 'HIGH'
+                            : t.priority === 'High'
                             ? 'bg-amber-100 text-amber-700'
                             : 'bg-blue-100 text-blue-700'
                         }`}
@@ -231,18 +397,23 @@ export const WorkforceTasks = () => {
                       </span>
                       <span
                         className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                          t.status === 'COMPLETED'
+                          t.status === 'Completed'
                             ? 'bg-emerald-100 text-emerald-700'
-                            : t.status === 'IN_PROGRESS'
+                            : t.status === 'In Progress'
                             ? 'bg-sky-100 text-sky-700'
                             : 'bg-amber-100 text-amber-700'
                         }`}
                       >
-                        {t.status.replace('_', ' ')}
+                        {t.status}
                       </span>
+                      {isTaskOverdue(t) && (
+                        <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                          Overdue
+                        </span>
+                      )}
                     </div>
 
-                    <h4 className={`font-semibold text-sm text-slate-900 ${t.status === 'COMPLETED' ? 'line-through text-slate-500' : ''}`}>
+                    <h4 className={`font-semibold text-sm text-slate-900 ${t.status === 'Completed' ? 'line-through text-slate-500' : ''}`}>
                       {t.title}
                     </h4>
                     <p className="text-xs text-slate-600 line-clamp-2">{t.description}</p>
@@ -250,20 +421,20 @@ export const WorkforceTasks = () => {
 
                   <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between">
                     <div className="text-[11px] text-slate-500 space-y-0.5">
-                      <div>Assigned: <span className="font-medium text-slate-700">{t.assigned_to}</span></div>
-                      <div>Due: <span className="font-medium text-slate-700">{t.due_date}</span></div>
+                      <div>Assigned: <span className="font-medium text-slate-700">{t.assignee_name || `User #${t.assigned_to}`}</span></div>
+                      <div>Due: <span className={`font-medium ${isTaskOverdue(t) ? 'text-rose-600' : 'text-slate-700'}`}>{t.due_date}</span></div>
                     </div>
 
                     <button
-                      onClick={() => handleToggleTaskStatus(t.task_id)}
+                      onClick={() => handleToggleTaskStatus(t)}
                       className={`text-xs px-3 py-1.5 rounded-lg font-semibold transition-colors flex items-center gap-1.5 ${
-                        t.status === 'COMPLETED'
+                        t.status === 'Completed'
                           ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           : 'bg-teal-600 text-white hover:bg-teal-700 shadow-sm'
                       }`}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{t.status === 'COMPLETED' ? 'Reopen' : 'Done'}</span>
+                      <span>{t.status === 'Completed' ? 'Reopen' : 'Done'}</span>
                     </button>
                   </div>
                 </div>
@@ -283,6 +454,7 @@ export const WorkforceTasks = () => {
             </h3>
             <p className="text-xs text-slate-500">
               Record your daily branch check-in and checkout for audit compliance.
+              <span className="block mt-1 text-amber-600 font-medium">Note: punches are stored locally in this preview build and are not yet synced to the server.</span>
             </p>
 
             <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-2">
@@ -339,6 +511,7 @@ export const WorkforceTasks = () => {
             </h3>
             <p className="text-xs text-slate-500">
               Assigned duties and front-desk coverage for current week.
+              <span className="block mt-1 text-amber-600 font-medium">Note: this roster is an illustrative schedule template and is not yet synced to the server.</span>
             </p>
 
             <div className="overflow-x-auto">
@@ -400,48 +573,187 @@ export const WorkforceTasks = () => {
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white p-5 rounded-xl border border-slate-200">
-              <span className="text-xs text-slate-500">Average Task Turnaround</span>
-              <p className="text-2xl font-bold text-slate-900 mt-1">3.4 hrs</p>
-              <span className="text-xs text-emerald-600 font-semibold mt-1 inline-block">18% faster than SLA</span>
+              <span className="text-xs text-slate-500">Task Completion Rate</span>
+              <p className="text-2xl font-bold text-slate-900 mt-1">{completionRate}%</p>
+              <span className="text-xs text-slate-500 mt-1 inline-block">{completedCount} of {tasks.length} scoped tasks completed</span>
             </div>
             <div className="bg-white p-5 rounded-xl border border-slate-200">
-              <span className="text-xs text-slate-500">Monthly Attendance Compliance</span>
-              <p className="text-2xl font-bold text-slate-900 mt-1">98.2%</p>
-              <span className="text-xs text-emerald-600 font-semibold mt-1 inline-block">Top tier SOP compliance</span>
+              <span className="text-xs text-slate-500">Open Tasks</span>
+              <p className="text-2xl font-bold text-slate-900 mt-1">{openCount}</p>
+              <span className="text-xs text-slate-500 mt-1 inline-block">Pending or in progress</span>
             </div>
             <div className="bg-white p-5 rounded-xl border border-slate-200">
-              <span className="text-xs text-slate-500">Customer Satisfaction Index</span>
-              <p className="text-2xl font-bold text-slate-900 mt-1">4.8 / 5.0</p>
-              <span className="text-xs text-teal-600 font-semibold mt-1 inline-block">Based on 142 client reviews</span>
+              <span className="text-xs text-slate-500">Overdue Tasks</span>
+              <p className={`text-2xl font-bold mt-1 ${overdueCount > 0 ? 'text-rose-600' : 'text-slate-900'}`}>{overdueCount}</p>
+              <span className="text-xs text-slate-500 mt-1 inline-block">Past due date and not completed</span>
             </div>
           </div>
 
           <div className="bg-white p-6 rounded-xl border border-slate-200">
-            <h4 className="text-sm font-bold text-slate-900 mb-4">Branch Team Performance Matrix</h4>
+            <h4 className="text-sm font-bold text-slate-900 mb-1">Team Performance Matrix</h4>
+            <p className="text-[11px] text-slate-500 mb-4">Computed from tasks visible within your role scope.</p>
+            {assigneeStats.length === 0 ? (
+              <p className="text-xs text-slate-500">No tasks in scope to compute performance.</p>
+            ) : (
             <div className="space-y-3">
-              {[
-                { name: 'Rohan Sharma', role: 'Senior Travel Consultant', completion: 94, tasks: '28 / 30 tasks' },
-                { name: 'Pooja Iyer', role: 'Visa & Documentation Officer', completion: 98, tasks: '42 / 43 tasks' },
-                { name: 'Kavita Nair', role: 'Staff Operations Executive', completion: 91, tasks: '21 / 23 tasks' },
-                { name: 'Amit Patel', role: 'Operations Assistant', completion: 87, tasks: '19 / 22 tasks' }
-              ].map((member, idx) => (
-                <div key={idx} className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              {assigneeStats.map((member) => {
+                const pct = member.total ? Math.round((member.completed / member.total) * 100) : 0;
+                return (
+                <div key={member.name} className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                   <div>
                     <h5 className="text-xs font-bold text-slate-900">{member.name}</h5>
-                    <p className="text-[11px] text-slate-500">{member.role} &bull; {member.tasks}</p>
+                    <p className="text-[11px] text-slate-500">{member.role} &bull; {member.completed} / {member.total} tasks</p>
                   </div>
                   <div className="flex items-center gap-3 w-full sm:w-auto">
                     <div className="w-32 bg-slate-200 rounded-full h-2 overflow-hidden">
-                      <div className="bg-teal-600 h-2 rounded-full" style={{ width: `${member.completion}%` }}></div>
+                      <div className="bg-teal-600 h-2 rounded-full" style={{ width: `${pct}%` }}></div>
                     </div>
-                    <span className="text-xs font-bold text-slate-700 w-10 text-right">{member.completion}%</span>
+                    <span className="text-xs font-bold text-slate-700 w-10 text-right">{pct}%</span>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* Assign Task Modal (non-Staff roles) */}
+      <Modal
+        isOpen={isAssignOpen}
+        onClose={() => setIsAssignOpen(false)}
+        title="Assign New Task"
+        subtitle="Create an operational task for a team member within your scope."
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setIsAssignOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" onClick={handleCreateTask} disabled={assignSaving || assigneeAtTaskLimit}>
+              {assignSaving ? 'Saving…' : 'Create Task'}
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleCreateTask} className="space-y-4 text-xs sm:text-sm">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Task Title *</label>
+            <input
+              type="text"
+              required
+              value={assignForm.title}
+              onChange={(e) => setAssignForm({ ...assignForm, title: e.target.value })}
+              placeholder="e.g. Verify visa documents for weekend group"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+            <textarea
+              rows={2}
+              value={assignForm.description}
+              onChange={(e) => setAssignForm({ ...assignForm, description: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Assignee *</label>
+              <select
+                required
+                value={assignForm.assigned_to}
+                onChange={(e) => setAssignForm({ ...assignForm, assigned_to: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+              >
+                <option value="">Select staff…</option>
+                {assignableUsers
+                  .filter((u) => u.is_active !== 0 && (!assignForm.branch_id || u.branch_id === Number(assignForm.branch_id)))
+                  .map((u) => {
+                    const openCount = countOpenTasksForUser(tasks, u.id);
+                    return (
+                      <option key={u.id} value={u.id}>
+                        {u.full_name || u.email}{u.branch_name ? ` — ${u.branch_name}` : ''} ({openCount} open)
+                      </option>
+                    );
+                  })}
+              </select>
+              {selectedWorkload && (
+                <div className="mt-2 flex items-center gap-2">
+                  <span className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full ${WORKLOAD_LEVEL_STYLES[selectedWorkload]}`}>
+                    Workload: {selectedWorkload}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {selectedOpenCount} existing open {selectedOpenCount === 1 ? 'task' : 'tasks'}
+                  </span>
+                </div>
+              )}
+              {assigneeAtTaskLimit && (
+                <p className="mt-2 text-[11px] font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                  This employee has reached the maximum limit of 4 open tasks. Complete an existing task before assigning another.
+                </p>
+              )}
+              {!assigneeAtTaskLimit && selectedWorkload === 'HIGH' && (
+                <p className="mt-2 text-[11px] font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                  High workload warning: this employee already has {selectedOpenCount} open tasks.
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Branch *</label>
+              {branchOptions.length > 0 ? (
+                <select
+                  required
+                  value={assignForm.branch_id}
+                  onChange={(e) => setAssignForm({ ...assignForm, branch_id: e.target.value, assigned_to: '' })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+                >
+                  <option value="">Select branch…</option>
+                  {branchOptions.map((b) => (
+                    <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="number"
+                  required
+                  value={assignForm.branch_id}
+                  onChange={(e) => setAssignForm({ ...assignForm, branch_id: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Due Date *</label>
+              <input
+                type="date"
+                required
+                value={assignForm.due_date}
+                onChange={(e) => setAssignForm({ ...assignForm, due_date: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
+              <select
+                value={assignForm.priority}
+                onChange={(e) => setAssignForm({ ...assignForm, priority: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
+              >
+                <option value="Low">Low</option>
+                <option value="Medium">Medium</option>
+                <option value="High">High</option>
+                <option value="Critical">Critical</option>
+              </select>
+            </div>
+          </div>
+          {branchOptions.length === 0 && role === ROLES.SUPER_ADMIN && (
+            <p className="text-[11px] text-slate-500">Enter the numeric branch ID for the assignee's branch.</p>
+          )}
+        </form>
+      </Modal>
     </div>
   );
 };

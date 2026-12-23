@@ -1,6 +1,10 @@
 import os
 import sys
 
+# Opt in to demo account seeding for this development test suite only.
+os.environ["SEED_DEMO_ACCOUNTS"] = "1"
+os.environ["ENVIRONMENT"] = "development"
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -31,6 +35,10 @@ from backend.schemas import (
     ChatRequest
 )
 from backend.auth_utils import decode_access_token
+
+# Caller payloads matching the claims produced by get_current_user.
+ADMIN_CALLER = {"sub": "admin@travelsphere.demo", "role": "Super Admin", "userId": 1}
+MANAGER_CALLER = {"sub": "manager@travelsphere.demo", "role": "Branch Manager", "userId": 3, "franchiseId": 1, "branchId": 1}
 
 def test_full_travelsphere_suite():
     print("=================================================================")
@@ -112,7 +120,7 @@ def test_full_travelsphere_suite():
     print(f"Passed: Branch Manager registration created with Reference ID: {mgr_ref_id}")
 
     # Approve request
-    approve_res = approve_registration(mgr_ref_id, ApproveRequest(reviewed_by="Super Admin Rujaal"))
+    approve_res = approve_registration(mgr_ref_id, ApproveRequest(reviewed_by="Super Admin Rujaal"), current_user=ADMIN_CALLER)
     assert approve_res["success"] is True
     assert approve_res["status"] == "APPROVED"
     print(f"Passed: Registration approved by Super Admin: {approve_res['message']}")
@@ -207,7 +215,7 @@ def test_full_travelsphere_suite():
         authorization=f"Bearer {tokens['Super Admin']}"
     )
     assert admin_chat.authorized_role == "Super Admin"
-    assert "Super Admin" in admin_chat.reply or "Administrator" in admin_chat.reply
+    assert "Global Network" in admin_chat.reply
     print(f"Passed: AI Assistant role-tailored response for Super Admin verified.")
 
     staff_chat = assistant_chat(
@@ -215,7 +223,7 @@ def test_full_travelsphere_suite():
         authorization=f"Bearer {tokens['Staff']}"
     )
     assert staff_chat.authorized_role == "Staff"
-    assert "Personal Staff Scope" in staff_chat.reply or "Assigned Tasks" in staff_chat.reply
+    assert "Personal Staff Scope" in staff_chat.reply or "Assigned Tasks" in staff_chat.reply or "Your Open Tasks" in staff_chat.reply
     print(f"Passed: AI Assistant role-tailored response for Staff verified.")
 
     print("\n--- 9. User Management & Staff Account Creation ---")
@@ -235,23 +243,24 @@ def test_full_travelsphere_suite():
             branchId=1,
             title="Operations Specialist",
             password="TempPassword@123"
-        )
+        ),
+        current_user=MANAGER_CALLER
     )
     assert created_staff["success"] is True
     created_id = created_staff["user_id"]
     print(f"Passed: Branch Manager created new Staff user (ID: {created_id})")
 
     # Test toggling user status
-    toggle_res = toggle_user_status(created_id)
+    toggle_res = toggle_user_status(created_id, current_user=ADMIN_CALLER)
     assert toggle_res["is_active"] == 0
     print(f"Passed: Toggled user status to Inactive (active=0)")
 
-    toggle_res2 = toggle_user_status(created_id)
+    toggle_res2 = toggle_user_status(created_id, current_user=ADMIN_CALLER)
     assert toggle_res2["is_active"] == 1
     print(f"Passed: Toggled user status back to Active (active=1)")
 
     # List users
-    users_list = get_all_users(role_filter="Staff")
+    users_list = get_all_users(role_filter="Staff", current_user=ADMIN_CALLER)
     assert any(u["email"] == test_staff_email for u in users_list["users"])
     print(f"Passed: Listed users with role filter 'Staff' (count: {len(users_list['users'])})")
 

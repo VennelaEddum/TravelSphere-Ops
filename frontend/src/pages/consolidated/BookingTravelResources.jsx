@@ -40,6 +40,16 @@ export const BookingTravelResources = () => {
         </div>
       )}
 
+      {/* Sample-data notice: packages & partners tabs are not yet backend-synced */}
+      {(activeTab === 'packages' || activeTab === 'partners') && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-slate-600 text-xs flex items-center gap-2">
+          <ShieldAlert className="w-4 h-4 text-slate-400 shrink-0" />
+          <span>
+            <strong>Sample data:</strong> {activeTab === 'packages' ? 'Tour package' : 'Travel partner'} records shown here are preview fixtures and are not yet synced to the server database. The Bookings tab uses live records.
+          </span>
+        </div>
+      )}
+
       {/* Internal Navigation Header */}
       <div className="flex border-b border-slate-200 gap-2 overflow-x-auto">
         <button

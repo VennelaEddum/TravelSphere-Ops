@@ -86,6 +86,9 @@ export const StaffDashboard = () => {
         </div>
       </div>
 
+      <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-[11px] text-slate-600">
+        Assigned tasks and passenger bookings below are live records scoped to your account. Client follow-up counts, service SLA, and shift timings are illustrative placeholders pending attendance/follow-up modules.
+      </div>
       {/* Top 4 Personal Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <MetricCard

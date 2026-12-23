@@ -21,7 +21,7 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { FinanceFilters, FinanceRequestState, getCurrentMonthRange } from '../../components/finance/FinanceFilters';
 import { FinanceAgentPanel } from '../../components/finance/FinanceAgentPanel';
 import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
-import { formatCurrency, formatDate, formatNumber, formatPercent } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatNumber, formatPercent, formatNetAfterExpenses, formatRecordedExpenses } from '../../utils/formatters';
 
 const CATEGORY_COLORS = ['#0d9488', '#3b82f6', '#8b5cf6', '#f59e0b', '#10b981', '#f43f5e', '#64748b'];
 
@@ -113,7 +113,7 @@ export const FinanceRevenue = () => {
             />
             <MetricCard
               title="Total expenses"
-              value={loading ? '' : formatCurrency(summary?.expenses)}
+              value={loading ? '' : formatRecordedExpenses(summary?.expenses, summary?.expense_evidence_status)}
               subtext="Recorded finance expenses"
               icon={TrendingDown}
               variant="amber"
@@ -121,8 +121,8 @@ export const FinanceRevenue = () => {
             />
             <MetricCard
               title="Net after recorded expenses"
-              value={loading ? '' : formatCurrency(summary?.net_after_expenses)}
-              subtext="Revenue less expenses entered in the system"
+              value={loading ? '' : formatNetAfterExpenses(summary?.net_after_expenses, summary?.expense_evidence_status)}
+              subtext={summary?.expense_evidence_status === 'UNVERIFIABLE' || summary?.expense_evidence_status === 'NO_RECORDED_EXPENSES' ? 'No recorded expenses found; net is unverifiable' : 'Revenue less recorded expenses'}
               icon={TrendingUp}
               variant="emerald"
               loading={loading}
@@ -277,8 +277,8 @@ export const FinanceRevenue = () => {
                         <td className="px-4 py-3 font-semibold text-slate-800">{branch.branch_name}</td>
                         <td className="px-4 py-3 text-right">{formatCurrency(branch.revenue)}</td>
                         <td className="px-4 py-3 text-right">{formatCurrency(branch.target)}</td>
-                        <td className="px-4 py-3 text-right">{formatCurrency(branch.expenses)}</td>
-                        <td className="px-4 py-3 text-right font-semibold text-teal-700">{formatCurrency(branch.net_after_expenses)}</td>
+                        <td className="px-4 py-3 text-right">{formatRecordedExpenses(branch.expenses, branch.expense_evidence_status)}</td>
+                        <td className="px-4 py-3 text-right font-semibold text-teal-700">{formatNetAfterExpenses(branch.net_after_expenses, branch.expense_evidence_status)}</td>
                       </tr>
                     ))}
                   </tbody>

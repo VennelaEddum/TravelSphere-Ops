@@ -7,23 +7,60 @@ from backend.auth_utils import decode_access_token, hash_password
 
 router = APIRouter(prefix="/admin", tags=["Super Admin & User Management"])
 
+VALID_ROLES = {"Super Admin", "Franchise Owner", "Branch Manager", "Staff"}
+
 def get_current_user(authorization: Optional[str] = Header(None)):
-    """Extract and verify JWT token claims."""
+    """Extract and strictly verify JWT token claims. Never falls back to a default role."""
     if not authorization:
-        # Fallback for dev/demo if header omitted
-        return {"role": "Super Admin", "userId": 1, "franchiseId": None, "branchId": None}
-    
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token required."
+        )
+
     parts = authorization.split(" ")
-    if len(parts) == 2 and parts[0].lower() == "bearer":
-        token = parts[1]
-        payload = decode_access_token(token)
-        if payload:
-            return payload
-    return {"role": "Super Admin", "userId": 1, "franchiseId": None, "branchId": None}
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authorization header format."
+        )
+
+    payload = decode_access_token(parts[1].strip())
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token."
+        )
+
+    role = payload.get("role")
+    if role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unauthorized or unrecognized role claim."
+        )
+
+    if payload.get("userId") is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication token claims."
+        )
+
+    return payload
+
+def require_roles(user: dict, allowed_roles: set[str]):
+    """Enforce role-based authorization, raising 403 for unauthorized roles."""
+    if user.get("role") not in allowed_roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to perform this action."
+        )
 
 @router.get("/registrations")
-def get_all_registrations(status_filter: Optional[str] = Query("ALL", alias="status")):
+def get_all_registrations(
+    status_filter: Optional[str] = Query("ALL", alias="status"),
+    current_user: dict = Depends(get_current_user)
+):
     """Retrieve registration requests for Super Admin review."""
+    require_roles(current_user, {"Super Admin"})
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -65,8 +102,13 @@ def get_all_registrations(status_filter: Optional[str] = Query("ALL", alias="sta
     }
 
 @router.post("/registrations/{ref_id}/approve")
-def approve_registration(ref_id: str, payload: Optional[ApproveRequest] = None):
+def approve_registration(
+    ref_id: str,
+    payload: Optional[ApproveRequest] = None,
+    current_user: dict = Depends(get_current_user)
+):
     """Super Admin approves a registration request and activates the user account."""
+    require_roles(current_user, {"Super Admin"})
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -90,7 +132,7 @@ def approve_registration(ref_id: str, payload: Optional[ApproveRequest] = None):
         }
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    reviewer = (payload.reviewed_by if payload and payload.reviewed_by else "Super Admin")
+    reviewer = current_user.get("sub") or f"User #{current_user.get('userId')}"
 
     # Map role
     assigned_role = req["account_type"]
@@ -200,8 +242,13 @@ def approve_registration(ref_id: str, payload: Optional[ApproveRequest] = None):
     }
 
 @router.post("/registrations/{ref_id}/reject")
-def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
+def reject_registration(
+    ref_id: str,
+    payload: Optional[RejectRequest] = None,
+    current_user: dict = Depends(get_current_user)
+):
     """Super Admin rejects a registration request with an optional reason."""
+    require_roles(current_user, {"Super Admin"})
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -217,7 +264,7 @@ def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     reason = (payload.reason if payload and payload.reason else "Application does not meet franchise qualification criteria")
-    reviewer = (payload.reviewed_by if payload and payload.reviewed_by else "Super Admin")
+    reviewer = current_user.get("sub") or f"User #{current_user.get('userId')}"
 
     cursor.execute("""
         UPDATE registration_requests
@@ -243,8 +290,12 @@ def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
     }
 
 @router.get("/users")
-def get_all_users(role_filter: Optional[str] = None):
-    """List all users for User Management table."""
+def get_all_users(
+    role_filter: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """List users scoped to the authenticated caller's role and hierarchy."""
+    require_roles(current_user, {"Super Admin", "Franchise Owner", "Branch Manager"})
     conn = get_connection()
     cursor = conn.cursor()
     query = """
@@ -254,10 +305,23 @@ def get_all_users(role_filter: Optional[str] = None):
         FROM users u
         LEFT JOIN franchises f ON u.franchise_id = f.franchise_id
     """
+    conditions = []
     params = []
+
+    caller_role = current_user.get("role")
+    if caller_role == "Franchise Owner":
+        conditions.append("u.franchise_id = ?")
+        params.append(current_user.get("franchiseId"))
+    elif caller_role == "Branch Manager":
+        conditions.append("u.branch_id = ?")
+        params.append(current_user.get("branchId"))
+
     if role_filter and role_filter != "ALL":
-        query += " WHERE u.role = ?"
+        conditions.append("u.role = ?")
         params.append(role_filter)
+
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY u.id ASC"
 
     cursor.execute(query, tuple(params))
@@ -266,16 +330,28 @@ def get_all_users(role_filter: Optional[str] = None):
     return {"users": users, "total": len(users)}
 
 @router.post("/users/{user_id}/toggle-status")
-def toggle_user_status(user_id: int):
-    """Activate or deactivate a user account."""
+def toggle_user_status(
+    user_id: int,
+    current_user: dict = Depends(get_current_user)
+):
+    """Activate or deactivate a user account (Super Admin or owning Franchise Owner)."""
+    require_roles(current_user, {"Super Admin", "Franchise Owner"})
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, full_name, is_active FROM users WHERE id = ?", (user_id,))
+    cursor.execute("SELECT id, full_name, is_active, franchise_id, role FROM users WHERE id = ?", (user_id,))
     user = cursor.fetchone()
     if not user:
         conn.close()
         raise HTTPException(status_code=404, detail="User not found")
-    
+
+    if current_user.get("role") == "Franchise Owner":
+        if user["franchise_id"] != current_user.get("franchiseId") or user["role"] == "Super Admin":
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: You can only manage users within your own franchise."
+            )
+
     new_status = 0 if user["is_active"] else 1
     cursor.execute("UPDATE users SET is_active = ? WHERE id = ?", (new_status, user_id))
     conn.commit()
@@ -288,8 +364,12 @@ def toggle_user_status(user_id: int):
     }
 
 @router.post("/users/create-staff")
-def create_staff_user(req: CreateStaffRequest):
-    """Authorized provisioning of a Staff account by Admin, Owner or Manager."""
+def create_staff_user(
+    req: CreateStaffRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """Authorized provisioning of a Staff account scoped to caller's branch/franchise."""
+    require_roles(current_user, {"Super Admin", "Franchise Owner", "Branch Manager"})
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -299,12 +379,26 @@ def create_staff_user(req: CreateStaffRequest):
         conn.close()
         raise HTTPException(status_code=409, detail="An account with this email address already exists.")
 
-    # Get branch details
+    # Get branch details and verify scope
     cursor.execute("SELECT branch_name, franchise_id, city FROM branches WHERE branch_id = ?", (req.branchId,))
     branch = cursor.fetchone()
     if not branch:
         conn.close()
         raise HTTPException(status_code=400, detail="Invalid branch ID.")
+
+    caller_role = current_user.get("role")
+    if caller_role == "Branch Manager" and req.branchId != current_user.get("branchId"):
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Branch Managers can only create staff for their assigned branch."
+        )
+    if caller_role == "Franchise Owner" and branch["franchise_id"] != current_user.get("franchiseId"):
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Franchise Owners can only create staff within their franchise."
+        )
 
     phash = hash_password(req.password)
     cursor.execute("""
@@ -323,16 +417,22 @@ def create_staff_user(req: CreateStaffRequest):
     }
 
 @router.get("/franchises")
-def get_franchise_directory():
-    """Retrieve full franchise directory and outlet hierarchies."""
+def get_franchise_directory(current_user: dict = Depends(get_current_user)):
+    """Retrieve franchise directory scoped to caller's authorization."""
+    require_roles(current_user, {"Super Admin", "Franchise Owner"})
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("""
+    query = """
         SELECT f.franchise_id, f.franchise_name, f.code, f.headquarters, f.status, f.created_at,
                u.full_name as owner_name, u.email as owner_email
         FROM franchises f
         LEFT JOIN users u ON f.owner_id = u.id
-    """)
+    """
+    params = []
+    if current_user.get("role") == "Franchise Owner":
+        query += " WHERE f.franchise_id = ?"
+        params.append(current_user.get("franchiseId"))
+    cursor.execute(query, tuple(params))
     franchises = [dict(row) for row in cursor.fetchall()]
 
     for f in franchises:

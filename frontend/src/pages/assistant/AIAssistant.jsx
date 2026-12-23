@@ -16,6 +16,42 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import { sendAssistantChat } from '../../api/authApi';
+import { getLocalAssistantReply, resolveAssistantScopeLabel } from '../../utils/assistantIntents';
+
+const renderInline = (value, prefix) => {
+  const nodes = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_)/g;
+  let last = 0, match, n = 0;
+  while ((match = re.exec(value))) {
+    if (match.index > last) nodes.push(value.slice(last, match.index));
+    const token = match[0];
+    const tag = token.startsWith('`') ? 'code' : (token.startsWith('**') || token.startsWith('__')) ? 'strong' : 'em';
+    nodes.push(React.createElement(tag, { key: `${prefix}-${n++}`, className: tag === 'code' ? 'rounded bg-slate-100 px-1 font-mono' : undefined }, token.slice(tag === 'code' ? 1 : tag === 'strong' ? 2 : 1, -(tag === 'code' ? 1 : tag === 'strong' ? 2 : 1))));
+    last = re.lastIndex;
+  }
+  if (last < value.length) nodes.push(value.slice(last));
+  return nodes;
+};
+
+const AssistantMarkdown = ({ text }) => {
+  if (typeof text !== 'string' || !text.trim()) return <p className="text-slate-500">No response was provided.</p>;
+  const lines = text.replace(/\r/g, '').split('\n');
+  const blocks = []; let para = []; let items = []; let listTag = null; let code = null;
+  const flushPara = () => { if (para.length) blocks.push(<p key={`p${blocks.length}`} className="mb-2 break-words">{renderInline(para.join(' '), `p${blocks.length}`)}</p>); para = []; };
+  const flushList = () => { if (items.length) { const T = listTag; blocks.push(<T key={`l${blocks.length}`} className={`${T === 'ol' ? 'list-decimal' : 'list-disc'} mb-2 pl-5`}>{items.map((x, i) => <li key={i}>{renderInline(x, `l${blocks.length}-${i}`)}</li>)}</T>); items = []; listTag = null; } };
+  lines.forEach(line => {
+    if (line.startsWith('```')) { flushPara(); flushList(); if (code === null) code = []; else { blocks.push(<pre key={`c${blocks.length}`} className="mb-2 max-w-full overflow-x-auto rounded bg-slate-100 p-2 text-[11px]"><code>{code.join('\n')}</code></pre>); code = null; } return; }
+    if (code !== null) { code.push(line); return; }
+    const h = line.match(/^\s{0,3}(#{1,6})\s+(.+)/), u = line.match(/^\s*[-*+]\s+(.+)/), o = line.match(/^\s*\d+[.)]\s+(.+)/);
+    if (!line.trim()) { flushPara(); flushList(); }
+    else if (h) { flushPara(); flushList(); const T = `h${h[1].length}`; blocks.push(<T key={`h${blocks.length}`} className="mb-2 mt-3 break-words font-bold">{renderInline(h[2], `h${blocks.length}`)}</T>); }
+    else if (u || o) { flushPara(); const next = o ? 'ol' : 'ul'; if (listTag && next !== listTag) flushList(); listTag = next; items.push((u || o)[1]); }
+    else { flushList(); para.push(line.trim()); }
+  });
+  flushPara(); flushList();
+  if (code !== null) blocks.push(<pre key="unclosed-code" className="max-w-full overflow-x-auto rounded bg-slate-100 p-2"><code>{code.join('\n')}</code></pre>);
+  return <div className="max-w-prose break-words leading-relaxed [overflow-wrap:anywhere]">{blocks}</div>;
+};
 
 export const AIAssistant = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -30,6 +66,8 @@ export const AIAssistant = () => {
 
   const [inputQuery, setInputQuery] = useState('');
   const [loading, setLoading] = useState(false);
+  // Effective scope reported by the backend for the most recent response.
+  const [lastDataScope, setLastDataScope] = useState(null);
   const messagesEndRef = useRef(null);
 
   const scrollToBottom = () => {
@@ -100,17 +138,32 @@ export const AIAssistant = () => {
 
     setMessages((prev) => [...prev, userMsg]);
     setInputQuery('');
+
+    const localReply = getLocalAssistantReply(textToSend, role, user);
+    if (localReply) {
+      setMessages((prev) => [...prev, {
+        id: (Date.now() + 1).toString(),
+        sender: 'assistant',
+        text: localReply,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      }]);
+      return;
+    }
+
     setLoading(true);
 
     try {
-      const res = await sendAssistantChat(textToSend);
+      const res = await sendAssistantChat(textToSend, { branch: selectedBranch });
       const reply = res?.reply || res?.message || 'I have analyzed your request based on current SQLite records.';
+      const responseScope = res?.data_scope || null;
+      setLastDataScope(responseScope);
 
       const assistantMsg = {
         id: (Date.now() + 1).toString(),
         sender: 'assistant',
         text: reply,
         agentSource: res?.agent_source,
+        dataScope: responseScope,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
       setMessages((prev) => [...prev, assistantMsg]);
@@ -128,6 +181,7 @@ export const AIAssistant = () => {
   };
 
   const handleClear = () => {
+    setLastDataScope(null);
     setMessages([
       {
         id: 'welcome-reset',
@@ -172,7 +226,7 @@ export const AIAssistant = () => {
                 <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
               </h2>
               <p className="text-[11px] text-slate-500">
-                Active Role: <span className="font-semibold text-teal-700">{role}</span> &bull; Scope: <span className="font-semibold text-slate-700">{user?.branchName || 'Network-wide'}</span>
+                Active Role: <span className="font-semibold text-teal-700">{role}</span> &bull; Scope: <span className="font-semibold text-slate-700">{resolveAssistantScopeLabel({ dataScope: lastDataScope, selectedBranch, branchName: user?.branchName })}</span>
               </p>
             </div>
           </div>
@@ -211,11 +265,16 @@ export const AIAssistant = () => {
                 }`}
               >
                 {m.agentSource && (
-                  <span className="inline-flex mb-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-teal-700">
+                  <span className="inline-flex mb-1 mr-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-teal-700">
                     {m.agentSource}
                   </span>
                 )}
-                <div className="whitespace-pre-wrap">{m.text}</div>
+                {m.dataScope && (
+                  <span className="inline-flex mb-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold tracking-wide text-slate-600">
+                    Scope: {m.dataScope}
+                  </span>
+                )}
+                <AssistantMarkdown text={m.text} />
                 <div
                   className={`text-[10px] text-right mt-1 font-medium ${
                     m.sender === 'user' ? 'text-slate-300' : 'text-slate-400'

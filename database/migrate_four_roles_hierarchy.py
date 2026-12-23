@@ -2,7 +2,7 @@ import sqlite3
 import os
 import bcrypt
 from datetime import datetime
-from database.db_connection import get_connection
+from database.db_connection import get_connection, demo_seed_enabled
 
 def hash_password(pwd: str) -> str:
     return bcrypt.hashpw(pwd.encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8')
@@ -66,80 +66,85 @@ def migrate_database():
     cursor.execute("UPDATE users SET role = 'Branch Manager' WHERE role = 'Franchise Manager'")
     cursor.execute("UPDATE registration_requests SET account_type = 'Branch Manager' WHERE account_type = 'Franchise Manager'")
 
-    # 7. Seed/Update the four authorized roles demo accounts
-    demo_users = [
-        (
-            1,
-            "admin@travelsphere.demo",
-            hash_password("Admin@123"),
-            "Rujaal Ghate",
-            "+91 98200 11223",
-            "Super Admin",
-            "Head Office Administrator",
-            None,
-            "All Branches",
-            None,
-            "Mumbai HQ",
-            1
-        ),
-        (
-            2,
-            "owner@travelsphere.demo",
-            hash_password("Owner@123"),
-            "Vennela Eddum",
-            "+91 98200 44556",
-            "Franchise Owner",
-            "Franchise Partner & Principal",
-            None,
-            "West Coast Franchise (Mumbai & Pune)",
-            1,
-            "Mumbai, Maharashtra",
-            1
-        ),
-        (
-            3,
-            "manager@travelsphere.demo",
-            hash_password("Manager@123"),
-            "Utkarsh Sharma",
-            "+91 98200 77889",
-            "Branch Manager",
-            "Branch Operations Manager",
-            1,
-            "Mumbai",
-            1,
-            "Mumbai, Maharashtra",
-            1
-        ),
-        (
-            4,
-            "staff@travelsphere.demo",
-            hash_password("Staff@123"),
-            "Sneha Rao",
-            "+91 98200 33445",
-            "Staff",
-            "Senior Travel Consultant & Booking Specialist",
-            1,
-            "Mumbai",
-            1,
-            "Mumbai, Maharashtra",
-            1
-        )
-    ]
+    # 7. Seed the four authorized roles demo accounts ONLY when demo seeding is
+    # explicitly enabled (never in production). Existing users are never
+    # modified: migrations must not overwrite password_hash or is_active, so a
+    # server restart can never reset a changed password or reactivate an account.
+    if demo_seed_enabled():
+        def hash_password(pwd: str) -> str:
+            return bcrypt.hashpw(pwd.encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8')
 
-    for uid, email, phash, name, phone, role, title, bid, bname, fid, city, is_act in demo_users:
-        cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
-        row = cursor.fetchone()
-        if row:
-            cursor.execute("""
-                UPDATE users
-                SET role = ?, title = ?, branch_id = ?, branch_name = ?, franchise_id = ?, is_active = ?, password_hash = ?
-                WHERE email = ?
-            """, (role, title, bid, bname, fid, is_act, phash, email))
-        else:
+        demo_users = [
+            (
+                1,
+                "admin@travelsphere.demo",
+                hash_password("Admin@123"),
+                "Rujaal Ghate",
+                "+91 98200 11223",
+                "Super Admin",
+                "Head Office Administrator",
+                None,
+                "All Branches",
+                None,
+                "Mumbai HQ",
+                1
+            ),
+            (
+                2,
+                "owner@travelsphere.demo",
+                hash_password("Owner@123"),
+                "Vennela Eddum",
+                "+91 98200 44556",
+                "Franchise Owner",
+                "Franchise Partner & Principal",
+                None,
+                "West Coast Franchise (Mumbai & Pune)",
+                1,
+                "Mumbai, Maharashtra",
+                1
+            ),
+            (
+                3,
+                "manager@travelsphere.demo",
+                hash_password("Manager@123"),
+                "Utkarsh Sharma",
+                "+91 98200 77889",
+                "Branch Manager",
+                "Branch Operations Manager",
+                1,
+                "Mumbai",
+                1,
+                "Mumbai, Maharashtra",
+                1
+            ),
+            (
+                4,
+                "staff@travelsphere.demo",
+                hash_password("Staff@123"),
+                "Sneha Rao",
+                "+91 98200 33445",
+                "Staff",
+                "Senior Travel Consultant & Booking Specialist",
+                1,
+                "Mumbai",
+                1,
+                "Mumbai, Maharashtra",
+                1
+            )
+        ]
+
+        for uid, email, phash, name, phone, role, title, bid, bname, fid, city, is_act in demo_users:
+            cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
+            if cursor.fetchone():
+                # Never overwrite an existing account: password_hash, is_active,
+                # role and scope assigned by administrators are preserved.
+                continue
             cursor.execute("""
                 INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, franchise_id, city, is_active)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (email, phash, name, phone, role, title, bid, bname, fid, city, is_act))
+    else:
+        print("Demo account seeding skipped (set SEED_DEMO_ACCOUNTS=1 outside production to enable).")
 
     # 8. Create tasks table for workforce management
     cursor.execute("""
@@ -162,20 +167,21 @@ def migrate_database():
         )
     """)
 
-    # Seed sample tasks for staff (id=4) and manager (id=3)
+    # Seed sample tasks for staff (id=4) and manager (id=3) — demo fixtures only
     sample_tasks = [
         ("Verify Visa Documents for Swiss Alps Tour", "Review passport validity and visa requirements for Mr. Mehra group (3 pax)", 4, 3, 1, 1, "2026-11-22", "High", "In Progress"),
         ("Follow up with Kerala Backwaters Leads", "Contact 5 warm leads from weekend campaign enquiry form", 4, 3, 1, 1, "2026-11-21", "Medium", "Pending"),
         ("Reconfirm Luxury Coach for Goa Explorer", "Call partner Coastal Translines for bus booking confirmation", 4, 3, 1, 1, "2026-11-23", "Low", "Completed"),
         ("Conduct Weekly Mumbai Branch Safety Briefing", "Hold mandatory operations sync with ground tour coordinators", 3, 2, 1, 1, "2026-11-24", "High", "Pending")
     ]
-    cursor.execute("SELECT COUNT(*) as cnt FROM tasks")
-    if cursor.fetchone()["cnt"] == 0:
-        for title, desc, assigned_to, assigned_by, bid, fid, due, prio, stat in sample_tasks:
-            cursor.execute("""
-                INSERT INTO tasks (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (title, desc, assigned_to, assigned_by, bid, fid, due, prio, stat))
+    if demo_seed_enabled():
+        cursor.execute("SELECT COUNT(*) as cnt FROM tasks")
+        if cursor.fetchone()["cnt"] == 0:
+            for title, desc, assigned_to, assigned_by, bid, fid, due, prio, stat in sample_tasks:
+                cursor.execute("""
+                    INSERT INTO tasks (title, description, assigned_to, assigned_by, branch_id, franchise_id, due_date, priority, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (title, desc, assigned_to, assigned_by, bid, fid, due, prio, stat))
 
     # 9. Create bookings table with staff and franchise linkage
     cursor.execute("""
@@ -198,21 +204,22 @@ def migrate_database():
         )
     """)
 
-    # Seed sample bookings linked to staff (id=4) and Mumbai branch
-    sample_bookings = [
-        ("TS-BK-2026-901", "Aarav Sharma", "Majestic Rajasthan Royal Tour", 1, 1, 4, "2026-12-05", 2, 78000, "Confirmed"),
-        ("TS-BK-2026-902", "Deepak & Neha Mehta", "Kerala Backwaters & Houseboat Extravaganza", 1, 1, 4, "2026-12-12", 4, 115000, "Confirmed"),
-        ("TS-BK-2026-903", "Priya Nair", "Goa Coastal Heritage & Water Sports", 1, 1, 4, "2026-11-28", 2, 42000, "Confirmed"),
-        ("TS-BK-2026-904", "Vikram Rathore", "Kashmir Paradise Valley Special", 1, 1, None, "2026-12-20", 3, 95000, "Pending"),
-        ("TS-BK-2026-905", "Kiran Reddy", "Golden Triangle Classical Tour", 3, 2, None, "2026-12-08", 2, 64000, "Confirmed")
-    ]
-    cursor.execute("SELECT COUNT(*) as cnt FROM bookings")
-    if cursor.fetchone()["cnt"] == 0:
-        for ref, cust, pkg, bid, fid, staff_id, tdate, pax, amt, stat in sample_bookings:
-            cursor.execute("""
-                INSERT INTO bookings (booking_reference, customer_name, package_name, branch_id, franchise_id, assigned_staff_id, travel_date, pax, amount, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (ref, cust, pkg, bid, fid, staff_id, tdate, pax, amt, stat))
+    # Seed sample bookings linked to staff (id=4) and Mumbai branch — demo fixtures only
+    if demo_seed_enabled():
+        sample_bookings = [
+            ("TS-BK-2026-901", "Aarav Sharma", "Majestic Rajasthan Royal Tour", 1, 1, 4, "2026-12-05", 2, 78000, "Confirmed"),
+            ("TS-BK-2026-902", "Deepak & Neha Mehta", "Kerala Backwaters & Houseboat Extravaganza", 1, 1, 4, "2026-12-12", 4, 115000, "Confirmed"),
+            ("TS-BK-2026-903", "Priya Nair", "Goa Coastal Heritage & Water Sports", 1, 1, 4, "2026-11-28", 2, 42000, "Confirmed"),
+            ("TS-BK-2026-904", "Vikram Rathore", "Kashmir Paradise Valley Special", 1, 1, None, "2026-12-20", 3, 95000, "Pending"),
+            ("TS-BK-2026-905", "Kiran Reddy", "Golden Triangle Classical Tour", 3, 2, None, "2026-12-08", 2, 64000, "Confirmed")
+        ]
+        cursor.execute("SELECT COUNT(*) as cnt FROM bookings")
+        if cursor.fetchone()["cnt"] == 0:
+            for ref, cust, pkg, bid, fid, staff_id, tdate, pax, amt, stat in sample_bookings:
+                cursor.execute("""
+                    INSERT INTO bookings (booking_reference, customer_name, package_name, branch_id, franchise_id, assigned_staff_id, travel_date, pax, amount, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (ref, cust, pkg, bid, fid, staff_id, tdate, pax, amt, stat))
 
     # 10. Update invitation codes table with Branch Manager and Staff references
     cursor.execute("UPDATE invitation_codes SET issued_to_role = 'Branch Manager' WHERE issued_to_role = 'Franchise Manager'")

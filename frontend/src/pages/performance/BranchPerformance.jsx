@@ -21,7 +21,7 @@ import { Button } from '../../components/common/Button';
 import { EmptyState } from '../../components/common/EmptyState';
 import { FinanceFilters, FinanceRequestState, getCurrentMonthRange } from '../../components/finance/FinanceFilters';
 import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
-import { formatCurrency, formatDate, formatNumber, formatPercent } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatNumber, formatPercent, formatNetAfterExpenses, formatRecordedExpenses } from '../../utils/formatters';
 
 const tooltipStyle = { backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' };
 
@@ -58,18 +58,23 @@ export const BranchPerformance = () => {
   const hasData = trends.length > 0;
 
   const exportCsv = () => {
-    const headers = ['Branch', 'Revenue', 'Target', 'Target Gap', 'Target Achievement (%)', 'Recorded Expenses', 'Net After Recorded Expenses', 'Bookings', 'Cancellations', 'Cancellation Rate (%)', 'Status'];
+    const headers = ['Branch', 'Revenue', 'Target', 'Target Gap', 'Target Achievement (%)', 'Recorded Expenses', 'Net After Recorded Expenses', 'Expense Evidence Status', 'Bookings', 'Cancellations', 'Cancellation Rate (%)', 'Status'];
     const rows = sortedBranches.map((branch) => {
       const rate = branch.cancellation_rate_percent;
       const achievement = branch.target_achievement_percent;
+      const netUnverifiable = branch.net_after_expenses == null
+        || ['UNVERIFIABLE', 'NO_RECORDED_EXPENSES'].includes(branch.expense_evidence_status);
       return [
         branch.branch_name,
         branch.revenue,
         branch.target,
         branch.remaining_target_gap ?? '',
         achievement ?? '',
-        branch.expenses,
-        branch.net_after_expenses,
+        branch.expenses == null || ['UNVERIFIABLE', 'NO_RECORDED_EXPENSES'].includes(branch.expense_evidence_status)
+          ? 'UNVERIFIABLE'
+          : branch.expenses,
+        netUnverifiable ? 'UNVERIFIABLE' : branch.net_after_expenses,
+        branch.expense_evidence_status || 'UNVERIFIABLE',
         branch.bookings,
         branch.cancellations,
         rate ?? '',
@@ -229,8 +234,8 @@ export const BranchPerformance = () => {
                           <td className="px-4 py-3 text-right">{formatCurrency(branch.target)}</td>
                           <td className="px-4 py-3 text-right">{branchGap === null ? 'N/A' : formatCurrency(branchGap)}</td>
                           <td className="px-4 py-3 text-right">{branchAchievement === null ? '—' : formatPercent(branchAchievement)}</td>
-                          <td className="px-4 py-3 text-right">{formatCurrency(branch.expenses)}</td>
-                          <td className="px-4 py-3 text-right">{formatCurrency(branch.net_after_expenses)}</td>
+                          <td className="px-4 py-3 text-right">{formatRecordedExpenses(branch.expenses, branch.expense_evidence_status)}</td>
+                          <td className="px-4 py-3 text-right">{formatNetAfterExpenses(branch.net_after_expenses, branch.expense_evidence_status)}</td>
                           <td className="px-4 py-3 text-right">{formatNumber(branch.bookings)}</td>
                           <td className="px-4 py-3 text-right">{branchCancellationRate === null ? '—' : formatPercent(branchCancellationRate)}</td>
                           <td className="px-4 py-3">{status}</td>
