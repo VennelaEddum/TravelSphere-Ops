@@ -2,13 +2,23 @@ import React, { useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
+import { TraviaChat } from '../common/TraviaChat';
+import { TraviaBot } from '../common/TraviaBot';
 
 export const Layout = () => {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] flex flex-col font-sans">
+      {chatOpen && (
+        <div className="fixed bottom-24 right-4 z-50 w-[92vw] max-w-sm h-[65vh] max-h-[calc(100vh-7rem)] bg-slate-50 border border-slate-300 rounded-2xl shadow-xl p-3">
+          <TraviaChat />
+        </div>
+      )}
+      <TraviaBot open={chatOpen} onClick={() => setChatOpen(!chatOpen)} />
+
       {/* Sidebar Navigation */}
       <Sidebar
         isMobileOpen={isMobileOpen}
@@ -30,7 +40,7 @@ export const Layout = () => {
         />
 
         {/* Page Content Body */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-28 sm:pb-28 lg:pb-28 max-w-7xl w-full mx-auto">
           <Outlet />
         </main>
 
