@@ -578,6 +578,69 @@ def _llm_safe_facts(facts: dict) -> dict:
     return safe
 
 
+# Fields in the LLM-bound facts copy that hold monetary amounts.
+_LLM_MONEY_FIELDS = frozenset({
+    "revenue", "target", "expenses", "net_after_expenses",
+    "remaining_target_gap", "average_revenue_per_branch", "amount",
+})
+
+
+def _inr_display(value: float) -> str:
+    """Indian-grouped currency string: 940000 -> '₹9,40,000.00'."""
+    negative = value < 0
+    int_part, _, frac = f"{abs(value):.2f}".partition(".")
+    if len(int_part) > 3:
+        head, tail = int_part[:-3], int_part[-3:]
+        groups = []
+        while head:
+            groups.append(head[-2:])
+            head = head[:-2]
+        int_part = ",".join(reversed(groups)) + "," + tail
+    return f"{'-' if negative else ''}₹{int_part}.{frac}"
+
+
+def _percent_display(value: float) -> str:
+    """Percentage display: 67.142857 -> '67.1%'. Facts fields ending in
+    '_percent' already store percentages (x100 applied at calculation time);
+    there are no 0-1 ratio fields in the facts payload."""
+    return f"{value:.1f}%"
+
+
+def _format_facts_for_llm(facts: dict) -> dict:
+    """Deep-copied facts with monetary/percentage fields converted to display
+    strings so Gemini can quote figures verbatim in the expected format.
+    Integer counts and None values are preserved; the input is not mutated
+    and no underlying calculation changes."""
+    import copy
+    formatted = copy.deepcopy(facts)
+
+    def _fmt_mapping(mapping):
+        if not isinstance(mapping, dict):
+            return
+        for key in _LLM_MONEY_FIELDS & mapping.keys():
+            value = mapping[key]
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                mapping[key] = _inr_display(float(value))
+        for key, value in mapping.items():
+            if (
+                key.endswith("_percent")
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+            ):
+                mapping[key] = _percent_display(float(value))
+
+    _fmt_mapping(formatted.get("summary"))
+    for key in (
+        "branches", "requested_branches", "requested_branch_comparison",
+        "expense_categories", "anomalies",
+    ):
+        entries = formatted.get(key)
+        if isinstance(entries, list):
+            for entry in entries:
+                _fmt_mapping(entry)
+    return formatted
+
+
 def _scope_consistency_leaks(reply: str, branch_id: int | None) -> list[str]:
     """Final guard: when the resolved scope is a single branch, the reply must
     not name any other active branch (which would indicate network/global data
@@ -637,7 +700,7 @@ def answer_finance_question(
         branch_id = _mentioned_branch_scope(question)
     snapshot = get_finance_snapshot(user, start_date, end_date, branch_id)
     facts = _facts_for_intent(snapshot, _intent_for(question), question)
-    explanation = _gemini_explanation(_llm_safe_facts(facts))
+    explanation = _gemini_explanation(_format_facts_for_llm(_llm_safe_facts(facts)))
     agent_source = "AI_GENERATED" if explanation is not None else "RULE_BASED_FALLBACK"
     if explanation is None:
         explanation = _rule_based_explanation(facts)

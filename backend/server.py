@@ -52,6 +52,7 @@ from backend.services.travel_reminder_service import (
     TravelReminderService
 )
 from backend.routes_finance import router as finance_router
+from backend.routes_reports import router as reports_router
 from backend.routes_workforce import router as workforce_router
 from database.migrate_module4_workforce import run_migration as run_module4_migration
 
@@ -192,6 +193,10 @@ app.include_router(legacy_task_router, prefix="/api")
 # Finance has its own /finance prefix and is intentionally available under both API roots.
 app.include_router(finance_router, prefix="/api/v1")
 app.include_router(finance_router, prefix="/api")
+
+# Report schedule persistence (storage only; no email delivery pipeline yet).
+app.include_router(reports_router, prefix="/api/v1")
+app.include_router(reports_router, prefix="/api")
 
 
 @app.post("/api/v1/reminders/evaluate")

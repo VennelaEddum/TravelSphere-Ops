@@ -45,6 +45,21 @@ def demo_seed_enabled() -> bool:
     return os.getenv(DEMO_SEED_ENV_VAR, "").strip().lower() in _DEMO_SEED_TRUTHY
 
 
+# Synthetic performance/expense demo records (seed_data.py). Separate from
+# SEED_DEMO_ACCOUNTS so operators can choose accounts vs. financial fixtures.
+DEMO_DATA_ENV_VAR = "SEED_DEMO_DATA"
+
+
+def demo_data_enabled() -> bool:
+    """Return True only when demo financial data seeding is explicitly
+    requested outside production. Accepts 1/true/yes/on (case-insensitive).
+    Defaults to False; never inferred from DEBUG."""
+    environment = os.getenv("ENVIRONMENT", "development").strip().lower()
+    if environment in _PRODUCTION_ENVIRONMENTS:
+        return False
+    return os.getenv(DEMO_DATA_ENV_VAR, "").strip().lower() in _DEMO_SEED_TRUTHY
+
+
 # Function to connect to the database
 def get_connection():
     connection = sqlite3.connect(get_db_path(), timeout=30)

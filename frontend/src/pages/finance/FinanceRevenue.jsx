@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Coins, TrendingDown, TrendingUp, Building2, Receipt } from 'lucide-react';
+import { Coins, TrendingDown, TrendingUp, Building2, Receipt, UserRound } from 'lucide-react';
 import {
   ResponsiveContainer,
   Area,
@@ -71,28 +71,32 @@ export const FinanceRevenue = () => {
         badge={<span className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-700">{role}</span>}
       />
 
-      <FinanceFilters
-        role={role}
-        branches={branches}
-        branchId={branchId}
-        franchiseId={franchiseId}
-        onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
-        onBranchChange={setBranchId}
-        startDate={startDate}
-        endDate={endDate}
-        onStartDateChange={setStartDate}
-        onEndDateChange={setEndDate}
-        category={category}
-        onCategoryChange={setCategory}
-        categories={availableCategories}
-        onRefresh={refresh}
-        loading={loading}
-      />
+      <div data-tour-id="tour-finance-filters">
+        <FinanceFilters
+          role={role}
+          branches={branches}
+          branchId={branchId}
+          franchiseId={franchiseId}
+          onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
+          onBranchChange={setBranchId}
+          startDate={startDate}
+          endDate={endDate}
+          onStartDateChange={setStartDate}
+          onEndDateChange={setEndDate}
+          category={category}
+          onCategoryChange={setCategory}
+          categories={availableCategories}
+          onRefresh={refresh}
+          loading={loading}
+        />
+      </div>
 
       <FinanceRequestState loading={loading} error={error} onRetry={refresh} />
 
       {!error && (
-        <FinanceAgentPanel startDate={startDate} endDate={endDate} branchId={branchId} />
+        <div data-tour-id="tour-agent-panel">
+          <FinanceAgentPanel startDate={startDate} endDate={endDate} branchId={branchId} />
+        </div>
       )}
 
       {loading || error ? null : !hasData ? (
@@ -102,7 +106,7 @@ export const FinanceRevenue = () => {
         />
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div data-tour-id="tour-finance-kpis" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard
               title="Total revenue"
               value={loading ? '' : formatCurrency(summary?.revenue)}
@@ -287,7 +291,7 @@ export const FinanceRevenue = () => {
             ) : <p className="p-6 text-center text-sm text-slate-500">No branches are available in this scope.</p>}
           </section>
 
-          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+          <section data-tour-id="tour-finance-expenses" className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
             <div className="border-b border-slate-100 p-4 sm:p-5">
               <h2 className="text-sm font-bold text-slate-900">Recorded expenses</h2>
               <p className="mt-1 text-xs text-slate-500">Showing the latest {Math.min(expenses.length, 10)} of {formatNumber(expenses.length)} matching entries.</p>
@@ -315,6 +319,38 @@ export const FinanceRevenue = () => {
           </section>
         </>
       )}
+
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-600">
+            <UserRound className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900">Module Contributors</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Module 2 – Finance Agent · Finance &amp; Analytics
+            </p>
+            <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Name:</dt>
+                <dd className="text-slate-800">Shambhavi Trivedi</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Designation:</dt>
+                <dd className="text-slate-800">Finance Module Contributor</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Department:</dt>
+                <dd className="text-slate-800">Finance &amp; Analytics</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Responsibility:</dt>
+                <dd className="text-slate-800">Finance Agent Development &amp; Enhancements</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
     </div>
   );
 };
