@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Package, CalendarCheck, Handshake, ShieldAlert } from 'lucide-react';
-import { TourPackages } from '../packages/TourPackages';
-import { BookingsManagement } from '../bookings/BookingsManagement';
-import { TravelPartners } from '../partners/TravelPartners';
+import { Package, CalendarCheck, Handshake, ShieldAlert, Route } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
+
+const TourPackages = lazy(() => import('../packages/TourPackages').then((module) => ({ default: module.TourPackages })));
+const BookingsManagement = lazy(() => import('../bookings/BookingsManagement').then((module) => ({ default: module.BookingsManagement })));
+const TravelPartners = lazy(() => import('../partners/TravelPartners').then((module) => ({ default: module.TravelPartners })));
+const ItineraryManagement = lazy(() => import('../packages/ItineraryManagement').then((module) => ({ default: module.ItineraryManagement })));
 
 export const BookingTravelResources = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -13,7 +15,13 @@ export const BookingTravelResources = () => {
   const currentTab = searchParams.get('tab') || 'packages';
 
   const [activeTab, setActiveTab] = useState(
-    currentTab === 'bookings' ? 'bookings' : currentTab === 'partners' ? 'partners' : 'packages'
+    currentTab === 'bookings'
+      ? 'bookings'
+      : currentTab === 'partners'
+      ? 'partners'
+      : currentTab === 'itineraries'
+      ? 'itineraries'
+      : 'packages'
   );
 
   const handleTabChange = (tab) => {
@@ -77,12 +85,26 @@ export const BookingTravelResources = () => {
           <Handshake className="w-4 h-4" />
           <span>Travel Partners</span>
         </button>
+
+        <button
+          onClick={() => handleTabChange('itineraries')}
+          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'itineraries'
+              ? 'border-teal-600 text-teal-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Route className="w-4 h-4" />
+          <span>Itineraries</span>
+        </button>
       </div>
 
-      {/* Render Consolidated View */}
-      {activeTab === 'packages' && <TourPackages />}
-      {activeTab === 'bookings' && <BookingsManagement />}
-      {activeTab === 'partners' && <TravelPartners />}
+      <Suspense fallback={<div className="py-12 text-center text-sm text-slate-500" role="status">Loading resources...</div>}>
+        {activeTab === 'packages' && <TourPackages />}
+        {activeTab === 'bookings' && <BookingsManagement />}
+        {activeTab === 'partners' && <TravelPartners />}
+        {activeTab === 'itineraries' && <ItineraryManagement />}
+      </Suspense>
     </div>
   );
 };

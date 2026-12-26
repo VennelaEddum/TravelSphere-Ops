@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Handshake,
   Plus,
@@ -12,7 +12,9 @@ import {
   Mail,
   Eye,
   Edit,
-  FileCheck
+  FileCheck,
+  Power,
+  Trash2
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -20,12 +22,20 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
 import { Drawer } from '../../components/common/Drawer';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { EmptyState } from '../../components/common/EmptyState';
-import { INITIAL_PARTNERS } from '../../mock/partnerData';
 import { formatNumber } from '../../utils/formatters';
+import { partnersApi } from '../../api/customerMarketingApi';
+import { useAuth } from '../../context/AuthContext';
+import { ROLES } from '../../utils/rolePermissions';
 
 export const TravelPartners = () => {
-  const [partners, setPartners] = useState(INITIAL_PARTNERS);
+  const { role } = useAuth();
+  const canManagePartners = [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER].includes(role);
+  const [partners, setPartners] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
 
@@ -33,6 +43,9 @@ export const TravelPartners = () => {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [partnerToDelete, setPartnerToDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [selectedPartner, setSelectedPartner] = useState(null);
 
@@ -45,8 +58,40 @@ export const TravelPartners = () => {
     email: '',
     phone: '',
     commissionRate: '12.0%',
-    contractExpiry: '31 Dec 2027'
+    contractExpiry: '2027-12-31'
   });
+
+  const normalizePartner = (p) => ({
+    id: p.partner_id || p.id,
+    name: p.name || '',
+    category: p.category || 'Hotels & Resorts',
+    location: p.location || '',
+    contactPerson: p.contactPerson || p.contact_person || '',
+    email: p.email || '',
+    phone: p.phone || '',
+    commissionRate: p.commissionRate || (p.commission_rate != null ? `${p.commission_rate}%` : '0%'),
+    contractStatus: p.contractStatus || p.contract_status || 'Active',
+    contractExpiry: p.contractExpiry || p.contract_expiry || '',
+    rating: Number(p.rating || 0),
+    tripsHandled: Number(p.tripsHandled ?? p.trips_handled ?? 0)
+  });
+
+  const loadPartners = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await partnersApi.getPartners();
+      setPartners((response.partners || []).map(normalizePartner));
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to load travel partners.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPartners();
+  }, []);
 
   const filteredPartners = partners.filter((p) => {
     const matchesSearch =
@@ -60,6 +105,11 @@ export const TravelPartners = () => {
   const totalPartners = partners.length;
   const activePartners = partners.filter((p) => p.contractStatus === 'Active').length;
   const pendingAgreements = totalPartners - activePartners;
+  const partnerCategories = [...new Set([
+    'Hotels & Resorts', 'Airlines', 'Transport', 'Tour Guides',
+    'Local Tour Services', 'Activities & Attractions', 'Cruise Operators',
+    ...partners.map((partner) => partner.category).filter(Boolean)
+  ])];
 
   // Handlers
   const handleOpenAdd = () => {
@@ -71,32 +121,40 @@ export const TravelPartners = () => {
       email: '',
       phone: '',
       commissionRate: '12.0%',
-      contractExpiry: '31 Dec 2027'
+      contractExpiry: '2027-12-31'
     });
     setIsAddOpen(true);
   };
 
-  const handleSaveAdd = (e) => {
+  const handleSaveAdd = async (e) => {
     e.preventDefault();
     if (!formData.name) return;
-
-    const newPartner = {
-      id: Date.now(),
-      name: formData.name,
-      category: formData.category,
-      location: formData.location || 'Pan-India',
-      contactPerson: formData.contactPerson || 'Vendor Rep',
-      email: formData.email || 'partner@hospitality.com',
-      phone: formData.phone || '+91 99000 00000',
-      commissionRate: formData.commissionRate,
-      contractStatus: 'Active',
-      contractExpiry: formData.contractExpiry,
-      rating: 5.0,
-      tripsHandled: 0
-    };
-
-    setPartners([newPartner, ...partners]);
-    setIsAddOpen(false);
+    setError('');
+    const commissionLabel = String(formData.commissionRate).trim();
+    const numericCommission = commissionLabel.includes('%')
+      ? Number(commissionLabel.replace(/[^0-9.]/g, '')) || 0
+      : 0;
+    setSaving(true);
+    try {
+      await partnersApi.createPartner({
+        name: formData.name,
+        category: formData.category,
+        location: formData.location,
+        contactPerson: formData.contactPerson,
+        email: formData.email,
+        phone: formData.phone,
+        commissionRate: numericCommission,
+        commissionLabel,
+        contractStatus: 'Active',
+        contractExpiry: formData.contractExpiry
+      });
+      await loadPartners();
+      setIsAddOpen(false);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to register the partner.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleOpenEdit = (p) => {
@@ -105,17 +163,75 @@ export const TravelPartners = () => {
     setIsEditOpen(true);
   };
 
-  const handleSaveEdit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault();
-    setPartners(
-      partners.map((p) => (p.id === selectedPartner.id ? { ...p, ...formData } : p))
-    );
-    setIsEditOpen(false);
+    setError('');
+    const commissionLabel = String(formData.commissionRate).trim();
+    const numericCommission = commissionLabel.includes('%')
+      ? Number(commissionLabel.replace(/[^0-9.]/g, '')) || 0
+      : 0;
+    setSaving(true);
+    try {
+      await partnersApi.updatePartner(selectedPartner.id, {
+        name: formData.name,
+        category: formData.category,
+        location: formData.location,
+        contactPerson: formData.contactPerson,
+        email: formData.email,
+        phone: formData.phone,
+        commissionRate: numericCommission,
+        commissionLabel,
+        contractStatus: formData.contractStatus,
+        contractExpiry: formData.contractExpiry
+      });
+      await loadPartners();
+      setIsEditOpen(false);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to update the partner.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleOpenView = (p) => {
-    setSelectedPartner(p);
-    setIsDrawerOpen(true);
+  const handleOpenView = async (p) => {
+    setError('');
+    try {
+      const detail = await partnersApi.getPartner(p.id);
+      setSelectedPartner(normalizePartner(detail));
+      setIsDrawerOpen(true);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to load partner details.');
+    }
+  };
+
+  const handleTogglePartnerStatus = async (partner) => {
+    setError('');
+    try {
+      await partnersApi.setPartnerStatus(partner.id, partner.contractStatus !== 'Active');
+      await loadPartners();
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to change partner status.');
+    }
+  };
+
+  const handleDeletePartner = async () => {
+    if (!partnerToDelete) return;
+    setError('');
+    setDeleting(true);
+    try {
+      await partnersApi.deletePartner(partnerToDelete.id);
+      if (selectedPartner?.id === partnerToDelete.id) {
+        setSelectedPartner(null);
+        setIsDrawerOpen(false);
+      }
+      setIsDeleteConfirmOpen(false);
+      setPartnerToDelete(null);
+      await loadPartners();
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to delete the travel partner.');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -127,12 +243,23 @@ export const TravelPartners = () => {
           { label: 'Overview', href: '/dashboard' },
           { label: 'Travel Partners' }
         ]}
-        actions={
+        actions={canManagePartners && (
           <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd}>
             Register Partner Vendor
           </Button>
-        }
+        )}
       />
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {error}
+        </div>
+      )}
+      {loading && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">
+          Loading travel partners...
+        </div>
+      )}
 
       {/* Top 3 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -184,11 +311,7 @@ export const TravelPartners = () => {
               className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500"
             >
               <option value="All">All Categories</option>
-              <option value="Hotels & Resorts">Hotels & Resorts</option>
-              <option value="Airlines">Airlines</option>
-              <option value="Transport">Transport Fleets</option>
-              <option value="Tour Guides">Tour Guides</option>
-              <option value="Local Tour Services">Local Tour Services</option>
+              {partnerCategories.map((category) => <option key={category} value={category}>{category}</option>)}
             </select>
           </div>
         </div>
@@ -248,13 +371,28 @@ export const TravelPartners = () => {
                         >
                           <Eye className="w-4 h-4" />
                         </button>
-                        <button
+                        {canManagePartners && <button
                           onClick={() => handleOpenEdit(p)}
                           className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-slate-100 rounded-lg"
                           title="Edit Partner"
                         >
                           <Edit className="w-4 h-4" />
-                        </button>
+                        </button>}
+                        {canManagePartners && <button
+                          onClick={() => handleTogglePartnerStatus(p)}
+                          className={`p-1.5 rounded-lg ${p.contractStatus === 'Active' ? 'text-slate-500 hover:text-rose-600 hover:bg-rose-50' : 'text-emerald-600 hover:bg-emerald-50'}`}
+                          title={p.contractStatus === 'Active' ? 'Deactivate partner' : 'Activate partner'}
+                        >
+                          <Power className="w-4 h-4" />
+                        </button>}
+                        {canManagePartners && <button
+                          onClick={() => { setPartnerToDelete(p); setIsDeleteConfirmOpen(true); }}
+                          className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                          title="Delete Partner"
+                          aria-label={`Delete ${p.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>}
                       </div>
                     </td>
                   </tr>
@@ -266,7 +404,7 @@ export const TravelPartners = () => {
       </div>
 
       {/* Add Partner Modal */}
-      <Modal
+      {canManagePartners && <Modal
         isOpen={isAddOpen}
         onClose={() => setIsAddOpen(false)}
         title="Register Travel Vendor Partner"
@@ -276,13 +414,13 @@ export const TravelPartners = () => {
             <Button variant="secondary" size="sm" onClick={() => setIsAddOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSaveAdd}>
+            <Button variant="primary" size="sm" type="submit" form="create-partner-form" loading={saving}>
               Save Vendor
             </Button>
           </>
         }
       >
-        <form onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
+        <form id="create-partner-form" onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Company / Partner Name *</label>
             <input
@@ -298,17 +436,16 @@ export const TravelPartners = () => {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-              <select
+              <input
+                type="text"
                 value={formData.category}
                 onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                list="travel-partner-categories"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-              >
-                <option value="Hotels & Resorts">Hotels & Resorts</option>
-                <option value="Airlines">Airlines</option>
-                <option value="Transport">Transport Fleets</option>
-                <option value="Tour Guides">Tour Guides</option>
-                <option value="Local Tour Services">Local Tour Services</option>
-              </select>
+              />
+              <datalist id="travel-partner-categories">
+                {partnerCategories.map((category) => <option key={category} value={category} />)}
+              </datalist>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Operating Location</label>
@@ -344,11 +481,31 @@ export const TravelPartners = () => {
               />
             </div>
           </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Email</label>
+              <input
+                type="email"
+                value={formData.email}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Contract Expiry</label>
+              <input
+                type="date"
+                value={formData.contractExpiry}
+                onChange={(e) => setFormData({ ...formData, contractExpiry: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
         </form>
-      </Modal>
+      </Modal>}
 
       {/* Edit Partner Modal */}
-      <Modal
+      {canManagePartners && <Modal
         isOpen={isEditOpen}
         onClose={() => setIsEditOpen(false)}
         title={`Edit ${selectedPartner?.name}`}
@@ -358,21 +515,43 @@ export const TravelPartners = () => {
             <Button variant="secondary" size="sm" onClick={() => setIsEditOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSaveEdit}>
+            <Button variant="primary" size="sm" type="submit" form="edit-partner-form" loading={saving}>
               Update Partner
             </Button>
           </>
         }
       >
-        <form onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
+        <form id="edit-partner-form" onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Partner Name</label>
             <input
               type="text"
+              required
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+              <input
+                type="text"
+                list="travel-partner-categories"
+                value={formData.category}
+                onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Location</label>
+              <input
+                type="text"
+                value={formData.location}
+                onChange={(e) => setFormData({ ...formData, location: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -394,8 +573,51 @@ export const TravelPartners = () => {
               />
             </div>
           </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Contact Person</label>
+              <input
+                type="text"
+                value={formData.contactPerson}
+                onChange={(e) => setFormData({ ...formData, contactPerson: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Email</label>
+              <input
+                type="email"
+                value={formData.email}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Contract Status</label>
+              <select
+                value={formData.contractStatus || 'Active'}
+                onChange={(e) => setFormData({ ...formData, contractStatus: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              >
+                <option>Active</option>
+                <option>Pending Renewal</option>
+                <option>Inactive</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Contract Expiry</label>
+              <input
+                type="date"
+                value={formData.contractExpiry}
+                onChange={(e) => setFormData({ ...formData, contractExpiry: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
         </form>
-      </Modal>
+      </Modal>}
 
       {/* Partner Details Drawer */}
       <Drawer
@@ -448,6 +670,16 @@ export const TravelPartners = () => {
           </div>
         )}
       </Drawer>
+      {canManagePartners && <ConfirmDialog
+        isOpen={isDeleteConfirmOpen}
+        onClose={() => { if (!deleting) { setIsDeleteConfirmOpen(false); setPartnerToDelete(null); } }}
+        onConfirm={handleDeletePartner}
+        title="Delete Travel Partner"
+        message={`Permanently delete "${partnerToDelete?.name}" from the partner directory? This action cannot be undone.`}
+        confirmVariant="danger"
+        confirmText="Delete Partner"
+        loading={deleting}
+      />}
     </div>
   );
 };

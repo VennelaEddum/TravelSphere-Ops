@@ -11,12 +11,13 @@ import {
   Eye,
   Check,
   X,
-  Sparkles,
-  Tag,
-  Send,
-  Bell,
-  Loader2,
-  MessageSquare
+  CreditCard,
+  User,
+  Calendar,
+  IndianRupee,
+  MapPin,
+  Download,
+  Trash2
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -26,61 +27,54 @@ import { Modal } from '../../components/common/Modal';
 import { Drawer } from '../../components/common/Drawer';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { EmptyState } from '../../components/common/EmptyState';
-import { INITIAL_BOOKINGS } from '../../mock/bookingData';
-import { INITIAL_PACKAGES } from '../../mock/packageData';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
-import {
-  bookingsApi,
-  customerApi,
-  offersApi,
-  customerMarketingAgentApi
-} from '../../api/customerMarketingApi';
+import { bookingsApi, packagesApi, customerApi } from '../../api/customerMarketingApi';
 
-const CANONICAL_PACKAGES = [
-  { id: 'PKG-02', name: 'Kerala Backwaters & Houseboat Extravaganza', destination: 'Kerala', price: 105000 },
-  { id: 'PKG-01', name: 'Himachal Snow Paradise & Solang Valley', destination: 'Himachal', price: 98000 },
-  { id: 'PKG-03', name: 'Kashmir Paradise Odyssey & Dal Lake', destination: 'Kashmir', price: 115000 },
-  { id: 'PKG-04', name: 'Goa Coastal Heritage & Sunset Cruise', destination: 'Goa', price: 45000 },
-  { id: 'PKG-05', name: 'Majestic Rajasthan Royal Palaces Tour', destination: 'Rajasthan', price: 85000 },
-  { id: 'PKG-06', name: 'Andaman Islands Coral Reef Odyssey', destination: 'Andaman', price: 125000 }
-];
+const getDefaultTravelDate = () => {
+  const date = new Date();
+  date.setDate(date.getDate() + 5);
+  return date.toISOString().slice(0, 10);
+};
 
-const ALL_PACKAGES = [
-  ...CANONICAL_PACKAGES,
-  ...INITIAL_PACKAGES.filter(
-    (ip) => !CANONICAL_PACKAGES.some((cp) => cp.name.toLowerCase() === ip.name.toLowerCase())
-  )
-];
-
-const getFutureDateStr = (daysAhead) => {
-  const d = new Date();
-  d.setDate(d.getDate() + daysAhead);
-  return d.toISOString().slice(0, 10);
+const getAvailableSeats = (pkg) => {
+  const seats = Number(pkg?.availableSlots ?? pkg?.available_slots ?? 0);
+  return Number.isFinite(seats) ? Math.max(0, seats) : 0;
 };
 
 export const BookingsManagement = () => {
   const { user, role, selectedBranch } = useAuth();
+  const canDeleteBookings = [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER].includes(role);
 
-  const userBranch = (role === ROLES.FRANCHISE_OWNER || role === ROLES.BRANCH_MANAGER)
+  // If Franchise Owner or Manager, data is scoped strictly to user's assigned branch
+  const userBranch = role === ROLES.FRANCHISE_MANAGER
     ? (user?.branchName || 'Mumbai')
+    : role === ROLES.FRANCHISE_OWNER
+    ? 'All Branches'
     : selectedBranch;
 
-  const [bookings, setBookings] = useState(INITIAL_BOOKINGS);
-  const [customersList, setCustomersList] = useState([]);
-  const [activeOffers, setActiveOffers] = useState([]);
+  const [bookings, setBookings] = useState([]);
+  const [packages, setPackages] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [paymentFilter, setPaymentFilter] = useState('All');
   const [loading, setLoading] = useState(false);
-  const [actionBanner, setActionBanner] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [checkingSeatAvailability, setCheckingSeatAvailability] = useState(false);
 
   // Modals & Drawers
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isConfirmCancelOpen, setIsConfirmCancelOpen] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [isEditOpen, setIsEditOpen] = useState(false);
 
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [bookingToCancel, setBookingToCancel] = useState(null);
+  const [bookingToDelete, setBookingToDelete] = useState(null);
+  const [deletingBooking, setDeletingBooking] = useState(false);
+  const [editForm, setEditForm] = useState(null);
 
   // Create Booking Form State
   const [formError, setFormError] = useState('');
@@ -92,10 +86,10 @@ export const BookingsManagement = () => {
     customerName: '',
     customerEmail: '',
     customerPhone: '',
-    packageName: CANONICAL_PACKAGES[0].name,
-    branchId: 1,
-    branchName: 'Mumbai',
-    travelDate: getFutureDateStr(10),
+    packageId: '',
+    packageName: '',
+    branchName: userBranch === 'All Branches' ? 'Mumbai' : userBranch,
+    travelDate: getDefaultTravelDate(),
     pax: 2,
     totalAmount: CANONICAL_PACKAGES[0].price,
     status: 'Pending',
@@ -109,12 +103,12 @@ export const BookingsManagement = () => {
   const [draftChannel, setDraftChannel] = useState('EMAIL');
 
   const normalizeBooking = (b) => ({
-    id: b.booking_reference || `BK-${b.booking_id || Math.floor(1000 + Math.random() * 9000)}`,
+    id: b.booking_reference || `BK-${b.booking_id}`,
     backendId: b.booking_id,
     customerName: b.customer_name || 'Valued Customer',
-    customerId: b.customer_id || 1,
-    customerEmail: b.customer_email || 'client@travelsphere.ops',
-    customerPhone: b.customer_phone || '+91 98000 00000',
+    customerId: b.customer_id,
+    customerEmail: b.customer_email || b.customerEmail || '',
+    customerPhone: b.customer_phone || b.customerPhone || '',
     packageName: b.package_name,
     branchName: b.branch_name || (b.branch_id === 2 ? 'Pune' : 'Mumbai'),
     branchId: b.branch_id || 1,
@@ -123,40 +117,49 @@ export const BookingsManagement = () => {
     bookingDate: b.created_at ? b.created_at.slice(0, 10) : 'Today',
     pax: b.pax || 2,
     totalAmount: b.amount || 35000,
-    paymentStatus: (b.status === 'Confirmed' || b.status === 'Completed') ? 'Paid' : b.status === 'Cancelled' ? 'Refunded' : 'Pending',
+    paymentStatus: b.payment_status || b.paymentStatus || 'Pending',
     bookingStatus: b.status || 'Confirmed',
     assignedStaffName: b.assigned_staff_name || 'Travel Consultant',
     assignedStaffId: b.assigned_staff_id,
-    specialRequests: 'Standard tour logistics & airport transfers included.'
+    specialRequests: b.special_requests || b.specialRequests || ''
   });
 
   const loadBookings = async () => {
     setLoading(true);
+    setError('');
     try {
-      const [bkRes, custRes, offRes] = await Promise.all([
-        bookingsApi.getBookings(),
-        customerApi.getCustomers(),
-        offersApi.getActiveOffers()
-      ]);
-      if (bkRes && bkRes.bookings && bkRes.bookings.length > 0) {
-        setBookings(bkRes.bookings.map(normalizeBooking));
-      }
-      if (custRes && custRes.customers) {
-        setCustomersList(custRes.customers);
-      }
-      if (offRes && offRes.active_offers) {
-        setActiveOffers(offRes.active_offers);
-      }
+      const res = await bookingsApi.getBookings();
+      setBookings((res.bookings || []).map(normalizeBooking));
     } catch (err) {
-      console.warn('Using initial bookings fallback:', err.message);
+      setError(err.response?.data?.detail || 'Unable to load bookings.');
     } finally {
       setLoading(false);
     }
   };
 
+  const refreshPackages = async () => {
+    const packageRes = await packagesApi.getPackages();
+    const latestPackages = packageRes.packages || [];
+    setPackages(latestPackages);
+    return latestPackages;
+  };
+
+  const loadBookingDependencies = async () => {
+    try {
+      const [, customerRes] = await Promise.all([
+        refreshPackages(),
+        customerApi.getLiveCustomers()
+      ]);
+      setCustomers(customerRes.customers || []);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to load packages or customers.');
+    }
+  };
+
   useEffect(() => {
     loadBookings();
-  }, [userBranch, selectedBranch]);
+    loadBookingDependencies();
+  }, [userBranch]);
 
   // Backend /bookings already enforces 4-role RBAC scoping; only filter by header dropdown for Super Admin
   const branchScopedBookings = (role !== ROLES.SUPER_ADMIN || selectedBranch === 'All Branches')
@@ -180,28 +183,36 @@ export const BookingsManagement = () => {
   const confirmedCount = branchScopedBookings.filter((b) => b.bookingStatus === 'Confirmed').length;
   const pendingCount = branchScopedBookings.filter((b) => b.bookingStatus === 'Pending').length;
   const cancelledCount = branchScopedBookings.filter((b) => b.bookingStatus === 'Cancelled').length;
+  const selectedPackage = packages.find((pkg) => String(pkg.package_id || pkg.id) === String(formData.packageId));
 
   // Actions
-  const handleOpenAdd = () => {
-    setFormError('');
-    setSelectedOfferId('');
-    setOfferPreview(null);
-    const firstCust = customersList[0];
-    setFormData({
-      customerId: firstCust ? String(firstCust.customer_id) : '1',
-      customerName: firstCust ? firstCust.full_name : '',
-      customerEmail: firstCust ? firstCust.email : '',
-      customerPhone: firstCust ? (firstCust.phone || '') : '',
-      packageName: CANONICAL_PACKAGES[0].name,
-      branchId: firstCust?.branch_id || user?.branchId || 1,
-      branchName: firstCust?.branch_name || (userBranch === 'All Branches' ? 'Mumbai' : userBranch),
-      travelDate: getFutureDateStr(10),
-      pax: 2,
-      totalAmount: CANONICAL_PACKAGES[0].price,
-      status: 'Pending',
-      specialRequests: ''
-    });
-    setIsAddOpen(true);
+  const handleOpenAdd = async () => {
+    setError('');
+    setCheckingSeatAvailability(true);
+    try {
+      const latestPackages = await refreshPackages();
+      const firstBookablePackage = latestPackages.find(
+        (pkg) => pkg.status === 'Active' && getAvailableSeats(pkg) > 0
+      );
+      setFormData({
+        customerId: '',
+        customerName: '',
+        customerEmail: '',
+        customerPhone: '',
+        packageId: firstBookablePackage?.package_id || '',
+        packageName: firstBookablePackage?.name || '',
+        branchName: userBranch === 'All Branches' ? 'Mumbai' : userBranch,
+        travelDate: getDefaultTravelDate(),
+        pax: firstBookablePackage ? Math.min(2, getAvailableSeats(firstBookablePackage)) : 1,
+        totalAmount: 37000,
+        specialRequests: ''
+      });
+      setIsAddOpen(true);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to refresh package seat availability.');
+    } finally {
+      setCheckingSeatAvailability(false);
+    }
   };
 
   const handleCustomerSelect = (custIdStr) => {
@@ -256,16 +267,21 @@ export const BookingsManagement = () => {
 
   const handleSaveAdd = async (e) => {
     e.preventDefault();
-    setFormError('');
     if (!formData.customerId) {
-      setFormError('Please select a registered customer from the CRM directory.');
+      setError('Select an existing customer.');
       return;
     }
-
-    const finalPayable =
-      offerPreview && offerPreview.valid
-        ? offerPreview.finalAmount
-        : Number(formData.totalAmount) || 35000;
+    if (!formData.packageId) {
+      setError('Select an active package with available slots.');
+      return;
+    }
+    const pax = Number(formData.pax);
+    if (!selectedPackage || !Number.isInteger(pax) || pax < 1 || pax > getAvailableSeats(selectedPackage)) {
+      setError(`Choose between 1 and ${getAvailableSeats(selectedPackage)} available seats for this package.`);
+      return;
+    }
+    setError('');
+    setSubmitting(true);
 
     try {
       const travelDateFormatted = formData.travelDate && formData.travelDate.includes('-')
@@ -274,54 +290,38 @@ export const BookingsManagement = () => {
 
       const payload = {
         customerId: Number(formData.customerId),
-        customerName: formData.customerName || undefined,
+        customerName: formData.customerName,
+        packageId: formData.packageId,
         packageName: formData.packageName,
         travelDate: travelDateFormatted,
-        pax: Number(formData.pax) || 2,
-        amount: finalPayable,
-        branchId: Number(formData.branchId) || user?.branchId || 1,
-        status: formData.status || 'Pending'
+        pax,
+        branchId: user?.branchId || customers.find((c) => String(c.customer_id) === formData.customerId)?.branch_id || 1,
+        status: 'Confirmed',
+        paymentStatus: 'Pending',
+        specialRequests: formData.specialRequests
       };
 
       const created = await bookingsApi.createBooking(payload);
-      if (created) {
-        const normalized = normalizeBooking(created);
-        setBookings([normalized, ...bookings]);
-        setActionBanner({
-          type: 'success',
-          text:
-            payload.status === 'Confirmed'
-              ? `Booking ${normalized.id} created & confirmed! Automated thank-you and upcoming-trip notifications dispatched.`
-              : `Booking ${normalized.id} saved as Pending. Click the Confirm checkmark or open details to confirm & trigger notifications.`
-        });
+      setBookings((current) => [normalizeBooking(created), ...current.filter((booking) => booking.backendId !== created.booking_id)]);
+      await loadBookings();
+      setIsAddOpen(false);
+      try {
+        await refreshPackages();
+      } catch {
+        setError('Booking was created, but the latest seat availability could not be refreshed.');
       }
       setIsAddOpen(false);
     } catch (err) {
-      if (err?.response) {
-        const detail = err.response.data?.detail;
-        const msg = Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : (detail || 'Could not create booking.');
-        setFormError(msg);
-        return;
+      setError(err.response?.data?.detail || 'Unable to create the booking.');
+      if (err.response?.status === 409) {
+        try {
+          await refreshPackages();
+        } catch {
+          setError(`${err.response?.data?.detail || 'Seat availability changed.'} Could not refresh the package counts.`);
+        }
       }
-      console.error('Failed to create booking on backend:', err.message);
-      const newBooking = {
-        id: `BK-${Math.floor(1000 + Math.random() * 9000)}`,
-        customerId: Number(formData.customerId) || 1,
-        customerName: formData.customerName,
-        customerEmail: formData.customerEmail || 'customer@gmail.com',
-        customerPhone: formData.customerPhone || '+91 98000 00000',
-        packageName: formData.packageName,
-        branchName: formData.branchName,
-        bookingDate: 'Today',
-        travelDate: formData.travelDate,
-        pax: Number(formData.pax),
-        totalAmount: finalPayable,
-        paymentStatus: formData.status === 'Confirmed' ? 'Paid' : 'Pending',
-        bookingStatus: formData.status || 'Pending',
-        specialRequests: formData.specialRequests || 'Standard package inclusions.'
-      };
-      setBookings([newBooking, ...bookings]);
-      setIsAddOpen(false);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -333,28 +333,30 @@ export const BookingsManagement = () => {
     setIsDrawerOpen(true);
   };
 
+  const handleOpenViewDetails = async (b) => {
+    if (!b.backendId) {
+      handleOpenView(b);
+      return;
+    }
+    setError('');
+    try {
+      const detail = await bookingsApi.getBooking(b.backendId);
+      setSelectedBooking(normalizeBooking(detail));
+      setIsDrawerOpen(true);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to load booking details.');
+    }
+  };
+
   const handleConfirmStatus = async (bookingId) => {
     const target = bookings.find((b) => b.id === bookingId);
-    if (target?.backendId) {
-      try {
-        await bookingsApi.updateBooking(target.backendId, { status: 'Confirmed' });
-        setActionBanner({
-          type: 'success',
-          text: `Booking ${bookingId} confirmed! Thank-you notification, status alert, Super Admin alert & eligible travel reminders dispatched.`
-        });
-      } catch (e) {
-        setActionBanner({
-          type: 'error',
-          text: e?.response?.data?.detail || 'Failed to confirm booking.'
-        });
-        return;
-      }
-    }
-    setBookings((prev) =>
-      prev.map((b) => (b.id === bookingId ? { ...b, bookingStatus: 'Confirmed', paymentStatus: 'Paid' } : b))
-    );
-    if (selectedBooking?.id === bookingId) {
-      setSelectedBooking((prev) => ({ ...prev, bookingStatus: 'Confirmed', paymentStatus: 'Paid' }));
+    if (!target?.backendId) return;
+    setError('');
+    try {
+      await bookingsApi.updateBooking(target.backendId, { status: 'Confirmed' });
+      await loadBookings();
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to confirm the booking.');
     }
   };
 
@@ -365,29 +367,124 @@ export const BookingsManagement = () => {
 
   const handleConfirmCancel = async () => {
     if (!bookingToCancel) return;
-    if (bookingToCancel.backendId) {
-      try {
+    setError('');
+    try {
+      if (bookingToCancel.backendId) {
         await bookingsApi.updateBooking(bookingToCancel.backendId, { status: 'Cancelled' });
-        setActionBanner({
-          type: 'success',
-          text: `Booking ${bookingToCancel.id} cancelled and status change notification logged.`
-        });
-      } catch (e) {
-        setActionBanner({
-          type: 'error',
-          text: e?.response?.data?.detail || 'Failed to cancel booking.'
-        });
-        setIsConfirmCancelOpen(false);
-        return;
       }
+      await loadBookings();
+      setIsConfirmCancelOpen(false);
+      setBookingToCancel(null);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to cancel the booking.');
     }
-    setBookings((prev) =>
-      prev.map((b) =>
-        b.id === bookingToCancel.id ? { ...b, bookingStatus: 'Cancelled', paymentStatus: 'Refunded' } : b
-      )
-    );
-    setIsConfirmCancelOpen(false);
-    setBookingToCancel(null);
+  };
+
+  const handleDeleteBooking = async () => {
+    if (!bookingToDelete?.backendId) return;
+    setError('');
+    setDeletingBooking(true);
+    try {
+      await bookingsApi.deleteBooking(bookingToDelete.backendId);
+      if (selectedBooking?.backendId === bookingToDelete.backendId) {
+        setSelectedBooking(null);
+        setIsDrawerOpen(false);
+      }
+      setIsDeleteConfirmOpen(false);
+      setBookingToDelete(null);
+      await loadBookings();
+      try {
+        await refreshPackages();
+      } catch {
+        setError('Booking was deleted, but package availability could not be refreshed.');
+      }
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to delete the booking.');
+    } finally {
+      setDeletingBooking(false);
+    }
+  };
+
+  const handleUpdatePaymentStatus = async (paymentStatus) => {
+    if (!selectedBooking?.backendId) return;
+    setError('');
+    try {
+      await bookingsApi.updateBooking(selectedBooking.backendId, { paymentStatus });
+      await loadBookings();
+      const detail = await bookingsApi.getBooking(selectedBooking.backendId);
+      setSelectedBooking(normalizeBooking(detail));
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to update payment status.');
+    }
+  };
+
+  const handleOpenEdit = (booking) => {
+    setEditForm({
+      customerName: booking.customerName,
+      packageId: packages.find((pkg) => pkg.name === booking.packageName)?.package_id || '',
+      packageName: booking.packageName,
+      travelDate: booking.travelDate,
+      pax: booking.pax,
+      specialRequests: booking.specialRequests || ''
+    });
+    setSelectedBooking(booking);
+    setIsEditOpen(true);
+  };
+
+  const handleSaveEdit = async (event) => {
+    event.preventDefault();
+    if (!selectedBooking?.backendId || !editForm) return;
+    setError('');
+    setSubmitting(true);
+    try {
+      await bookingsApi.updateBooking(selectedBooking.backendId, {
+        customerName: editForm.customerName,
+        packageId: editForm.packageId,
+        packageName: editForm.packageName,
+        travelDate: editForm.travelDate,
+        pax: Number(editForm.pax),
+        specialRequests: editForm.specialRequests
+      });
+      await loadBookings();
+      const detail = await bookingsApi.getBooking(selectedBooking.backendId);
+      setSelectedBooking(normalizeBooking(detail));
+      setIsEditOpen(false);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to update the booking.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleComplete = async (booking) => {
+    if (!booking?.backendId) return;
+    setError('');
+    try {
+      await bookingsApi.updateBooking(booking.backendId, { status: 'Completed' });
+      await loadBookings();
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to complete the booking.');
+    }
+  };
+
+  const handleExport = () => {
+    const header = ['Booking ID', 'Customer', 'Phone', 'Package', 'Branch', 'Travel Date', 'Pax', 'Amount', 'Payment', 'Status'];
+    const rows = filteredBookings.map((b) => [
+      b.id, b.customerName, b.customerPhone, b.packageName, b.branchName,
+      b.travelDate, b.pax, b.totalAmount, b.paymentStatus, b.bookingStatus
+    ]);
+    const csv = [header, ...rows]
+      .map((row) => row.map((value) => `"${String(value ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `travelspere-bookings-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleGenerateThankYou = async () => {
@@ -440,24 +537,25 @@ export const BookingsManagement = () => {
           )
         }
         actions={
-          <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd}>
-            Create New Booking
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="secondary" size="md" icon={Download} onClick={handleExport} disabled={filteredBookings.length === 0}>
+              Export CSV
+            </Button>
+            <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd} disabled={checkingSeatAvailability}>
+              {checkingSeatAvailability ? 'Checking seats...' : 'Create New Booking'}
+            </Button>
+          </div>
         }
       />
 
-      {actionBanner && (
-        <div
-          className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2 ${
-            actionBanner.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
-          }`}
-        >
-          <span>{actionBanner.text}</span>
-          <button onClick={() => setActionBanner(null)} className="font-bold px-2">
-            ×
-          </button>
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {error}
+        </div>
+      )}
+      {loading && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">
+          Loading bookings...
         </div>
       )}
 
@@ -531,7 +629,7 @@ export const BookingsManagement = () => {
             >
               <option value="All">All Payments</option>
               <option value="Paid">Fully Paid</option>
-              <option value="Partial">Partial</option>
+              <option value="Partially Paid">Partial</option>
               <option value="Pending">Payment Pending</option>
             </select>
           </div>
@@ -582,7 +680,7 @@ export const BookingsManagement = () => {
                     <td className="py-3.5 px-4 font-bold text-slate-900">{formatCurrency(b.totalAmount)}</td>
                     <td className="py-3.5 px-4">
                       <Badge
-                        variant={b.paymentStatus === 'Paid' ? 'success' : b.paymentStatus === 'Partial' ? 'warning' : 'danger'}
+                        variant={b.paymentStatus === 'Paid' ? 'success' : b.paymentStatus === 'Partially Paid' || b.paymentStatus === 'Partial' ? 'warning' : b.paymentStatus === 'Refunded' ? 'primary' : 'danger'}
                         size="sm"
                       >
                         {b.paymentStatus}
@@ -608,7 +706,7 @@ export const BookingsManagement = () => {
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1">
                         <button
-                          onClick={() => handleOpenView(b)}
+                          onClick={() => handleOpenViewDetails(b)}
                           className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-slate-100 rounded-lg"
                           title="View Manifest & AI Messages"
                         >
@@ -625,6 +723,26 @@ export const BookingsManagement = () => {
                           </button>
                         )}
 
+                        {b.bookingStatus !== 'Cancelled' && b.bookingStatus !== 'Completed' && (
+                          <button
+                            onClick={() => handleOpenEdit(b)}
+                            className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded-lg"
+                            title="Edit Booking"
+                          >
+                            <Calendar className="w-4 h-4" />
+                          </button>
+                        )}
+
+                        {b.bookingStatus === 'Confirmed' && (
+                          <button
+                            onClick={() => handleComplete(b)}
+                            className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg"
+                            title="Mark Completed"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                          </button>
+                        )}
+
                         {b.bookingStatus !== 'Cancelled' && (
                           <button
                             onClick={() => handlePromptCancel(b)}
@@ -632,6 +750,16 @@ export const BookingsManagement = () => {
                             title="Cancel Booking"
                           >
                             <X className="w-4 h-4" />
+                          </button>
+                        )}
+                        {canDeleteBookings && b.bookingStatus === 'Pending' && (
+                          <button
+                            onClick={() => { setBookingToDelete(b); setIsDeleteConfirmOpen(true); }}
+                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                            title="Delete Pending Booking"
+                            aria-label={`Delete booking ${b.id}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         )}
                       </div>
@@ -655,36 +783,37 @@ export const BookingsManagement = () => {
             <Button variant="secondary" size="sm" onClick={() => setIsAddOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSaveAdd}>
-              {formData.status === 'Confirmed' ? 'Create & Confirm Booking' : 'Save Pending Booking'}
+            <Button variant="primary" size="sm" type="submit" form="create-booking-form" loading={submitting} disabled={loading || packages.length === 0 || customers.length === 0}>
+              Confirm Booking
             </Button>
           </>
         }
       >
-        <form onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
-          {formError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
-              {formError}
-            </div>
-          )}
-
+        <form id="create-booking-form" onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Registered Customer *</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Customer Full Name *</label>
               <select
+                required
                 value={formData.customerId}
-                onChange={(e) => handleCustomerSelect(e.target.value)}
+                onChange={(e) => {
+                  const customer = customers.find((c) => String(c.customer_id) === e.target.value);
+                  setFormData({
+                    ...formData,
+                    customerId: e.target.value,
+                    customerName: customer?.full_name || '',
+                    customerEmail: customer?.email || '',
+                    customerPhone: customer?.phone || ''
+                  });
+                }}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
               >
-                {customersList.length === 0 ? (
-                  <option value="1">Customer #1: Default Traveler</option>
-                ) : (
-                  customersList.map((c) => (
-                    <option key={c.customer_id} value={String(c.customer_id)}>
-                      #{c.customer_id} — {c.full_name} ({c.branch_name || c.city || 'Branch'})
-                    </option>
-                  ))
-                )}
+                <option value="">Select customer</option>
+                {customers.map((customer) => (
+                  <option key={customer.customer_id} value={customer.customer_id}>
+                    {customer.full_name}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -703,16 +832,33 @@ export const BookingsManagement = () => {
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Select Tour Package *</label>
             <select
-              value={formData.packageName}
-              onChange={(e) => handlePackageChange(e.target.value)}
+              required
+              value={formData.packageId}
+              onChange={(e) => {
+                const pkg = packages.find((item) => String(item.package_id || item.id) === e.target.value);
+                setFormData({
+                  ...formData,
+                  packageId: e.target.value,
+                  packageName: pkg?.name || '',
+                  pax: pkg ? Math.min(Number(formData.pax) || 1, Math.max(1, getAvailableSeats(pkg))) : 1
+                });
+              }}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
             >
-              {ALL_PACKAGES.map((pkg) => (
-                <option key={pkg.id + pkg.name} value={pkg.name}>
-                  {pkg.name} ({pkg.destination}) - {formatCurrency(pkg.price)}
+              <option value="">Select package</option>
+              {packages.map((pkg) => (
+                <option key={pkg.package_id || pkg.id} value={pkg.package_id || pkg.id} disabled={pkg.status !== 'Active' || Number(pkg.availableSlots ?? pkg.available_slots ?? 0) <= 0}>
+                  {pkg.name} ({pkg.destination || pkg.destinations}) - {formatCurrency(pkg.price ?? pkg.base_price)} • {pkg.availableSlots ?? pkg.available_slots ?? 0} left
                 </option>
               ))}
             </select>
+            {selectedPackage && (
+              <p className="mt-1.5 text-xs text-slate-500" role="status">
+                {getAvailableSeats(selectedPackage) > 0
+                  ? `${getAvailableSeats(selectedPackage)} seats currently available. Passenger count is limited to this amount.`
+                  : 'No seats are currently available for this package.'}
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -720,7 +866,7 @@ export const BookingsManagement = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Travel Date *</label>
               <input
                 type="date"
-                required
+                min={new Date().toISOString().slice(0, 10)}
                 value={formData.travelDate}
                 onChange={(e) => setFormData({ ...formData, travelDate: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
@@ -747,9 +893,16 @@ export const BookingsManagement = () => {
               <input
                 type="number"
                 min="1"
-                max="20"
+                max={selectedPackage ? getAvailableSeats(selectedPackage) : 0}
+                disabled={!selectedPackage || getAvailableSeats(selectedPackage) === 0}
                 value={formData.pax}
-                onChange={(e) => setFormData({ ...formData, pax: e.target.value })}
+                onChange={(e) => {
+                  const requestedPax = Math.max(1, Number(e.target.value) || 1);
+                  setFormData({
+                    ...formData,
+                    pax: Math.min(requestedPax, getAvailableSeats(selectedPackage))
+                  });
+                }}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
               />
             </div>
@@ -757,11 +910,9 @@ export const BookingsManagement = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Base Amount (₹)</label>
               <input
                 type="number"
-                value={formData.totalAmount}
-                onChange={(e) => {
-                  setOfferPreview(null);
-                  setFormData({ ...formData, totalAmount: e.target.value });
-                }}
+                min="0"
+                readOnly
+                value={Number(selectedPackage?.price ?? selectedPackage?.base_price ?? 0) * Number(formData.pax || 0)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
               />
             </div>
@@ -820,6 +971,60 @@ export const BookingsManagement = () => {
         </form>
       </Modal>
 
+      <Modal
+        isOpen={isEditOpen}
+        onClose={() => setIsEditOpen(false)}
+        title={`Edit Booking ${selectedBooking?.id || ''}`}
+        subtitle="Update reservation details. Package changes are validated against live seat availability."
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setIsEditOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" type="submit" form="edit-booking-form" loading={submitting}>Save Changes</Button>
+          </>
+        }
+      >
+        {editForm && (
+          <form id="edit-booking-form" onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Customer Name</label>
+              <input required value={editForm.customerName} onChange={(e) => setEditForm({ ...editForm, customerName: e.target.value })} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Tour Package</label>
+              <select required value={editForm.packageId} onChange={(e) => {
+                const pkg = packages.find((item) => String(item.package_id || item.id) === e.target.value);
+                setEditForm({
+                  ...editForm,
+                  packageId: e.target.value,
+                  packageName: pkg?.name || '',
+                  pax: pkg ? Math.min(Number(editForm.pax) || 1, getAvailableSeats(pkg)) : 1
+                });
+              }} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl">
+                {packages.map((pkg) => (
+                  <option key={pkg.package_id || pkg.id} value={pkg.package_id || pkg.id} disabled={pkg.status !== 'Active'}>
+                    {pkg.name} • {getAvailableSeats(pkg)} seats
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Travel Date</label>
+                <input required type="date" min={new Date().toISOString().slice(0, 10)} value={editForm.travelDate} onChange={(e) => setEditForm({ ...editForm, travelDate: e.target.value })} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Passengers</label>
+                <input required type="number" min="1" value={editForm.pax} onChange={(e) => setEditForm({ ...editForm, pax: Number(e.target.value) })} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Special Requests</label>
+              <textarea rows={3} value={editForm.specialRequests} onChange={(e) => setEditForm({ ...editForm, specialRequests: e.target.value })} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" />
+            </div>
+          </form>
+        )}
+      </Modal>
+
       {/* Booking Details Drawer */}
       <Drawer
         isOpen={isDrawerOpen}
@@ -854,6 +1059,27 @@ export const BookingsManagement = () => {
             <div className="space-y-2.5">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">Passenger & Booking Info</h4>
               <div className="p-3.5 rounded-xl border border-slate-100 bg-white space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Booking Reference:</span>
+                  <span className="font-semibold text-slate-800">{selectedBooking.id}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Database ID:</span>
+                  <span className="font-semibold text-slate-800">{selectedBooking.backendId}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-slate-500">Payment Status:</span>
+                  <select
+                    value={selectedBooking.paymentStatus}
+                    onChange={(e) => handleUpdatePaymentStatus(e.target.value)}
+                    className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2 py-1"
+                  >
+                    <option>Pending</option>
+                    <option>Paid</option>
+                    <option>Partially Paid</option>
+                    <option>Refunded</option>
+                  </select>
+                </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Customer Name:</span>
                   <span className="font-semibold text-slate-800">{selectedBooking.customerName}</span>
@@ -1007,6 +1233,16 @@ export const BookingsManagement = () => {
         confirmVariant="danger"
         confirmText="Cancel Reservation"
       />
+      {canDeleteBookings && <ConfirmDialog
+        isOpen={isDeleteConfirmOpen}
+        onClose={() => { if (!deletingBooking) { setIsDeleteConfirmOpen(false); setBookingToDelete(null); } }}
+        onConfirm={handleDeleteBooking}
+        title="Delete Pending Booking"
+        message={`Permanently delete pending booking ${bookingToDelete?.id} for ${bookingToDelete?.customerName}? Bookings with payments, invoices, itinerary snapshots, or audit history cannot be deleted.`}
+        confirmVariant="danger"
+        confirmText="Delete Booking"
+        loading={deletingBooking}
+      />}
     </div>
   );
 };

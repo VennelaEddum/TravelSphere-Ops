@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Palmtree,
   Plus,
@@ -14,7 +14,8 @@ import {
   CheckCircle2,
   AlertCircle,
   MapPin,
-  Sparkles
+  Sparkles,
+  Trash2
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -24,22 +25,181 @@ import { Modal } from '../../components/common/Modal';
 import { Drawer } from '../../components/common/Drawer';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { EmptyState } from '../../components/common/EmptyState';
-import { INITIAL_PACKAGES } from '../../mock/packageData';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { packagesApi } from '../../api/customerMarketingApi';
+import { useAuth } from '../../context/AuthContext';
+import { ROLES } from '../../utils/rolePermissions';
+
+const HAMPI_IMAGE_CREDIT_URL = 'https://commons.wikimedia.org/wiki/File:Wide_angle_of_Galigopuram_of_Virupaksha_Temple,_Hampi_(04)_(cropped).jpg';
+
+const getGalleryImageUrls = (value) => {
+  const entries = Array.isArray(value) ? value : String(value || '').split(/\r?\n/);
+  return entries.map((entry) => String(entry).trim()).filter(Boolean);
+};
+
+const isValidImageUrl = (value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+};
+
+const PackageImage = ({ src, alt, className = '' }) => {
+  const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => setUnavailable(false), [src]);
+  if (!src || unavailable) {
+    return (
+      <div className={`${className} flex items-center justify-center bg-slate-100 text-xs text-slate-500`} role="img" aria-label={`${alt}: image unavailable`}>
+        Image unavailable
+      </div>
+    );
+  }
+  return <img src={src} alt={alt} loading="lazy" decoding="async" className={className} onError={() => setUnavailable(true)} />;
+};
+
+const PackageImageFields = ({ formData, setFormData }) => {
+  const galleryImages = getGalleryImageUrls(formData.galleryImages);
+  return (
+    <div className="space-y-3">
+      <div>
+        <label className="block text-xs font-semibold text-slate-700 mb-1">Primary Image URL (HTTPS)</label>
+        <input
+          type="url"
+          value={formData.image || ''}
+          onChange={(event) => setFormData({ ...formData, image: event.target.value })}
+          placeholder="https://example.com/package-image.jpg"
+          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+        />
+        <PackageImage src={formData.image} alt={`${formData.name || 'Package'} primary preview`} className="mt-2 h-32 w-full rounded-xl object-contain" />
+      </div>
+      <div>
+        <label className="block text-xs font-semibold text-slate-700 mb-1">Gallery Image URLs (one HTTPS URL per line, up to 12)</label>
+        <textarea
+          rows={3}
+          value={Array.isArray(formData.galleryImages) ? formData.galleryImages.join('\n') : formData.galleryImages || ''}
+          onChange={(event) => setFormData({ ...formData, galleryImages: event.target.value })}
+          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+        />
+        {galleryImages.length > 0 && (
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {galleryImages.map((url, index) => (
+              <PackageImage key={`${url}-${index}`} src={url} alt={`${formData.name || 'Package'} gallery preview ${index + 1}`} className="h-20 w-full rounded-lg object-cover" />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const PackagePolicyFields = ({ formData, setFormData }) => (
+  <>
+    <div className="grid grid-cols-2 gap-3">
+      {[
+        ['minimumGroupSize', 'Minimum Group Size'],
+        ['maximumGroupSize', 'Maximum Group Size']
+      ].map(([field, label]) => (
+        <div key={field}>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">{label}</label>
+          <input
+            type="number"
+            min="1"
+            required
+            value={formData[field]}
+            onChange={(event) => setFormData({ ...formData, [field]: event.target.value })}
+            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+          />
+        </div>
+      ))}
+    </div>
+    <div className="grid grid-cols-2 gap-3">
+      {[
+        ['accommodationCategory', 'Accommodation Category'],
+        ['mealPlan', 'Meal Plan'],
+        ['transportationDetails', 'Transportation Details']
+      ].map(([field, label]) => (
+        <div key={field}>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">{label}</label>
+          <input
+            type="text"
+            value={formData[field] || ''}
+            onChange={(event) => setFormData({ ...formData, [field]: event.target.value })}
+            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+          />
+        </div>
+      ))}
+    </div>
+    <div className="grid grid-cols-2 gap-3">
+      {[
+        ['exclusions', 'Exclusions (one per line)'],
+        ['termsConditions', 'Terms & Conditions'],
+        ['cancellationPolicy', 'Cancellation Policy']
+      ].map(([field, label]) => (
+        <div key={field}>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">{label}</label>
+          <textarea
+            rows={3}
+            value={Array.isArray(formData[field]) ? formData[field].join('\n') : formData[field] || ''}
+            onChange={(event) => setFormData({ ...formData, [field]: event.target.value })}
+            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+          />
+        </div>
+      ))}
+    </div>
+  </>
+);
+
+const getDefaultDepartureDate = () => {
+  const date = new Date();
+  date.setDate(date.getDate() + 30);
+  return date.toISOString().slice(0, 10);
+};
 
 export const TourPackages = () => {
-  const [packages, setPackages] = useState(INITIAL_PACKAGES);
+  const { role } = useAuth();
+  const canManagePackages = role !== ROLES.STAFF;
+  const [packages, setPackages] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
+  const packageCategories = [...new Set([
+    'Beach & Leisure',
+    'Nature & Wellness',
+    'Adventure & Mountains',
+    'Culture & Heritage',
+    'Romance & Scenic',
+    'Island Adventure',
+    'Wildlife & Safaris',
+    'Pilgrimage & Spiritual',
+    'Adventure & Trekking',
+    'Island & Beach',
+    'Wellness & Ayurveda',
+    'Mountains & Nature',
+    'City & Culinary',
+    'International Escapes',
+    ...packages.map((pkg) => pkg.category).filter(Boolean)
+  ])];
+  const destinationOptions = [
+    'Goa', 'Kerala', 'Himachal Pradesh', 'Kashmir', 'Rajasthan',
+    'Andaman Islands', 'Delhi - Agra - Jaipur', 'Ranthambore',
+    'Varanasi', 'Ladakh', 'Hampi', 'Lakshadweep', 'Rishikesh',
+    'Sikkim & Darjeeling', 'Mumbai', 'Nepal'
+  ];
 
   // Modals & Drawer
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [isDeletingPackage, setIsDeletingPackage] = useState(false);
 
   const [selectedPackage, setSelectedPackage] = useState(null);
   const [actionPackage, setActionPackage] = useState(null);
+  const [packageToDelete, setPackageToDelete] = useState(null);
 
   // Form state
   const [formData, setFormData] = useState({
@@ -50,10 +210,66 @@ export const TourPackages = () => {
     duration: '5 Days / 4 Nights',
     price: 25000,
     totalSlots: 30,
-    nextDeparture: '01 Dec 2026',
+    nextDeparture: getDefaultDepartureDate(),
     image: '',
-    description: ''
+    galleryImages: [],
+    description: '',
+    highlights: [],
+    inclusions: [],
+    exclusions: [],
+    termsConditions: '',
+    cancellationPolicy: '',
+    accommodationCategory: '',
+    mealPlan: '',
+    transportationDetails: '',
+    minimumGroupSize: 1,
+    maximumGroupSize: 100
   });
+
+  const normalizePackage = (pkg) => ({
+    id: pkg.package_id || pkg.id,
+    code: pkg.code || pkg.package_id || '',
+    name: pkg.name || '',
+    destination: pkg.destination || pkg.destinations || '',
+    category: pkg.category || 'General',
+    duration: pkg.duration || '5 Days / 4 Nights',
+    price: Number(pkg.price ?? pkg.base_price ?? 0),
+    totalSlots: Number(pkg.totalSlots ?? pkg.total_slots ?? 0),
+    bookedSlots: Number(pkg.bookedSlots ?? pkg.booked_slots ?? 0),
+    availableSlots: Number(pkg.availableSlots ?? pkg.available_slots ?? 0),
+    status: pkg.status || (pkg.is_active ? 'Active' : 'Seasonal'),
+    nextDeparture: pkg.nextDeparture || pkg.next_departure || 'To be announced',
+    image: pkg.image || '',
+    galleryImages: Array.isArray(pkg.galleryImages) ? pkg.galleryImages : [],
+    description: pkg.description || '',
+    highlights: Array.isArray(pkg.highlights) ? pkg.highlights : [],
+    inclusions: Array.isArray(pkg.inclusions) ? pkg.inclusions : [],
+    exclusions: Array.isArray(pkg.exclusions) ? pkg.exclusions : [],
+    termsConditions: pkg.termsConditions || pkg.terms_conditions || '',
+    cancellationPolicy: pkg.cancellationPolicy || pkg.cancellation_policy || '',
+    accommodationCategory: pkg.accommodationCategory || pkg.accommodation_category || '',
+    mealPlan: pkg.mealPlan || pkg.meal_plan || '',
+    transportationDetails: pkg.transportationDetails || pkg.transportation_details || '',
+    minimumGroupSize: Number(pkg.minimumGroupSize ?? pkg.minimum_group_size ?? 1),
+    maximumGroupSize: Number(pkg.maximumGroupSize ?? pkg.maximum_group_size ?? 100)
+  });
+
+  const loadPackages = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await packagesApi.getPackages();
+      setPackages((response.packages || []).map(normalizePackage));
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to load tour packages.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPackages();
+  }, []);
 
   // Filtered packages
   const filteredPackages = packages.filter((pkg) => {
@@ -68,6 +284,13 @@ export const TourPackages = () => {
   const totalPackages = packages.length;
   const activePackages = packages.filter((p) => p.status === 'Active').length;
   const availableSeats = packages.reduce((acc, p) => acc + p.availableSlots, 0);
+  const upcomingDepartures = packages.filter((pkg) => {
+    const departure = new Date(pkg.nextDeparture);
+    const now = new Date();
+    const inThirtyDays = new Date();
+    inThirtyDays.setDate(now.getDate() + 30);
+    return !Number.isNaN(departure.getTime()) && departure >= now && departure <= inThirtyDays;
+  }).length;
 
   // Handlers
   const handleOpenAdd = () => {
@@ -79,38 +302,72 @@ export const TourPackages = () => {
       duration: '5 Days / 4 Nights',
       price: 28000,
       totalSlots: 30,
-      nextDeparture: '10 Dec 2026',
-      image: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=600&auto=format&fit=crop&q=80',
-      description: 'Exclusive regional guided itinerary with deluxe hotel stays and sightseeing.'
+      nextDeparture: getDefaultDepartureDate(),
+      image: '',
+      galleryImages: [],
+      description: 'Exclusive regional guided itinerary with deluxe hotel stays and sightseeing.',
+      highlights: [],
+      inclusions: [],
+      exclusions: [],
+      termsConditions: '',
+      cancellationPolicy: '',
+      accommodationCategory: '',
+      mealPlan: '',
+      transportationDetails: '',
+      minimumGroupSize: 1,
+      maximumGroupSize: 100
     });
     setIsAddOpen(true);
   };
 
-  const handleSaveAdd = (e) => {
+  const handleSaveAdd = async (e) => {
     e.preventDefault();
     if (!formData.name || !formData.destination) return;
-
-    const newPkg = {
-      id: Date.now(),
-      code: formData.code,
-      name: formData.name,
-      destination: formData.destination,
-      category: formData.category,
-      duration: formData.duration,
-      price: Number(formData.price),
-      totalSlots: Number(formData.totalSlots),
-      bookedSlots: 0,
-      availableSlots: Number(formData.totalSlots),
-      status: 'Active',
-      nextDeparture: formData.nextDeparture,
-      image: formData.image || 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=600&auto=format&fit=crop&q=80',
-      description: formData.description,
-      highlights: ['Guided City Tour', 'Deluxe Accommodations', 'Private Transfers', 'Breakfast Buffet'],
-      inclusions: ['4-Star Hotels', 'Daily Breakfast', 'Sightseeing Coach', 'Tour Coordinator']
-    };
-
-    setPackages([newPkg, ...packages]);
-    setIsAddOpen(false);
+    setError('');
+    if (Number(formData.minimumGroupSize) > Number(formData.maximumGroupSize)) {
+      setError('Minimum group size cannot exceed maximum group size.');
+      return;
+    }
+    const galleryImages = getGalleryImageUrls(formData.galleryImages);
+    if ((formData.image && !isValidImageUrl(formData.image.trim())) || galleryImages.some((url) => !isValidImageUrl(url))) {
+      setError('Package images must be valid HTTPS URLs.');
+      return;
+    }
+    if (galleryImages.length > 12) {
+      setError('A package can have at most 12 gallery images.');
+      return;
+    }
+    try {
+      await packagesApi.createPackage({
+        name: formData.name,
+        code: formData.code,
+        destination: formData.destination,
+        category: formData.category,
+        duration: formData.duration,
+        price: Number(formData.price),
+        totalSlots: Number(formData.totalSlots),
+        bookedSlots: 0,
+        status: 'Active',
+        nextDeparture: formData.nextDeparture,
+        image: formData.image.trim() || null,
+        galleryImages,
+        description: formData.description,
+        highlights: String(formData.highlights || '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        inclusions: String(formData.inclusions || '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        exclusions: String(formData.exclusions || '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        termsConditions: formData.termsConditions,
+        cancellationPolicy: formData.cancellationPolicy,
+        accommodationCategory: formData.accommodationCategory,
+        mealPlan: formData.mealPlan,
+        transportationDetails: formData.transportationDetails,
+        minimumGroupSize: Number(formData.minimumGroupSize),
+        maximumGroupSize: Number(formData.maximumGroupSize)
+      });
+      await loadPackages();
+      setIsAddOpen(false);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to create the package.');
+    }
   };
 
   const handleOpenEdit = (pkg) => {
@@ -119,12 +376,52 @@ export const TourPackages = () => {
     setIsEditOpen(true);
   };
 
-  const handleSaveEdit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault();
-    setPackages(
-      packages.map((p) => (p.id === selectedPackage.id ? { ...p, ...formData } : p))
-    );
-    setIsEditOpen(false);
+    setError('');
+    if (Number(formData.minimumGroupSize) > Number(formData.maximumGroupSize)) {
+      setError('Minimum group size cannot exceed maximum group size.');
+      return;
+    }
+    const galleryImages = getGalleryImageUrls(formData.galleryImages);
+    if ((formData.image && !isValidImageUrl(formData.image.trim())) || galleryImages.some((url) => !isValidImageUrl(url))) {
+      setError('Package images must be valid HTTPS URLs.');
+      return;
+    }
+    if (galleryImages.length > 12) {
+      setError('A package can have at most 12 gallery images.');
+      return;
+    }
+    try {
+      await packagesApi.updatePackage(selectedPackage.id, {
+        name: formData.name,
+        code: formData.code,
+        destination: formData.destination,
+        category: formData.category,
+        duration: formData.duration,
+        price: Number(formData.price),
+        totalSlots: Number(formData.totalSlots),
+        status: formData.status,
+        nextDeparture: formData.nextDeparture,
+        image: formData.image.trim() || null,
+        galleryImages,
+        description: formData.description,
+        highlights: Array.isArray(formData.highlights) ? formData.highlights : String(formData.highlights || '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        inclusions: Array.isArray(formData.inclusions) ? formData.inclusions : String(formData.inclusions || '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        exclusions: Array.isArray(formData.exclusions) ? formData.exclusions : String(formData.exclusions || '').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        termsConditions: formData.termsConditions,
+        cancellationPolicy: formData.cancellationPolicy,
+        accommodationCategory: formData.accommodationCategory,
+        mealPlan: formData.mealPlan,
+        transportationDetails: formData.transportationDetails,
+        minimumGroupSize: Number(formData.minimumGroupSize),
+        maximumGroupSize: Number(formData.maximumGroupSize)
+      });
+      await loadPackages();
+      setIsEditOpen(false);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to update the package.');
+    }
   };
 
   const handleOpenView = (pkg) => {
@@ -137,17 +434,41 @@ export const TourPackages = () => {
     setIsConfirmOpen(true);
   };
 
-  const confirmToggleStatus = () => {
+  const confirmToggleStatus = async () => {
     if (!actionPackage) return;
-    setPackages(
-      packages.map((p) =>
-        p.id === actionPackage.id
-          ? { ...p, status: p.status === 'Active' ? 'Seasonal' : 'Active' }
-          : p
-      )
-    );
-    setIsConfirmOpen(false);
-    setActionPackage(null);
+    setError('');
+    try {
+      await packagesApi.setPackageStatus(
+        actionPackage.id,
+        actionPackage.status === 'Active' ? 'Seasonal' : 'Active'
+      );
+      await loadPackages();
+      setIsConfirmOpen(false);
+      setActionPackage(null);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to change package status.');
+      setIsConfirmOpen(false);
+    }
+  };
+
+  const confirmDeletePackage = async () => {
+    if (!packageToDelete) return;
+    setError('');
+    setIsDeletingPackage(true);
+    try {
+      await packagesApi.deletePackage(packageToDelete.id);
+      await loadPackages();
+      if (selectedPackage?.id === packageToDelete.id) {
+        setSelectedPackage(null);
+        setIsDrawerOpen(false);
+      }
+      setIsDeleteConfirmOpen(false);
+      setPackageToDelete(null);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to delete the package.');
+    } finally {
+      setIsDeletingPackage(false);
+    }
   };
 
   return (
@@ -159,12 +480,23 @@ export const TourPackages = () => {
           { label: 'Overview', href: '/dashboard' },
           { label: 'Tour Packages' }
         ]}
-        actions={
+        actions={canManagePackages && (
           <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd}>
             Create New Package
           </Button>
-        }
+        )}
       />
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {typeof error === 'string' ? error : 'An unexpected error occurred.'}
+        </div>
+      )}
+      {loading && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">
+          Loading tour packages...
+        </div>
+      )}
 
       {/* Top 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -194,7 +526,7 @@ export const TourPackages = () => {
 
         <MetricCard
           title="Upcoming Departures"
-          value="42 Groups"
+          value={`${formatNumber(upcomingDepartures)} Packages`}
           subtext="Next 30 days schedule"
           icon={Calendar}
           variant="navy"
@@ -222,12 +554,7 @@ export const TourPackages = () => {
             className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500 w-full sm:w-auto"
           >
             <option value="All">All Categories</option>
-            <option value="Beach & Leisure">Beach & Leisure</option>
-            <option value="Nature & Wellness">Nature & Wellness</option>
-            <option value="Adventure & Mountains">Adventure & Mountains</option>
-            <option value="Culture & Heritage">Culture & Heritage</option>
-            <option value="Romance & Scenic">Romance & Scenic</option>
-            <option value="Island Adventure">Island Adventure</option>
+            {packageCategories.map((category) => <option key={category} value={category}>{category}</option>)}
           </select>
         </div>
       </div>
@@ -255,11 +582,22 @@ export const TourPackages = () => {
               >
                 {/* Image & Badges */}
                 <div className="relative h-48 w-full overflow-hidden bg-slate-100">
-                  <img
+                  <PackageImage
                     src={pkg.image}
                     alt={pkg.name}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                   />
+                  {pkg.image.includes('Virupaksha_Temple') && (
+                    <a
+                      href={HAMPI_IMAGE_CREDIT_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="absolute bottom-2 left-2 rounded bg-white/90 px-1.5 py-1 text-[9px] text-slate-700"
+                      title="Photo by iMahesh, licensed under CC BY-SA 4.0"
+                    >
+                      Photo: iMahesh / CC BY-SA 4.0
+                    </a>
+                  )}
                   <div className="absolute top-3 left-3 flex gap-2">
                     <Badge variant="navy" size="sm" className="bg-navy-950/80 backdrop-blur-xs text-white">
                       {pkg.destination}
@@ -335,26 +673,41 @@ export const TourPackages = () => {
                       Details
                     </Button>
 
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={Edit}
-                      onClick={() => handleOpenEdit(pkg)}
-                    >
-                      Edit
-                    </Button>
+                    {canManagePackages && (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={Edit}
+                          onClick={() => handleOpenEdit(pkg)}
+                        >
+                          Edit
+                        </Button>
 
-                    <button
-                      onClick={() => handleToggleStatus(pkg)}
-                      className={`p-2 rounded-lg text-xs font-medium border ${
-                        pkg.status === 'Active'
-                          ? 'border-slate-200 text-slate-600 hover:text-rose-600 hover:bg-rose-50'
-                          : 'border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
-                      }`}
-                      title={pkg.status === 'Active' ? 'Set as Seasonal' : 'Activate Package'}
-                    >
-                      <Power className="w-4 h-4" />
-                    </button>
+                        <button
+                          onClick={() => handleToggleStatus(pkg)}
+                          className={`p-2 rounded-lg text-xs font-medium border ${
+                            pkg.status === 'Active'
+                              ? 'border-slate-200 text-slate-600 hover:text-rose-600 hover:bg-rose-50'
+                              : 'border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                          }`}
+                          title={pkg.status === 'Active' ? 'Set as Seasonal' : 'Activate Package'}
+                        >
+                          <Power className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => {
+                            setPackageToDelete(pkg);
+                            setIsDeleteConfirmOpen(true);
+                          }}
+                          className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200"
+                          title="Delete package"
+                          aria-label={`Delete ${pkg.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -364,7 +717,7 @@ export const TourPackages = () => {
       )}
 
       {/* Add Package Modal */}
-      <Modal
+      {canManagePackages && <Modal
         isOpen={isAddOpen}
         onClose={() => setIsAddOpen(false)}
         title="Add New Tour Package"
@@ -374,13 +727,13 @@ export const TourPackages = () => {
             <Button variant="secondary" size="sm" onClick={() => setIsAddOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSaveAdd}>
+            <Button variant="primary" size="sm" type="submit" form="add-tour-package-form">
               Save Package
             </Button>
           </>
         }
       >
-        <form onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
+        <form id="add-tour-package-form" onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Package Title *</label>
             <input
@@ -393,6 +746,17 @@ export const TourPackages = () => {
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Package Code</label>
+            <input
+              type="text"
+              required
+              value={formData.code}
+              onChange={(e) => setFormData({ ...formData, code: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Destination *</label>
@@ -401,24 +765,27 @@ export const TourPackages = () => {
                 required
                 value={formData.destination}
                 onChange={(e) => setFormData({ ...formData, destination: e.target.value })}
+                list="tour-package-destinations"
                 placeholder="e.g. Kashmir"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
+              <datalist id="tour-package-destinations">
+                {destinationOptions.map((destination) => <option key={destination} value={destination} />)}
+              </datalist>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-              <select
+              <input
+                type="text"
                 value={formData.category}
                 onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                list="tour-package-categories"
+                placeholder="e.g. Wildlife & Safaris"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
-              >
-                <option value="Beach & Leisure">Beach & Leisure</option>
-                <option value="Nature & Wellness">Nature & Wellness</option>
-                <option value="Adventure & Mountains">Adventure & Mountains</option>
-                <option value="Culture & Heritage">Culture & Heritage</option>
-                <option value="Romance & Scenic">Romance & Scenic</option>
-                <option value="Island Adventure">Island Adventure</option>
-              </select>
+              />
+              <datalist id="tour-package-categories">
+                {packageCategories.map((category) => <option key={category} value={category} />)}
+              </datalist>
             </div>
           </div>
 
@@ -437,6 +804,8 @@ export const TourPackages = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Price (₹)</label>
               <input
                 type="number"
+                min="0"
+                step="0.01"
                 value={formData.price}
                 onChange={(e) => setFormData({ ...formData, price: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
@@ -446,6 +815,7 @@ export const TourPackages = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Total Slots</label>
               <input
                 type="number"
+                min="0"
                 value={formData.totalSlots}
                 onChange={(e) => setFormData({ ...formData, totalSlots: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
@@ -453,13 +823,14 @@ export const TourPackages = () => {
             </div>
           </div>
 
+          <PackageImageFields formData={formData} setFormData={setFormData} />
+
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Image URL (Unsplash)</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Next Departure</label>
             <input
-              type="url"
-              value={formData.image}
-              onChange={(e) => setFormData({ ...formData, image: e.target.value })}
-              placeholder="https://images.unsplash.com/..."
+              type="date"
+              value={formData.nextDeparture}
+              onChange={(e) => setFormData({ ...formData, nextDeparture: e.target.value })}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
             />
           </div>
@@ -473,11 +844,32 @@ export const TourPackages = () => {
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Highlights (one per line)</label>
+              <textarea
+                rows={3}
+                value={Array.isArray(formData.highlights) ? formData.highlights.join('\n') : formData.highlights}
+                onChange={(e) => setFormData({ ...formData, highlights: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Inclusions (one per line)</label>
+              <textarea
+                rows={3}
+                value={Array.isArray(formData.inclusions) ? formData.inclusions.join('\n') : formData.inclusions}
+                onChange={(e) => setFormData({ ...formData, inclusions: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+          <PackagePolicyFields formData={formData} setFormData={setFormData} />
         </form>
-      </Modal>
+      </Modal>}
 
       {/* Edit Package Modal */}
-      <Modal
+      {canManagePackages && <Modal
         isOpen={isEditOpen}
         onClose={() => setIsEditOpen(false)}
         title={`Edit ${selectedPackage?.name}`}
@@ -487,13 +879,13 @@ export const TourPackages = () => {
             <Button variant="secondary" size="sm" onClick={() => setIsEditOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSaveEdit}>
+            <Button variant="primary" size="sm" type="submit" form="edit-tour-package-form">
               Update Package
             </Button>
           </>
         }
       >
-        <form onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
+        <form id="edit-tour-package-form" onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Package Title</label>
             <input
@@ -504,11 +896,55 @@ export const TourPackages = () => {
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Package Code</label>
+            <input
+              type="text"
+              value={formData.code}
+              onChange={(e) => setFormData({ ...formData, code: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Destination</label>
+              <input
+                type="text"
+                required
+                value={formData.destination}
+                onChange={(e) => setFormData({ ...formData, destination: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+              <input
+                type="text"
+                list="tour-package-categories"
+                value={formData.category}
+                onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Duration</label>
+              <input
+                type="text"
+                value={formData.duration}
+                onChange={(e) => setFormData({ ...formData, duration: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Price (₹)</label>
               <input
                 type="number"
+                min="0"
+                step="0.01"
                 value={formData.price}
                 onChange={(e) => setFormData({ ...formData, price: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
@@ -518,14 +954,55 @@ export const TourPackages = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Total Slots</label>
               <input
                 type="number"
+                min={selectedPackage?.bookedSlots || 0}
                 value={formData.totalSlots}
                 onChange={(e) => setFormData({ ...formData, totalSlots: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
               />
             </div>
           </div>
+          <PackageImageFields formData={formData} setFormData={setFormData} />
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Next Departure</label>
+            <input
+              type="date"
+              value={formData.nextDeparture}
+              onChange={(e) => setFormData({ ...formData, nextDeparture: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+            <textarea
+              rows={3}
+              value={formData.description}
+              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Highlights (one per line)</label>
+              <textarea
+                rows={3}
+                value={Array.isArray(formData.highlights) ? formData.highlights.join('\n') : formData.highlights}
+                onChange={(e) => setFormData({ ...formData, highlights: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Inclusions (one per line)</label>
+              <textarea
+                rows={3}
+                value={Array.isArray(formData.inclusions) ? formData.inclusions.join('\n') : formData.inclusions}
+                onChange={(e) => setFormData({ ...formData, inclusions: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+          <PackagePolicyFields formData={formData} setFormData={setFormData} />
         </form>
-      </Modal>
+      </Modal>}
 
       {/* Package Details Drawer */}
       <Drawer
@@ -536,11 +1013,33 @@ export const TourPackages = () => {
       >
         {selectedPackage && (
           <div className="space-y-6 text-xs sm:text-sm">
-            <img
+            <PackageImage
               src={selectedPackage.image}
               alt={selectedPackage.name}
               className="w-full h-48 object-cover rounded-2xl shadow-sm"
             />
+            {selectedPackage.image.includes('Virupaksha_Temple') && (
+              <a
+                href={HAMPI_IMAGE_CREDIT_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-slate-500 underline"
+              >
+                Photo by iMahesh, licensed under CC BY-SA 4.0 (Wikimedia Commons)
+              </a>
+            )}
+            {selectedPackage.galleryImages.length > 0 && (
+              <div className="grid grid-cols-2 gap-3">
+                {selectedPackage.galleryImages.map((url, index) => (
+                  <PackageImage
+                    key={`${url}-${index}`}
+                    src={url}
+                    alt={`${selectedPackage.name} gallery image ${index + 1}`}
+                    className="h-32 w-full rounded-xl object-cover"
+                  />
+                ))}
+              </div>
+            )}
 
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
               <div>
@@ -585,12 +1084,35 @@ export const TourPackages = () => {
                 </div>
               </div>
             )}
+            {selectedPackage.exclusions?.length > 0 && (
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">Exclusions</h4>
+                <div className="space-y-1 text-slate-700">
+                  {selectedPackage.exclusions.map((item, index) => <p key={index}>{item}</p>)}
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3 text-slate-700">
+              {[
+                ['Accommodation', selectedPackage.accommodationCategory],
+                ['Meal Plan', selectedPackage.mealPlan],
+                ['Transportation', selectedPackage.transportationDetails],
+                ['Group Size', `${selectedPackage.minimumGroupSize}–${selectedPackage.maximumGroupSize} travelers`],
+                ['Terms & Conditions', selectedPackage.termsConditions],
+                ['Cancellation Policy', selectedPackage.cancellationPolicy]
+              ].filter(([, value]) => value).map(([label, value]) => (
+                <div key={label}>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">{label}</h4>
+                  <p className="whitespace-pre-line">{value}</p>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </Drawer>
 
       {/* Confirm Status Dialog */}
-      <ConfirmDialog
+      {canManagePackages && <ConfirmDialog
         isOpen={isConfirmOpen}
         onClose={() => setIsConfirmOpen(false)}
         onConfirm={confirmToggleStatus}
@@ -598,7 +1120,21 @@ export const TourPackages = () => {
         message={`Are you sure you want to change the status of ${actionPackage?.name}?`}
         confirmVariant={actionPackage?.status === 'Active' ? 'danger' : 'primary'}
         confirmText="Confirm Change"
-      />
+      />}
+      {canManagePackages && <ConfirmDialog
+        isOpen={isDeleteConfirmOpen}
+        onClose={() => {
+          if (!isDeletingPackage) {
+            setIsDeleteConfirmOpen(false);
+            setPackageToDelete(null);
+          }
+        }}
+        onConfirm={confirmDeletePackage}
+        title="Delete Tour Package"
+        message={`Delete ${packageToDelete?.name || 'this package'} permanently? Packages linked to bookings, itineraries, or offers cannot be deleted.`}
+        confirmText="Delete Package"
+        loading={isDeletingPackage}
+      />}
     </div>
   );
 };
