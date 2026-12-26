@@ -6,21 +6,30 @@ import os
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Default database file location
-DB_PATH = os.path.join(BASE_DIR, "database", "travelspere.db")
+_DEFAULT_DB_PATH = os.path.join(BASE_DIR, "database", "travelspere.db")
+DB_PATH = _DEFAULT_DB_PATH
 
 
 def get_db_path() -> str:
     """
     Resolve the SQLite file path at call time.
 
-    TRAVELSPHERE_DB_PATH (or DATABASE_PATH from .env) overrides the default so the
-    automated tests can run against an isolated temporary database instead of the
-    real development data.
+    Priority:
+    1. TRAVELSPHERE_DB_PATH env var (explicit test override)
+    2. Monkeypatched db_connection.DB_PATH (used by unittest suites)
+    3. DATABASE_PATH env var (from .env in normal runtime)
+    4. Default travelspere.db path
     """
-    override = os.getenv("TRAVELSPHERE_DB_PATH") or os.getenv("DATABASE_PATH")
-    if override:
-        return override if os.path.isabs(override) else os.path.join(BASE_DIR, override)
+    explicit_test_override = os.getenv("TRAVELSPHERE_DB_PATH")
+    if explicit_test_override:
+        return explicit_test_override if os.path.isabs(explicit_test_override) else os.path.join(BASE_DIR, explicit_test_override)
+    if DB_PATH != _DEFAULT_DB_PATH:
+        return DB_PATH
+    env_override = os.getenv("DATABASE_PATH")
+    if env_override:
+        return env_override if os.path.isabs(env_override) else os.path.join(BASE_DIR, env_override)
     return DB_PATH
+
 # Demo accounts and demo fixtures are opt-in only. They must never be seeded
 # automatically, and they are hard-blocked when ENVIRONMENT is production.
 DEMO_SEED_ENV_VAR = "SEED_DEMO_ACCOUNTS"

@@ -31,7 +31,25 @@ class FinanceDashboardRegressionTests(unittest.TestCase):
 
         create_tables()
         conn = db_connection.get_connection()
-        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, branch_id INTEGER, role TEXT, is_active INTEGER DEFAULT 1)")
+        conn.execute("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                email TEXT,
+                full_name TEXT,
+                role TEXT,
+                franchise_id INTEGER,
+                branch_id INTEGER,
+                branch_name TEXT,
+                is_active INTEGER DEFAULT 1
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS revoked_tokens (
+                jti TEXT PRIMARY KEY,
+                expires_at TEXT,
+                revoked_at TEXT
+            )
+        """)
         conn.execute("ALTER TABLE branches ADD COLUMN franchise_id INTEGER")
         conn.execute("""
             CREATE TABLE franchises (
@@ -42,9 +60,14 @@ class FinanceDashboardRegressionTests(unittest.TestCase):
         conn.execute("INSERT INTO franchises VALUES (1, 'One')")
         conn.execute("INSERT INTO franchises VALUES (2, 'Two')")
         conn.executemany(
-            "INSERT INTO users (id, branch_id, role, is_active) VALUES (?, ?, ?, 1)",
-            [(1, None, "Super Admin"), (2, None, "Franchise Owner"),
-             (3, 1, "Branch Manager"), (4, 1, "Staff")],
+            """INSERT INTO users (id, email, full_name, role, franchise_id, branch_id, branch_name, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
+            [
+                (1, "admin@travelsphere.demo", "Super Admin", "Super Admin", None, None, None),
+                (2, "owner@travelsphere.demo", "Franchise Owner", "Franchise Owner", 1, None, None),
+                (3, "manager@travelsphere.demo", "Branch Manager", "Branch Manager", 1, 1, "Alpha"),
+                (4, "staff@travelsphere.demo", "Staff User", "Staff", 1, 1, "Alpha"),
+            ],
         )
         conn.execute("INSERT INTO branches (branch_id, branch_name, city, franchise_id) VALUES (1, 'Alpha', 'A', 1)")
         conn.execute("INSERT INTO branches (branch_id, branch_name, city, franchise_id) VALUES (2, 'Beta', 'B', 2)")

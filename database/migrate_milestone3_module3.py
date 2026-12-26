@@ -195,6 +195,31 @@ def migrate_module3():
             FOREIGN KEY (branch_id) REFERENCES branches(branch_id)
         )
     """)
+        # Backfill missing columns if an older travel_partners table already exists
+    existing_tp_cols = {
+        row[1] for row in cursor.execute("PRAGMA table_info(travel_partners)").fetchall()
+    }
+    for col_name, col_def in [
+        ("commission_label", "TEXT"),
+        ("contract_status", "TEXT DEFAULT 'Active'"),
+        ("contract_expiry", "TEXT"),
+        ("is_active", "INTEGER DEFAULT 1"),
+        ("franchise_id", "INTEGER"),
+        ("branch_id", "INTEGER"),
+        ("updated_at", "TEXT"),
+    ]:
+        if col_name not in existing_tp_cols:
+            cursor.execute(f"ALTER TABLE travel_partners ADD COLUMN {col_name} {col_def}")
+
+    if "status" in existing_tp_cols:
+        cursor.execute(
+            "UPDATE travel_partners SET contract_status = COALESCE(NULLIF(contract_status, ''), status, 'Active')"
+        )
+    cursor.execute(
+        "UPDATE travel_partners SET commission_label = COALESCE(NULLIF(commission_label, ''), printf('%g%%', COALESCE(commission_rate, 0)))"
+    )
+    cursor.execute("UPDATE travel_partners SET is_active = 1 WHERE is_active IS NULL")
+    cursor.execute("UPDATE travel_partners SET updated_at = COALESCE(updated_at, created_at, CURRENT_TIMESTAMP)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_travel_partners_category ON travel_partners(category)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_travel_partners_status ON travel_partners(contract_status)")
     cursor.execute("SELECT COUNT(*) AS count FROM travel_partners")

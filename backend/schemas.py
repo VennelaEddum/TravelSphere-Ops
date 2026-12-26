@@ -189,6 +189,7 @@ class ChatResponse(BaseModel):
     authorized_role: str
     records_accessed: Optional[int] = 0
     is_demo: bool = True
+    agent_source: Optional[Literal["AI_GENERATED", "RULE_BASED_FALLBACK"]] = None
 
 # ==============================================================================
 # MILESTONE 2: CUSTOMER ENGAGEMENT & MARKETING SCHEMAS

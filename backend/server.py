@@ -60,32 +60,28 @@ from database.migrate_module4_workforce import run_migration as run_module4_migr
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    # Initialize database tables and migrations
-    try:
-        create_tables()
-        seed_data()
-        create_auth_tables()
-        migrate_database()
-        migrate_milestone2()
-        migrate_milestone2_phase1_foundation()
-        migrate_tour_packages()
-        seed_demo_users()
-        migrate_module3()
-        migrate_module1_security()
-        run_module4_migration()
-        print("TRAVELSPHERE OPS Database initialized, migrated to 4-role hierarchy, Milestone 2 Phase 1 & 2, and verified.")
+    # Initialize database tables, migrations, and Module 6 NEXUS service
+    migration_steps = [
+        ("create_tables", create_tables),
+        ("seed_data", seed_data),
+        ("create_auth_tables", create_auth_tables),
+        ("migrate_database", migrate_database),
+        ("migrate_milestone2", migrate_milestone2),
+        ("migrate_milestone2_phase1_foundation", migrate_milestone2_phase1_foundation),
+        ("migrate_tour_packages", migrate_tour_packages),
+        ("seed_demo_users", seed_demo_users),
+        ("migrate_module3", migrate_module3),
+        ("migrate_module1_security", migrate_module1_security),
+        ("run_module4_migration", run_module4_migration),
+        ("nexus.init", nexus.init),
+    ]
+    for step_name, step_fn in migration_steps:
+        try:
+            step_fn()
+        except Exception as e:
+            print(f"Warning during DB startup step '{step_name}': {e}")
+    print("TRAVELSPHERE OPS Database initialization and migrations completed.")
 
-        # Module 6 - Initialize NEXUS service
-        nexus.init()
-
-        print(
-            "TRAVELSPHERE OPS Database initialized, "
-            "migrated to 4-role hierarchy, Milestone 2 Phase 1 & 2, "
-            "and verified."
-        )
-
-    except Exception as e:
-        print(f"Warning during DB startup migration: {e}")
 
     # Start automated travel reminder engine
     try:
@@ -220,16 +216,6 @@ def evaluate_travel_reminders(
         )
     ref_d = datetime.strptime(reference_date, "%Y-%m-%d").date() if reference_date else None
     return TravelReminderService.evaluate_reminders(reference_date=ref_d)
-
-    ref_d = (
-        datetime.strptime(reference_date, "%Y-%m-%d").date()
-        if reference_date
-        else None
-    )
-
-    return TravelReminderService.evaluate_reminders(
-        reference_date=ref_d
-    )
 
 
 @app.get("/")
