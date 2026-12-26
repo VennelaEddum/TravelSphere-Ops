@@ -1,6 +1,10 @@
-from datetime import datetime
+import logging
+import re
+import uuid
+from datetime import date, datetime, timezone
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Request, status, Header, Query
+from pydantic import BaseModel, Field
 from database.db_connection import get_connection
 from backend.security import authenticate
 from backend.schemas import (
@@ -912,129 +916,334 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
     Retrieves information strictly bounded by the user's role and data scope.
     """
     user = get_auth_user(authorization)
+    from backend.finance_agent import answer_finance_question
+
+    # Optional UI context: the branch selected in the app header plus any
+    # explicit reporting period. The selection can only NARROW the caller's
+    # permitted scope — _finance_scope still enforces RBAC server-side.
+    context = req.context or {}
+    context_branch = context.get("branch") or context.get("branch_name")
+    context_start = context.get("start_date")
+    context_end = context.get("end_date")
+    if not isinstance(context_start, str):
+        context_start = None
+    if not isinstance(context_end, str):
+        context_end = None
+
+    selected_branch_id = None
+    if context_branch:
+        branch_name = str(context_branch).strip()
+        if branch_name and branch_name.casefold() not in {
+            "all branches", "all", "network", "network-wide", "network wide",
+        }:
+            conn = get_connection()
+            try:
+                row = conn.execute(
+                    """SELECT branch_id, branch_name FROM branches
+                       WHERE is_active = 1
+                         AND (LOWER(branch_name) = LOWER(?) OR LOWER(city) = LOWER(?))""",
+                    (branch_name, branch_name),
+                ).fetchone()
+            finally:
+                conn.close()
+            if row is None:
+                return ChatResponse(
+                    reply=(
+                        "**[TravelSphere Ops AI - Branch Scope]**\n\n"
+                        f"The selected branch \"{branch_name}\" does not match any active branch. "
+                        "Please choose a valid branch from the branch selector and try again."
+                    ),
+                    data_scope="Assistant (Invalid Branch)",
+                    authorized_role=user.get("role"),
+                    records_accessed=0,
+                    is_demo=False,
+                )
+            selected_branch_id = row["branch_id"]
+
+    try:
+        finance_answer = answer_finance_question(
+            req.message,
+            user,
+            start_date=context_start,
+            end_date=context_end,
+            branch_id=selected_branch_id,
+        )
+    except HTTPException as exc:
+        return ChatResponse(
+            reply=(
+                "**[TravelSphere Ops AI - Finance Scope]**\n\n"
+                f"{exc.detail}"
+            ),
+            data_scope="Finance (Scope Restricted)",
+            authorized_role=user.get("role"),
+            records_accessed=0,
+            is_demo=False,
+        )
+    if finance_answer is not None:
+        return ChatResponse(**finance_answer)
     role = user.get("role")
     user_id = user.get("userId")
     branch_id = user.get("branchId")
     franchise_id = user.get("franchiseId")
     query = req.message.lower().strip()
 
+    # Booking reference lookup (e.g. "BK-2026-001" or "TS-BK-2026-901"),
+    # strictly bounded by the caller's role scope.
+    ref_match = re.search(r"(?:TS-)?BK-\d{4}-\d{3,}", req.message, re.IGNORECASE)
+    if ref_match:
+        reference = ref_match.group(0).upper()
+        candidates = {reference}
+        if reference.startswith("TS-"):
+            candidates.add(reference[3:])
+        else:
+            candidates.add(f"TS-{reference}")
+
+        scope_clauses = []
+        scope_params = []
+        if role == "Staff":
+            scope_clauses.append("bk.assigned_staff_id = ?")
+            scope_params.append(user_id)
+        elif role == "Branch Manager":
+            scope_clauses.append("bk.branch_id = ?")
+            scope_params.append(branch_id)
+        elif role == "Franchise Owner":
+            scope_clauses.append("bk.franchise_id = ?")
+            scope_params.append(franchise_id)
+
+        conditions = ["bk.booking_reference IN (" + ", ".join("?" for _ in candidates) + ")"]
+        conditions.extend(scope_clauses)
+        conn = None
+        try:
+            conn = get_connection()
+            row = conn.execute(
+                """SELECT bk.booking_id, bk.booking_reference, bk.customer_name, bk.package_name,
+                          bk.branch_id, bk.franchise_id, bk.assigned_staff_id, bk.travel_date,
+                          bk.pax, bk.amount, bk.status, b.branch_name, f.franchise_name,
+                          u.full_name as assigned_staff_name
+                   FROM bookings bk
+                   LEFT JOIN branches b ON bk.branch_id = b.branch_id
+                   LEFT JOIN franchises f ON bk.franchise_id = f.franchise_id
+                   LEFT JOIN users u ON bk.assigned_staff_id = u.id
+                   WHERE """ + " AND ".join(conditions),
+                tuple(sorted(candidates) + scope_params),
+            ).fetchone()
+        except Exception as exc:
+            if conn is not None:
+                conn.close()
+            logger.exception("Assistant booking lookup failed for reference %s", reference)
+            return ChatResponse(
+                reply=(
+                    "**[TravelSphere Ops AI - Booking Lookup]**\n\n"
+                    "The booking lookup could not be completed right now due to a "
+                    "temporary data service error. Please try again shortly."
+                ),
+                data_scope="Booking Lookup (Unavailable)",
+                authorized_role=role,
+                records_accessed=0,
+                is_demo=False,
+            )
+
+        if row:
+            conn.close()
+            amount = float(row["amount"] or 0)
+            reply = (
+                f"**[TravelSphere Ops AI - Booking Lookup]**\n\n"
+                f"Booking **{row['booking_reference']}** found within your {role} scope:\n"
+                f"• **Customer**: {row['customer_name']}\n"
+                f"• **Package**: {row['package_name']}\n"
+                f"• **Branch**: {row['branch_name'] or 'Unassigned'}"
+                + (f" ({row['franchise_name']})" if row["franchise_name"] else "") + "\n"
+                f"• **Travel date**: {row['travel_date']}\n"
+                f"• **Passengers**: {row['pax']}\n"
+                f"• **Amount**: ₹{amount:,.2f}\n"
+                f"• **Status**: {row['status']}\n"
+                + (f"• **Assigned staff**: {row['assigned_staff_name']}\n" if row["assigned_staff_name"] else "")
+            )
+            return ChatResponse(
+                reply=reply,
+                data_scope="Booking Lookup (Role-Scoped)",
+                authorized_role=role,
+                records_accessed=1,
+                is_demo=False,
+            )
+
+        conn.close()
+        return ChatResponse(
+            reply=(
+                f"**[TravelSphere Ops AI - Booking Lookup]**\n\n"
+                f"No booking with reference **{reference}** was found in your authorized scope. "
+                "The reference may not exist, or it may belong to a branch/franchise outside your permissions."
+            ),
+            data_scope="Booking Lookup (Role-Scoped)",
+            authorized_role=role,
+            records_accessed=0,
+            is_demo=False,
+        )
+
     conn = get_connection()
     cursor = conn.cursor()
 
     if role == "Super Admin":
-        # Global Network queries
-        cursor.execute("SELECT COUNT(*) as branches, SUM(revenue) as rev, SUM(bookings) as bks FROM performance_records")
+        cursor.execute("SELECT COUNT(*) as active_branches FROM branches WHERE is_active = 1")
+        active_branches = cursor.fetchone()["active_branches"]
+        cursor.execute(
+            "SELECT COALESCE(SUM(revenue), 0) as rev, COALESCE(SUM(bookings), 0) as bks FROM performance_records"
+        )
         perf = cursor.fetchone()
         cursor.execute("SELECT COUNT(*) as cnt FROM registration_requests WHERE status = 'PENDING'")
         pending_regs = cursor.fetchone()["cnt"]
+        cursor.execute("SELECT COUNT(*) as cnt FROM tasks WHERE status != 'Completed'")
+        open_tasks = cursor.fetchone()["cnt"]
         conn.close()
 
         reply = (
             f"**[TravelSphere Ops AI - Global Network Scope]**\n\n"
-            f"Hello Administrator. Network operations summary across all franchises:\n"
-            f"• **Active Branches**: 5 regional hubs (Mumbai, Pune, Hyderabad, Nagpur, Bengaluru)\n"
-            f"• **Network Revenue**: ₹{perf['rev']:,.2f} with {perf['bks']} total bookings logged\n"
-            f"• **Registration Authorizations**: {pending_regs} pending franchise partner application(s) awaiting review in Franchise Intelligence\n"
-            f"• **Top Performing Outlet**: Bengaluru (112.5% target achievement)\n\n"
-            f"I have full visibility into all franchise territories, audit compliance records, and consolidated booking streams."
+            f"Live network operations summary:\n"
+            f"• **Active Branches**: {active_branches}\n"
+            f"• **Recorded Revenue**: ₹{float(perf['rev']):,.2f} across {int(perf['bks'])} logged bookings\n"
+            f"• **Open Tasks**: {open_tasks}\n"
+            f"• **Pending Registrations**: {pending_regs}\n\n"
+            f"Data retrieved directly from live SQLite records. Ask a specific finance question for detailed branch analytics."
         )
         return ChatResponse(
             reply=reply,
             data_scope="Global Network (Super Admin)",
             authorized_role=role,
-            records_accessed=5,
-            is_demo=True
+            records_accessed=active_branches,
+            is_demo=False
         )
 
     elif role == "Franchise Owner":
-        # Franchise-level queries (own branches: Mumbai & Pune)
-        cursor.execute("""
-            SELECT b.branch_name, pr.revenue, pr.target, pr.bookings, pr.cancellations
-            FROM performance_records pr
-            JOIN branches b ON pr.branch_id = b.branch_id
-            WHERE b.franchise_id = ?
-            ORDER BY pr.record_date DESC LIMIT 5
-        """, (franchise_id or 1,))
-        records = cursor.fetchall()
+        if franchise_id is None:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Franchise scope is not assigned to this account."
+            )
+        cursor.execute("SELECT franchise_name FROM franchises WHERE franchise_id = ?", (franchise_id,))
+        f_row = cursor.fetchone()
+        franchise_name = f_row["franchise_name"] if f_row else f"Franchise #{franchise_id}"
+
+        cursor.execute(
+            "SELECT COUNT(*) as cnt FROM branches WHERE franchise_id = ? AND is_active = 1",
+            (franchise_id,)
+        )
+        branch_count = cursor.fetchone()["cnt"]
+
+        cursor.execute(
+            """SELECT COALESCE(SUM(pr.revenue), 0) as rev, COALESCE(SUM(pr.target), 0) as tgt,
+                      COALESCE(SUM(pr.bookings), 0) as bks
+               FROM performance_records pr
+               JOIN branches b ON pr.branch_id = b.branch_id
+               WHERE b.franchise_id = ?""",
+            (franchise_id,)
+        )
+        perf = cursor.fetchone()
+
+        cursor.execute(
+            "SELECT COUNT(*) as cnt FROM tasks WHERE franchise_id = ? AND status != 'Completed'",
+            (franchise_id,)
+        )
+        open_tasks = cursor.fetchone()["cnt"]
         conn.close()
 
+        rev_val = float(perf["rev"])
+        tgt_val = float(perf["tgt"])
+        achievement = f"{(rev_val / tgt_val * 100):.1f}%" if tgt_val > 0 else "Unavailable (zero target)"
+
         reply = (
-            f"**[TravelSphere Ops AI - Franchise Territory Scope]**\n\n"
-            f"Welcome Principal Vennela Eddum. Territory report for **West Coast Tourism Holdings**:\n"
-            f"• **Governed Branches**: Mumbai Hub (Branch #1) and Pune Gateway (Branch #2)\n"
-            f"• **Franchise Performance**: Mumbai is operating at 104.2% of target revenue; Pune is at 91.8%.\n"
-            f"• **Workforce Tasks**: 3 pending operational tasks across your branch personnel.\n"
-            f"• **Territorial Compliance**: Franchise license active through 2028.\n\n"
-            f"*(Notice: Other franchise holdings such as Deccan Travel Enterprises are restricted from this view under strict franchise isolation policy.)*"
+            f"**[TravelSphere Ops AI - Franchise Scope: {franchise_name}]**\n\n"
+            f"Live summary for your franchise:\n"
+            f"• **Active Branches**: {branch_count}\n"
+            f"• **Recorded Revenue**: ₹{rev_val:,.2f} (Target attainment: {achievement})\n"
+            f"• **Logged Bookings**: {int(perf['bks'])}\n"
+            f"• **Open Tasks**: {open_tasks}\n\n"
+            f"Data from other franchises is restricted by backend authorization."
         )
         return ChatResponse(
             reply=reply,
-            data_scope="Franchise Level (West Coast Holdings)",
+            data_scope=f"Franchise Level ({franchise_name})",
             authorized_role=role,
-            records_accessed=len(records),
-            is_demo=True
+            records_accessed=branch_count,
+            is_demo=False
         )
 
     elif role == "Branch Manager":
-        # Branch-level queries (Mumbai only)
-        cursor.execute("""
-            SELECT COUNT(*) as bks, SUM(amount) as rev 
-            FROM bookings 
-            WHERE branch_id = ?
-        """, (branch_id or 1,))
+        if branch_id is None:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Branch scope is not assigned to this account."
+            )
+        cursor.execute("SELECT branch_name FROM branches WHERE branch_id = ?", (branch_id,))
+        b_row = cursor.fetchone()
+        branch_name = b_row["branch_name"] if b_row else f"Branch #{branch_id}"
+
+        cursor.execute(
+            "SELECT COUNT(*) as bks, COALESCE(SUM(amount), 0) as rev FROM bookings WHERE branch_id = ?",
+            (branch_id,)
+        )
         bks_stat = cursor.fetchone()
 
-        cursor.execute("SELECT COUNT(*) as tcnt FROM tasks WHERE branch_id = ?", (branch_id or 1,))
+        cursor.execute(
+            "SELECT COUNT(*) as tcnt FROM tasks WHERE branch_id = ? AND status != 'Completed'",
+            (branch_id,)
+        )
         tcnt = cursor.fetchone()["tcnt"]
         conn.close()
 
         reply = (
-            f"**[TravelSphere Ops AI - Branch Operations Scope]**\n\n"
-            f"Hello Manager Utkarsh. Operational snapshot for **Mumbai Branch**:\n"
-            f"• **Assigned Bookings**: {bks_stat['bks']} active branch bookings totaling ₹{bks_stat['rev']:,.2f}\n"
-            f"• **Branch Tasks**: {tcnt} active team tasks scheduled for execution\n"
-            f"• **Tour Fleet Status**: Coastal bus service reconfirmed for Goa Explorer\n"
-            f"• **Next Milestone**: Conduct weekly ground safety briefing with tour consultants\n\n"
-            f"*(Notice: Strategic franchise finances and other branch cities are restricted from your operations view.)*"
+            f"**[TravelSphere Ops AI - Branch Scope: {branch_name}]**\n\n"
+            f"Live operational summary for your assigned branch:\n"
+            f"• **Branch Bookings**: {int(bks_stat['bks'])} (Total amount: ₹{float(bks_stat['rev']):,.2f})\n"
+            f"• **Open Branch Tasks**: {tcnt}\n\n"
+            f"Other branches and franchise-wide financial records are restricted from this view."
         )
         return ChatResponse(
             reply=reply,
-            data_scope="Branch Operations (Mumbai)",
+            data_scope=f"Branch Operations ({branch_name})",
             authorized_role=role,
-            records_accessed=bks_stat['bks'],
-            is_demo=True
+            records_accessed=int(bks_stat["bks"]) + tcnt,
+            is_demo=False
         )
 
     elif role == "Staff":
-        # Staff-level queries (personal assignments only)
-        cursor.execute("SELECT COUNT(*) as cnt FROM tasks WHERE assigned_to = ?", (user_id or 4,))
+        if user_id is None:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User identity is missing from authentication token."
+            )
+        cursor.execute(
+            "SELECT COUNT(*) as cnt FROM tasks WHERE assigned_to = ? AND status != 'Completed'",
+            (user_id,)
+        )
         tcount = cursor.fetchone()["cnt"]
 
-        cursor.execute("SELECT COUNT(*) as cnt FROM bookings WHERE assigned_staff_id = ?", (user_id or 4,))
+        cursor.execute(
+            "SELECT COUNT(*) as cnt FROM bookings WHERE assigned_staff_id = ?",
+            (user_id,)
+        )
         bcount = cursor.fetchone()["cnt"]
         conn.close()
 
         reply = (
             f"**[TravelSphere Ops AI - Personal Staff Scope]**\n\n"
-            f"Hello Sneha. Here is your personalized daily work briefing:\n"
-            f"• **Your Assigned Tasks**: {tcount} pending tasks (Next: *Verify Visa Documents for Swiss Alps Tour* by Nov 22)\n"
-            f"• **Your Bookings**: {bcount} passenger itineraries in your portfolio\n"
-            f"• **Client Follow-ups**: Follow up with Kerala Backwaters warm leads from weekend campaign\n"
-            f"• **Today's Shift**: 09:30 AM - 06:30 PM (Attendance status: Logged In)\n\n"
-            f"*(Notice: In accordance with our personal privacy policy, other employees' records and branch revenue metrics are hidden.)*"
+            f"Live personal summary:\n"
+            f"• **Your Open Tasks**: {tcount}\n"
+            f"• **Your Assigned Bookings**: {bcount}\n\n"
+            f"Financial revenue figures and other employees' records are restricted from your role."
         )
         return ChatResponse(
             reply=reply,
             data_scope="Personal (Staff Level)",
             authorized_role=role,
             records_accessed=tcount + bcount,
-            is_demo=True
+            is_demo=False
         )
 
     conn.close()
-    return ChatResponse(
-        reply="Hello! I am your TravelSphere Ops Intelligent Assistant. How can I assist you with your operations today?",
-        data_scope="Standard Scope",
-        authorized_role=role or "Guest",
-        is_demo=True
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Unauthorized role."
     )

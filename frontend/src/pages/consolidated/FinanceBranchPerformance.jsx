@@ -1,19 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { BarChart3, Coins, FileText, Sparkles } from 'lucide-react';
+import { BarChart3, Coins, FileText, Sparkles, FlaskConical } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import { BranchPerformance } from '../performance/BranchPerformance';
 import { FinanceRevenue } from '../finance/FinanceRevenue';
 import { ReportsAnalytics } from '../reports/ReportsAnalytics';
 import { FinanceRecommendations } from '../finance/FinanceRecommendations';
+import { ScenarioSimulator } from '../../components/finance/ScenarioSimulator';
 
 export const FinanceBranchPerformance = () => {
   const { role } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const currentTab = searchParams.get('tab') || 'performance';
   const canViewReports = role === ROLES.SUPER_ADMIN || role === ROLES.FRANCHISE_OWNER;
-  const validTab = currentTab === 'finance' || currentTab === 'recommendations' || (currentTab === 'reports' && canViewReports)
+  const validTab = ['finance', 'recommendations', 'simulator'].includes(currentTab) || (currentTab === 'reports' && canViewReports)
     ? currentTab
     : 'performance';
   const [activeTab, setActiveTab] = useState(validTab);
@@ -67,6 +68,18 @@ export const FinanceBranchPerformance = () => {
           <span>Recommendations</span>
         </button>
 
+        <button
+          onClick={() => handleTabChange('simulator')}
+          className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition-colors ${
+            activeTab === 'simulator'
+              ? 'border-teal-600 text-teal-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <FlaskConical className="w-4 h-4" />
+          <span>What-If Simulator</span>
+        </button>
+
         {canViewReports && (
           <button
             onClick={() => handleTabChange('reports')}
@@ -86,6 +99,7 @@ export const FinanceBranchPerformance = () => {
       {activeTab === 'performance' && <BranchPerformance />}
       {activeTab === 'finance' && <FinanceRevenue />}
       {activeTab === 'recommendations' && <FinanceRecommendations />}
+      {activeTab === 'simulator' && <ScenarioSimulator />}
       {activeTab === 'reports' && <ReportsAnalytics />}
     </div>
   );

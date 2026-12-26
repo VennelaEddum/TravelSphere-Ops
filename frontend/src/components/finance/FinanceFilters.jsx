@@ -2,6 +2,7 @@ import React from 'react';
 import { CalendarDays, RotateCw } from 'lucide-react';
 import { Button } from '../common/Button';
 import { ROLES } from '../../utils/rolePermissions';
+import { deriveFranchiseOptions, filterBranchesByFranchise } from '../../utils/financeMetrics';
 
 export const getCurrentMonthRange = () => {
   const today = new Date();
@@ -68,9 +69,9 @@ export const FinanceFilters = ({
           className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100"
         >
           <option value="">All franchises</option>
-          {[...new Map(branches.map((branch) => [String(branch.franchise_id), branch.franchise_name])).entries()]
-            .filter(([id, name]) => id && id !== 'null' && name)
-            .map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          {deriveFranchiseOptions(branches).map((franchise) => (
+            <option key={franchise.id} value={franchise.id}>{franchise.name}</option>
+          ))}
         </select>
       </label>
     )}
@@ -84,9 +85,7 @@ export const FinanceFilters = ({
         className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100 disabled:cursor-not-allowed disabled:opacity-70"
       >
         {role !== ROLES.BRANCH_MANAGER && <option value="">All permitted branches</option>}
-        {branches
-          .filter((branch) => !franchiseId || String(branch.franchise_id) === String(franchiseId))
-          .map((branch) => (
+        {filterBranchesByFranchise(branches, franchiseId).map((branch) => (
           <option key={branch.branch_id} value={String(branch.branch_id)}>{branch.branch_name}</option>
           ))}
       </select>

@@ -55,6 +55,9 @@ export const FranchiseManagerDashboard = () => {
 
   return (
     <div className="space-y-6">
+      <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 text-xs text-amber-900">
+        <strong>Sample data:</strong> KPIs, tour departures, package inventory, task checklist, and notifications on this dashboard are illustrative fixtures and are not synced to the server database. Live branch data is available under Finance &amp; Branch Performance and Bookings &amp; Travel Resources.
+      </div>
       {/* Branch Identity Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-[#142B4A] to-[#0C1B30] text-white shadow-md border border-slate-800">
         <div className="flex items-center gap-3">

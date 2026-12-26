@@ -32,6 +32,18 @@ export const completeFinanceRecommendation = (recommendationId, config = {}) =>
 export const getFinanceRecommendationActivity = (recommendationId, config = {}) =>
   unwrap(api.get(`/finance/recommendations/${recommendationId}/activity`, config));
 
+export const getFinanceDatasetInfo = (filters = {}, config = {}) =>
+  unwrap(api.get('/finance/dataset-info', { ...config, params: filters }));
+
+export const verifyFinanceClaims = (payload, config = {}) =>
+  unwrap(api.post('/finance/verify-claims', payload, config));
+
+export const getFinanceRecommendationOutcome = (recommendationId, config = {}) =>
+  unwrap(api.get(`/finance/recommendations/${recommendationId}/outcome`, config));
+
+export const submitFinanceRecommendationFeedback = (recommendationId, payload, config = {}) =>
+  unwrap(api.post(`/finance/recommendations/${recommendationId}/feedback`, payload, config));
+
 export const getAllFinanceExpenses = async (filters = {}, signal) => {
   const pageSize = 100;
   const maxPages = 100;
@@ -55,6 +67,15 @@ export const getFinanceErrorMessage = (error) => {
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail)) {
     return detail.map((item) => item?.msg).filter(Boolean).join(' ') || 'The finance request was invalid.';
+  }
+  // A 5xx with a non-JSON body (e.g. the Vite dev proxy's HTML/empty error page)
+  // means the request never reached FastAPI — the backend is down or unreachable.
+  if (error?.response && error.response.status >= 500) {
+    const body = error.response.data;
+    const isJson = body && typeof body === 'object';
+    if (!isJson) {
+      return 'Backend service unavailable — the API server may not be running. Start it with: python backend/server.py';
+    }
   }
   return error?.message || 'Unable to load finance data.';
 };

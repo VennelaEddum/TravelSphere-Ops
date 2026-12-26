@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import {
   FileText,
   Download,
-  Calendar,
   Building2,
   Filter,
   Search,
@@ -28,10 +27,11 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { INITIAL_BOOKINGS } from '../../mock/bookingData';
 import { INITIAL_PACKAGES } from '../../mock/packageData';
 import { BRANCH_SATISFACTION } from '../../mock/feedbackData';
-import { formatCurrency, formatNumber, formatPercent } from '../../utils/formatters';
+import { formatCurrency, formatNumber, formatPercent, formatNetAfterExpenses, formatRecordedExpenses } from '../../utils/formatters';
 import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
-import { FinanceRequestState } from '../../components/finance/FinanceFilters';
-import { getReportDateRange } from '../../utils/financeMetrics';
+import { FinanceFilters, FinanceRequestState, getCurrentMonthRange } from '../../components/finance/FinanceFilters';
+import { getFinanceBranches } from '../../api/financeApi';
+import { getFinanceReportCsv } from '../../utils/financeMetrics';
 
 export const ReportsAnalytics = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -42,10 +42,33 @@ export const ReportsAnalytics = () => {
 
   // Active Report Tab: 'performance' | 'finance' | 'bookings' | 'packages' | 'satisfaction'
   const [activeReportTab, setActiveReportTab] = useState('performance');
-  const [dateRange, setDateRange] = useState('Current Month');
-  const financePeriod = getReportDateRange(dateRange);
-  const financeDashboard = useFinanceDashboard(financePeriod);
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Finance scope & period filters (shared by performance and finance reports)
+  const [initialPeriod] = useState(getCurrentMonthRange);
+  const [startDate, setStartDate] = useState(initialPeriod.startDate);
+  const [endDate, setEndDate] = useState(initialPeriod.endDate);
+  const [branchId, setBranchId] = useState(role === ROLES.BRANCH_MANAGER && user?.branchId ? String(user.branchId) : '');
+  const [franchiseId, setFranchiseId] = useState('');
+  const financeDashboard = useFinanceDashboard({ startDate, endDate, branchId, franchiseId });
+
+  // Authorized branch/franchise options for the filter dropdowns. Fetched once
+  // per user without the active branch/franchise selection so the option lists
+  // do not collapse after a filter is applied. The backend scopes this list to
+  // the caller's role (Super Admin: network, Franchise Owner: own franchise,
+  // Branch Manager: assigned branch only).
+  const [scopeBranches, setScopeBranches] = useState([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    getFinanceBranches({}, { signal: controller.signal })
+      .then((response) => {
+        if (!controller.signal.aborted) setScopeBranches(response.branches || []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setScopeBranches([]);
+      });
+    return () => controller.abort();
+  }, [user?.id, role]);
 
   // Schedule report modal state
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
@@ -61,7 +84,6 @@ export const ReportsAnalytics = () => {
 
   // Finance branches are already scoped by the backend for the authenticated role.
   const financeFiltered = (financeDashboard.branches || [])
-    .filter((branch) => role !== ROLES.SUPER_ADMIN || selectedBranch === 'All Branches' || branch.branch_name === selectedBranch)
     .filter((branch) => branch.branch_name.toLowerCase().includes(searchQuery.toLowerCase()));
   const financeTotals = financeDashboard.summary || { revenue: 0, expenses: 0, target: 0, net_after_expenses: 0 };
   const financeAchievement = financeTotals.target_achievement_percent ?? null;
@@ -115,15 +137,9 @@ export const ReportsAnalytics = () => {
         r.status,
       ]);
     } else if (activeReportTab === 'finance') {
-      csvHeaders = ['Branch', 'Revenue (INR)', 'Recorded Expenses (INR)', 'Net After Recorded Expenses (INR)', 'Target (INR)', 'Target Achievement (%)'];
-      csvRows = financeFiltered.map((r) => [
-        r.branch_name,
-        r.revenue,
-        r.expenses,
-        Number(r.revenue || 0) - Number(r.expenses || 0),
-        r.target,
-        r.target_achievement_percent ?? '',
-      ]);
+      const financeCsv = getFinanceReportCsv(financeFiltered);
+      csvHeaders = financeCsv.headers;
+      csvRows = financeCsv.rows;
     } else if (activeReportTab === 'bookings') {
       csvHeaders = ['Booking ID', 'Customer Name', 'Branch', 'Tour Package', 'Passengers', 'Amount (INR)', 'Payment Status', 'Travel Date'];
       csvRows = bookingsFiltered.map((r) => [
@@ -294,27 +310,29 @@ export const ReportsAnalytics = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs text-slate-600">
-            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-            <span>Reporting Period:</span>
-            <select
-              value={dateRange}
-              onChange={(e) => setDateRange(e.target.value)}
-              className="bg-transparent font-medium text-slate-800 focus:outline-none cursor-pointer"
-            >
-              <option value="Last 7 Days">Last 7 Days</option>
-              <option value="Last 30 Days">Last 30 Days</option>
-              <option value="Current Month">Current Month</option>
-              <option value="Current Quarter">Current Quarter</option>
-              <option value="Year to Date">Year to Date</option>
-            </select>
-          </div>
-
           <Badge variant="default" size="sm">
             Format: CSV & Print Ready
           </Badge>
         </div>
       </div>
+
+      {/* Finance scope & period filters apply to the performance and finance reports */}
+      {(activeReportTab === 'performance' || activeReportTab === 'finance') && (
+        <FinanceFilters
+          role={role}
+          branches={scopeBranches}
+          branchId={branchId}
+          franchiseId={franchiseId}
+          onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
+          onBranchChange={setBranchId}
+          startDate={startDate}
+          endDate={endDate}
+          onStartDateChange={setStartDate}
+          onEndDateChange={setEndDate}
+          onRefresh={financeDashboard.refresh}
+          loading={financeDashboard.loading}
+        />
+      )}
 
       {/* REPORT CONTENT VIEWS */}
       {activeReportTab === 'performance' && (
@@ -371,8 +389,8 @@ export const ReportsAnalytics = () => {
           <FinanceRequestState loading={financeDashboard.loading} error={financeDashboard.error} onRetry={financeDashboard.refresh} />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <MetricCard title="Recorded revenue" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.revenue)} subtext="For this report period and scope" icon={DollarSign} variant="teal" loading={financeDashboard.loading} />
-            <MetricCard title="Recorded expenses" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.expenses)} subtext="Expenses entered in the database" icon={Layers} variant="navy" loading={financeDashboard.loading} />
-            <MetricCard title="Net after recorded expenses" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatCurrency(financeTotals.net_after_expenses)} subtext="Not a full audited profit figure" icon={TrendingUp} variant="emerald" loading={financeDashboard.loading} />
+            <MetricCard title="Recorded expenses" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatRecordedExpenses(financeTotals.expenses, financeTotals.expense_evidence_status)} subtext="Expenses entered in the database" icon={Layers} variant="navy" loading={financeDashboard.loading} />
+            <MetricCard title="Net after recorded expenses" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : formatNetAfterExpenses(financeTotals.net_after_expenses, financeTotals.expense_evidence_status)} subtext={financeTotals.expense_evidence_status === 'UNVERIFIABLE' || financeTotals.expense_evidence_status === 'NO_RECORDED_EXPENSES' ? 'No recorded expenses found; net is unverifiable' : 'Not a full audited profit figure'} icon={TrendingUp} variant="emerald" loading={financeDashboard.loading} />
             <MetricCard title="Target achievement" value={financeDashboard.loading ? '' : financeDashboard.error ? 'Unavailable' : (financeAchievement === null ? 'N/A' : formatPercent(financeAchievement))} subtext={financeDashboard.error ? 'Unable to load target' : financeTotals.target ? `Target ${formatCurrency(financeTotals.target)}` : 'No target recorded'} icon={BarChart3} variant="amber" loading={financeDashboard.loading} />
           </div>
 
@@ -402,8 +420,8 @@ export const ReportsAnalytics = () => {
                         <td className="py-3.5 px-4 font-bold text-slate-900"><span className="inline-flex items-center gap-1.5"><Building2 className="w-3.5 h-3.5 text-teal-600" />{branch.branch_name}</span></td>
                         <td className="py-3.5 px-4 text-right font-bold text-slate-900">{formatCurrency(branch.revenue)}</td>
                         <td className="py-3.5 px-4 text-right">{formatCurrency(branch.target)}</td>
-                        <td className="py-3.5 px-4 text-right">{formatCurrency(branch.expenses)}</td>
-                        <td className="py-3.5 px-4 text-right font-bold text-emerald-700">{formatCurrency(branch.net_after_expenses)}</td>
+                        <td className="py-3.5 px-4 text-right">{formatRecordedExpenses(branch.expenses, branch.expense_evidence_status)}</td>
+                        <td className="py-3.5 px-4 text-right font-bold text-emerald-700">{formatNetAfterExpenses(branch.net_after_expenses, branch.expense_evidence_status)}</td>
                         <td className="py-3.5 px-4 text-center">{branch.target_achievement_percent == null ? 'N/A' : formatPercent(branch.target_achievement_percent)}</td>
                       </tr>
                     ))}

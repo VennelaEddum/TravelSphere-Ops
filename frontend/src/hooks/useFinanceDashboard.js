@@ -6,6 +6,7 @@ import {
   getFinanceSummary,
   getFinanceTrends,
 } from '../api/financeApi.js';
+import { buildFinanceQueryParams } from '../utils/financeMetrics.js';
 
 const emptyData = { summary: null, branches: [], trends: [], trendChangePercent: null, expenses: [], allExpenses: [] };
 
@@ -23,24 +24,9 @@ export const useFinanceDashboard = (
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    const filters = {
-      ...(branchId ? { branch_id: Number(branchId) } : {}),
-      ...(franchiseId ? { franchise_id: Number(franchiseId) } : {}),
-      ...(startDate ? { start_date: startDate } : {}),
-      ...(endDate ? { end_date: endDate } : {}),
-      ...(category ? { category } : {}),
-    };
-    const expenseFilters = {
-      ...(branchId ? { branch_id: Number(branchId) } : {}),
-      ...(franchiseId ? { franchise_id: Number(franchiseId) } : {}),
-      ...(startDate ? { start_date: startDate } : {}),
-      ...(endDate ? { end_date: endDate } : {}),
-    };
-    const branchFilters = {
-      ...(startDate ? { start_date: startDate } : {}),
-      ...(endDate ? { end_date: endDate } : {}),
-      ...(category ? { category } : {}),
-    };
+    const filters = buildFinanceQueryParams({ branchId, franchiseId, startDate, endDate, category });
+    const expenseFilters = buildFinanceQueryParams({ branchId, franchiseId, startDate, endDate });
+    const branchFilters = filters;
 
     setLoading(true);
     setError('');

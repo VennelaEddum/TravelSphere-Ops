@@ -5,20 +5,27 @@ import { Button } from '../../components/common/Button';
 import { EmptyState } from '../../components/common/EmptyState';
 import { Modal } from '../../components/common/Modal';
 import { PageHeader } from '../../components/common/PageHeader';
-import { formatCurrency, formatDate } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatRecordedExpenses } from '../../utils/formatters';
+import { useAuth } from '../../context/AuthContext';
+import { ROLES } from '../../utils/rolePermissions';
+import { NumericalVerificationPanel } from '../../components/finance/NumericalVerificationPanel';
 import {
   completeFinanceRecommendation,
   generateFinanceRecommendations,
   getFinanceErrorMessage,
   getFinanceRecommendationActivity,
+  getFinanceRecommendationOutcome,
   getFinanceRecommendations,
   getFinanceBranches,
   reviewFinanceRecommendation,
+  submitFinanceRecommendationFeedback,
 } from '../../api/financeApi';
 
 const priorityVariant = (priority) => priority === 'HIGH' ? 'danger' : priority === 'MEDIUM' ? 'warning' : 'default';
 
 export const FinanceRecommendations = () => {
+  const { role } = useAuth();
+  const canSubmitFeedback = [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER].includes(role);
   const [recommendations, setRecommendations] = useState([]);
   const [branches, setBranches] = useState([]);
   const [branchId, setBranchId] = useState('');
@@ -33,6 +40,11 @@ export const FinanceRecommendations = () => {
   const [rejectionNotes, setRejectionNotes] = useState('');
   const [activity, setActivity] = useState({});
   const [expandedActivity, setExpandedActivity] = useState(null);
+  const [outcomes, setOutcomes] = useState({});
+  const [expandedOutcome, setExpandedOutcome] = useState(null);
+  const [feedbackNotes, setFeedbackNotes] = useState('');
+  const [feedbackEvidence, setFeedbackEvidence] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
   const refresh = () => setRefreshVersion((version) => version + 1);
 
@@ -119,6 +131,47 @@ export const FinanceRecommendations = () => {
     }
   }, [activity, expandedActivity]);
 
+  const loadOutcome = useCallback(async (recommendationId) => {
+    const response = await getFinanceRecommendationOutcome(recommendationId);
+    setOutcomes((current) => ({ ...current, [recommendationId]: response }));
+  }, []);
+
+  const toggleOutcome = useCallback(async (recommendationId) => {
+    if (expandedOutcome === recommendationId) {
+      setExpandedOutcome(null);
+      return;
+    }
+    setExpandedOutcome(recommendationId);
+    setError('');
+    try {
+      await loadOutcome(recommendationId);
+    } catch (requestError) {
+      setError(getFinanceErrorMessage(requestError));
+    }
+  }, [expandedOutcome, loadOutcome]);
+
+  const handleFeedbackSubmit = async (recommendationId, e) => {
+    e.preventDefault();
+    if (!feedbackNotes.trim()) return;
+    setSubmittingFeedback(true);
+    setError('');
+    setNotice('');
+    try {
+      await submitFinanceRecommendationFeedback(recommendationId, {
+        outcome_notes: feedbackNotes.trim(),
+        evidence_summary: feedbackEvidence.trim() || null,
+      });
+      setFeedbackNotes('');
+      setFeedbackEvidence('');
+      setNotice('Recommendation feedback recorded.');
+      await loadOutcome(recommendationId);
+    } catch (requestError) {
+      setError(getFinanceErrorMessage(requestError));
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -127,6 +180,8 @@ export const FinanceRecommendations = () => {
         breadcrumbs={[{ label: 'Overview', href: '/dashboard' }, { label: 'Finance Agent' }, { label: 'Recommendations' }]}
         actions={<Button icon={Sparkles} loading={generating} onClick={handleGenerate}>Generate recommendations</Button>}
       />
+
+      <NumericalVerificationPanel branchId={branchId || undefined} />
 
       <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-end">
         <label className="flex-1 text-xs font-semibold text-slate-600">
@@ -185,9 +240,64 @@ export const FinanceRecommendations = () => {
                     <Button size="sm" variant="danger" icon={X} disabled={Boolean(actionId)} onClick={() => setRejecting(recommendation)}>Reject</Button>
                   </>}
                   {recommendation.status === 'APPROVED' && <Button size="sm" icon={Check} loading={actionId === recommendation.recommendation_id} onClick={() => handleComplete(recommendation.recommendation_id)}>Mark complete</Button>}
+                  <Button size="sm" variant="secondary" onClick={() => toggleOutcome(recommendation.recommendation_id)}>Outcome</Button>
                   <Button size="sm" variant="secondary" icon={Activity} onClick={() => toggleActivity(recommendation.recommendation_id)}>Activity</Button>
                 </div>
               </div>
+              {expandedOutcome === recommendation.recommendation_id && (() => {
+                const outcome = outcomes[recommendation.recommendation_id];
+                const hasFeedback = outcome?.activity_log?.some((item) => item.action === 'FEEDBACK_RECORDED');
+                const canRecordHere = canSubmitFeedback && !hasFeedback && ['APPROVED', 'COMPLETED'].includes(recommendation.status);
+                return (
+                  <div className="mt-4 rounded-xl border border-teal-100 bg-teal-50/40 p-3 space-y-3">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-teal-800">Recommendation Outcome</h3>
+                    {!outcome ? (
+                      <p className="text-xs text-slate-500">Loading outcome…</p>
+                    ) : (
+                      <>
+                        <p className="text-xs text-slate-700">
+                          <strong>Linked task:</strong>{' '}
+                          {outcome.linked_task
+                            ? `${outcome.linked_task.title} (${outcome.linked_task.status})`
+                            : 'No linked task recorded.'}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+                          <div className="rounded-lg bg-white p-2 border border-slate-100"><strong>Revenue</strong><br />{formatCurrency(outcome.observed_metrics?.revenue)}</div>
+                          <div className="rounded-lg bg-white p-2 border border-slate-100"><strong>Target</strong><br />{formatCurrency(outcome.observed_metrics?.target)}</div>
+                          <div className="rounded-lg bg-white p-2 border border-slate-100"><strong>Expenses</strong><br />{formatRecordedExpenses(outcome.observed_metrics?.expenses, outcome.observed_metrics?.expense_evidence_status)}</div>
+                          <div className="rounded-lg bg-white p-2 border border-slate-100"><strong>Bookings</strong><br />{outcome.observed_metrics?.bookings}</div>
+                          <div className="rounded-lg bg-white p-2 border border-slate-100"><strong>Cancellations</strong><br />{outcome.observed_metrics?.cancellations}</div>
+                        </div>
+                        <p className="text-[11px] italic text-slate-600">{outcome.causation_notice}</p>
+                        {hasFeedback && <p className="text-xs font-medium text-emerald-700">Completion feedback has already been recorded for this recommendation.</p>}
+                        {canRecordHere && (
+                          <form onSubmit={(e) => handleFeedbackSubmit(recommendation.recommendation_id, e)} className="space-y-2 border-t border-teal-100 pt-2">
+                            <textarea
+                              value={feedbackNotes}
+                              onChange={(e) => setFeedbackNotes(e.target.value)}
+                              placeholder="Outcome notes (required)"
+                              rows={2}
+                              maxLength={2000}
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={feedbackEvidence}
+                              onChange={(e) => setFeedbackEvidence(e.target.value)}
+                              placeholder="Evidence summary (optional)"
+                              maxLength={2000}
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                            />
+                            <Button size="sm" type="submit" loading={submittingFeedback} disabled={!feedbackNotes.trim() || submittingFeedback}>
+                              Submit Feedback
+                            </Button>
+                          </form>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
               {expandedActivity === recommendation.recommendation_id && (
                 <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 p-3">
                   <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Action history</h3>
