@@ -2,6 +2,8 @@ import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute } from './src/utils/rolePe
 import { formatCurrency, formatLakhs, formatPercent, formatNumber, formatDate, formatNetAfterExpenses, formatRecordedExpenses } from './src/utils/formatters.js';
 import { aggregateExpenseCategories, getTargetAchievement, buildFinanceQueryParams, toApiDateParam, deriveFranchiseOptions, filterBranchesByFranchise, getFinanceReportCsv, financeNetCsvCell, simulateFinancialScenario, describeFinanceScope, buildSimulatorChartData } from './src/utils/financeMetrics.js';
 import { getLocalAssistantReply, resolveAssistantScopeLabel } from './src/utils/assistantIntents.js';
+import { getPerformanceStatusDisplay } from './src/utils/performanceStatus.js';
+import { getFinanceTourSteps, RESTRICTED_FINANCE_TOUR_STEPS } from './src/utils/financeTour.js';
 import { countOpenTasksForUser, getWorkloadLevel, hasReachedOpenTaskLimit, isTaskOpen, MAX_OPEN_TASKS_PER_ASSIGNEE } from './src/utils/workload.js';
 import {
   TASK_PRIORITY_FILTERS,
@@ -598,6 +600,86 @@ assert(optOutValidationCheck, '6. Opted-out customers remain opted out with all 
 const falseClaimAbsent = !customerMgmtSource.includes('dispatched via WhatsApp & Email');
 const truthfulMessagePresent = customerMgmtSource.includes('15% VIP re-engagement offer recorded as an in-app operational touchpoint. No external message was sent.');
 assert(falseClaimAbsent && truthfulMessagePresent, '7. Re-engagement success text accurately states in-app operational touchpoint with zero external delivery claims');
+
+// TEST: performance status pill mapping
+console.log('\n--- Performance Status Pills ---');
+const statusCases = [
+  ['NO_TARGET', 'No target', 'default'],
+  ['TARGET_ACHIEVED', 'Target achieved', 'success'],
+  ['WATCH', 'On track', 'info'],
+  ['AT_RISK', 'Watch', 'warning'],
+  ['BELOW_TARGET', 'At risk', 'danger'],
+];
+statusCases.forEach(([status, label, variant]) => {
+  const display = getPerformanceStatusDisplay(status);
+  assert(display.label === label && display.variant === variant, `Status ${status} -> ${label}/${variant}`);
+});
+assert(getPerformanceStatusDisplay('UNKNOWN').label === 'No target', 'Unknown status falls back safely');
+
+// TEST: Reports & Analytics cleanup + recommendation empty state
+console.log('\n--- Reports & Analytics Cleanup ---');
+const reportsSource = fs.readFileSync('./src/pages/reports/ReportsAnalytics.jsx', 'utf-8');
+const recsSource = fs.readFileSync('./src/pages/finance/FinanceRecommendations.jsx', 'utf-8');
+const reportsApiSource = fs.readFileSync('./src/api/reportsApi.js', 'utf-8');
+const backendReportsSource = fs.readFileSync('../backend/routes_reports.py', 'utf-8');
+
+assert(!reportsSource.includes('Milestone 1 Agent'), 'Tab renamed: no "Milestone 1 Agent" label remains');
+assert(reportsSource.includes('Branch Performance'), 'Tab label "Branch Performance" present');
+assert(!reportsSource.includes('INITIAL_BOOKINGS'), 'Mock INITIAL_BOOKINGS no longer imported');
+assert(!reportsSource.includes('bookingData'), 'Mock booking data module no longer referenced');
+assert(reportsSource.includes('fetchScopedBookings'), 'Bookings manifest fetches live scoped API data');
+assert(reportsSource.includes('bookingsLoading') && reportsSource.includes('bookingsError'), 'Bookings tab has loading and error states');
+assert(reportsSource.includes('No bookings found'), 'Bookings tab has an empty state');
+assert(reportsSource.includes('createReportSchedule') && reportsSource.includes('getReportSchedules'), 'Schedule Email persists via reports API');
+assert(!reportsSource.includes('scheduleSuccess'), 'Fake schedule success state removed');
+assert(!reportsSource.includes('Automated report schedule configured successfully'), 'Fake success message removed');
+assert(reportsApiSource.includes('/reports/schedules'), 'reportsApi targets /reports/schedules endpoints');
+assert(backendReportsSource.includes('report_schedules'), 'Backend persists report_schedules table');
+assert(reportsSource.includes('No email has been sent'), 'Schedule confirmation is truthful about delivery');
+assert(recsSource.includes('either no branches met the risk thresholds or matching items are already on record'), 'Generate-result empty message covers no-trigger and dedup cases');
+
+// TEST: Finance guided tour — role-scoped steps
+console.log('\n--- Finance Guided Tour ---');
+const VALID_TABS = new Set(['current', 'performance', 'finance', 'recommendations', 'simulator', 'reports']);
+const tourTabsFor = (role) => getFinanceTourSteps(role).map((s) => s.tab);
+
+const adminSteps = getFinanceTourSteps('Super Admin');
+const ownerSteps = getFinanceTourSteps('Franchise Owner');
+const managerSteps = getFinanceTourSteps('Branch Manager');
+const staffSteps = getFinanceTourSteps('Staff');
+
+assert(adminSteps.length === ownerSteps.length, 'Super Admin and Franchise Owner get the same authorized step count');
+assert(adminSteps.some((s) => s.tab === 'reports'), 'Super Admin tour includes Reports & Analytics');
+assert(ownerSteps.some((s) => s.tab === 'reports'), 'Franchise Owner tour includes Reports & Analytics');
+assert(!managerSteps.some((s) => s.tab === 'reports'), 'Branch Manager tour excludes hidden Reports tab');
+assert(managerSteps.some((s) => s.tab === 'recommendations') && managerSteps.some((s) => s.tab === 'simulator'), 'Branch Manager keeps recommendations and simulator steps');
+assert(staffSteps.length === RESTRICTED_FINANCE_TOUR_STEPS.length, 'Staff gets only the restricted notice');
+assert(staffSteps.every((s) => !s.targetId.startsWith('tour-tab-') && s.targetId === 'tour-tabs'), 'Staff steps never target privileged controls');
+assert(!staffSteps.some((s) => /generate|verify|export|recommendation/i.test(s.title)), 'Staff steps expose no finance actions');
+assert(getFinanceTourSteps('Franchise Manager').length === managerSteps.length, 'Franchise Manager aliases to Branch Manager steps');
+assert(getFinanceTourSteps(undefined).length === RESTRICTED_FINANCE_TOUR_STEPS.length, 'Unknown/missing role falls back to restricted steps');
+assert(getFinanceTourSteps('').length === RESTRICTED_FINANCE_TOUR_STEPS.length, 'Empty role falls back to restricted steps');
+assert(getFinanceTourSteps('Super Admin').every((s) => VALID_TABS.has(s.tab) && s.targetId && s.title && s.description), 'Every tour step has valid tab, target, title, description');
+assert(getFinanceTourSteps('Branch Manager').every((s) => s.targetId !== 'tour-tab-reports' && s.targetId !== 'tour-export-csv'), 'No step targets controls hidden from Branch Manager');
+
+// Tour wiring in the page and shared component
+const financePageSource = fs.readFileSync('./src/pages/consolidated/FinanceBranchPerformance.jsx', 'utf-8');
+const guidedTourSource = fs.readFileSync('./src/components/common/GuidedTour.jsx', 'utf-8');
+const financeRevSource = fs.readFileSync('./src/pages/finance/FinanceRevenue.jsx', 'utf-8');
+const branchPerfSource = fs.readFileSync('./src/pages/performance/BranchPerformance.jsx', 'utf-8');
+const recsPageSource = fs.readFileSync('./src/pages/finance/FinanceRecommendations.jsx', 'utf-8');
+
+assert(financePageSource.includes('GuidedTour') && financePageSource.includes('moduleKey="finance-performance"'), 'Finance page mounts GuidedTour with finance-performance key');
+assert(financePageSource.includes('Start Tour') && financePageSource.includes('tourReplayKey'), 'Discoverable Start Tour button with restart support');
+assert(financePageSource.includes('data-tour-id="tour-tabs"') && financePageSource.includes('data-tour-id="tour-tab-reports"'), 'Tab bar anchors present');
+['tour-performance-filters', 'tour-performance-table'].forEach((id) => assert(branchPerfSource.includes(`data-tour-id="${id}"`), `Anchor ${id} present`));
+['tour-finance-filters', 'tour-finance-kpis', 'tour-agent-panel', 'tour-finance-expenses'].forEach((id) => assert(financeRevSource.includes(`data-tour-id="${id}"`), `Anchor ${id} present`));
+['tour-verify-claims', 'tour-generate-button', 'tour-rec-filters', 'tour-rec-list'].forEach((id) => assert(recsPageSource.includes(`data-tour-id="${id}"`), `Anchor ${id} present`));
+['tour-reports-tabs', 'tour-export-csv', 'tour-schedule-email'].forEach((id) => assert(reportsSource.includes(`data-tour-id="${id}"`), `Anchor ${id} present`));
+
+// Shared tour mechanics: navigation, skip, finish, restart, keyboard
+['Skip Tour', 'Finish', 'Back', 'Next', 'ArrowLeft', 'ArrowRight', 'Escape', 'replayKey', 'travelsphere_tour_seen_'].forEach((token) =>
+  assert(guidedTourSource.includes(token), `GuidedTour supports ${token}`));
 
 console.log('\n====================================================');
 console.log(`TOTAL TESTS: ${passCount + failCount} | PASSED: ${passCount} | FAILED: ${failCount}`);

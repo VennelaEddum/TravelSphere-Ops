@@ -90,7 +90,7 @@ pip install -r requirements.txt
 
 # Initialize & Migrate Database
 python database/create_tables.py
-python database/seed_data.py
+python database/seed_data.py   # add synthetic demo metrics only with SEED_DEMO_DATA=true (see .env.example)
 python database/create_auth_tables.py
 python database/migrate_four_roles_hierarchy.py
 

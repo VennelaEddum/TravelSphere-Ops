@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 from backend import routes_finance
 from backend.auth_utils import create_access_token
 from backend.finance_agent import (
+    _format_facts_for_llm,
     _gemini_explanation,
     answer_finance_question,
     get_finance_snapshot,
@@ -305,6 +306,71 @@ class FinanceApiTests(unittest.TestCase):
             "backend.finance_agent.requests.post", return_value=fake_response
         ):
             self.assertEqual(_gemini_explanation(facts), "Revenue grew by 12 percent.")
+
+    def test_format_facts_for_llm_formats_display_values(self):
+        facts = {
+            "summary": {
+                "revenue": 940000.0,
+                "target": 1400000.0,
+                "expenses": None,
+                "net_after_expenses": None,
+                "remaining_target_gap": 460000.0,
+                "average_revenue_per_branch": 940000.0,
+                "cancellation_rate_percent": 16.82926829268293,
+                "target_achievement_percent": 67.14285714285714,
+                "bookings": 410,
+                "cancellations": 69,
+                "perf_records": 4,
+                "expense_records": 0,
+                "branch_count": 1,
+            },
+            "branches": [
+                {
+                    "branch_id": 1, "branch_name": "Alpha", "franchise_id": 1,
+                    "revenue": 940000.0, "target": 1400000.0, "expenses": None,
+                    "bookings": 410, "cancellations": 69,
+                    "perf_records": 4, "expense_records": 0,
+                }
+            ],
+            "requested_branches": [],
+            "requested_branch_comparison": [],
+            "expense_categories": [{"category": "Operations", "amount": 9500000.0}],
+            "anomalies": [],
+        }
+        formatted = _format_facts_for_llm(facts)
+        summary = formatted["summary"]
+        # Indian currency grouping with 2 decimals.
+        self.assertEqual(summary["revenue"], "₹9,40,000.00")
+        self.assertEqual(summary["remaining_target_gap"], "₹4,60,000.00")
+        self.assertEqual(formatted["expense_categories"][0]["amount"], "₹95,00,000.00")
+        # Percent fields are already percentages — formatted, never re-multiplied.
+        self.assertEqual(summary["cancellation_rate_percent"], "16.8%")
+        self.assertEqual(summary["target_achievement_percent"], "67.1%")
+        # Integer counts preserved as ints.
+        self.assertEqual(summary["bookings"], 410)
+        self.assertEqual(summary["perf_records"], 4)
+        self.assertIsInstance(summary["bookings"], int)
+        # Null/unverifiable values preserved exactly — never converted to zero.
+        self.assertIsNone(summary["expenses"])
+        self.assertIsNone(summary["net_after_expenses"])
+        self.assertIsNone(formatted["branches"][0]["expenses"])
+        # Nested branch money fields formatted.
+        self.assertEqual(formatted["branches"][0]["revenue"], "₹9,40,000.00")
+        self.assertEqual(formatted["branches"][0]["bookings"], 410)
+        # Original facts dict is not mutated.
+        self.assertEqual(facts["summary"]["revenue"], 940000.0)
+        self.assertEqual(facts["summary"]["cancellation_rate_percent"], 16.82926829268293)
+        self.assertEqual(facts["expense_categories"][0]["amount"], 9500000.0)
+
+    def test_format_facts_for_llm_edge_values(self):
+        formatted = _format_facts_for_llm({
+            "summary": {"revenue": 500.0, "target": 0.0, "expenses": 0.0},
+            "branches": [], "requested_branches": [],
+            "requested_branch_comparison": [], "expense_categories": [],
+        })["summary"]
+        self.assertEqual(formatted["revenue"], "₹500.00")
+        # Genuine recorded zero stays a formatted zero, not null.
+        self.assertEqual(formatted["expenses"], "₹0.00")
 
     def test_recommendation_generation_dedup_review_task_and_activity(self):
         headers = self.headers("super_admin")
@@ -903,6 +969,53 @@ class FinanceApiTests(unittest.TestCase):
         self.assertEqual(jan1["expenses"], 200)
         self.assertEqual(jan1["net_after_expenses"], 800)
         self.assertEqual(trend_response.json()["revenue_change_percent"], -50)
+
+    def test_performance_status_bands_include_watch(self):
+        # Isolate each achievement band on its own record_date.
+        conn = db_connection.get_connection()
+        conn.executemany(
+            """INSERT INTO performance_records
+               (branch_id, record_date, revenue, target, bookings, cancellations)
+               VALUES (1, ?, ?, 1000, 10, 1)""",
+            [("2026-03-01", 950), ("2026-03-02", 850), ("2026-03-03", 1000)],
+        )
+        conn.commit()
+        conn.close()
+
+        def cleanup():
+            conn = db_connection.get_connection()
+            conn.execute("DELETE FROM performance_records WHERE branch_id = 1 AND record_date IN ('2026-03-01','2026-03-02','2026-03-03')")
+            conn.commit()
+            conn.close()
+        self.addCleanup(cleanup)
+
+        def status_for(day):
+            res = self.client.get(
+                f"/api/v1/finance/branches?start_date={day}&end_date={day}",
+                headers=self.headers("super_admin"),
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            alpha = next(b for b in res.json()["branches"] if b["branch_id"] == 1)
+            beta = next(b for b in res.json()["branches"] if b["branch_id"] == 2)
+            return alpha["performance_status"], beta["performance_status"]
+
+        # 95% -> WATCH; branch with no records that day -> NO_TARGET
+        self.assertEqual(status_for("2026-03-01"), ("WATCH", "NO_TARGET"))
+        # 85% -> AT_RISK
+        self.assertEqual(status_for("2026-03-02"), ("AT_RISK", "NO_TARGET"))
+        # 100% -> TARGET_ACHIEVED
+        self.assertEqual(status_for("2026-03-03"), ("TARGET_ACHIEVED", "NO_TARGET"))
+        # 62.5% fixture case remains BELOW_TARGET and still feeds underperforming_branches
+        res = self.client.get(
+            "/api/v1/finance/branches?start_date=2026-01-01&end_date=2026-01-02&category=Rent",
+            headers=self.headers("super_admin"),
+        )
+        alpha = next(b for b in res.json()["branches"] if b["branch_id"] == 1)
+        self.assertEqual(alpha["performance_status"], "BELOW_TARGET")
+        self.assertIn(
+            {"branch_id": 1, "branch_name": alpha["branch_name"]},
+            res.json()["underperforming_branches"],
+        )
 
     def test_role_scopes_and_staff_denial(self):
         owner = self.client.get("/api/v1/finance/branches", headers=self.headers("franchise_owner"))

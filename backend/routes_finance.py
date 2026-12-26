@@ -357,6 +357,7 @@ def get_finance_branches(
             branch["performance_status"] = (
                 "NO_TARGET" if achievement is None else
                 "TARGET_ACHIEVED" if achievement >= 100 else
+                "WATCH" if achievement >= 90 else
                 "AT_RISK" if achievement >= 80 else "BELOW_TARGET"
             )
         ranked = sorted(branches, key=lambda branch: (-float(branch["revenue"] or 0), branch["branch_name"].casefold()))

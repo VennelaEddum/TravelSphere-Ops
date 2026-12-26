@@ -71,28 +71,32 @@ export const FinanceRevenue = () => {
         badge={<span className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-700">{role}</span>}
       />
 
-      <FinanceFilters
-        role={role}
-        branches={branches}
-        branchId={branchId}
-        franchiseId={franchiseId}
-        onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
-        onBranchChange={setBranchId}
-        startDate={startDate}
-        endDate={endDate}
-        onStartDateChange={setStartDate}
-        onEndDateChange={setEndDate}
-        category={category}
-        onCategoryChange={setCategory}
-        categories={availableCategories}
-        onRefresh={refresh}
-        loading={loading}
-      />
+      <div data-tour-id="tour-finance-filters">
+        <FinanceFilters
+          role={role}
+          branches={branches}
+          branchId={branchId}
+          franchiseId={franchiseId}
+          onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
+          onBranchChange={setBranchId}
+          startDate={startDate}
+          endDate={endDate}
+          onStartDateChange={setStartDate}
+          onEndDateChange={setEndDate}
+          category={category}
+          onCategoryChange={setCategory}
+          categories={availableCategories}
+          onRefresh={refresh}
+          loading={loading}
+        />
+      </div>
 
       <FinanceRequestState loading={loading} error={error} onRetry={refresh} />
 
       {!error && (
-        <FinanceAgentPanel startDate={startDate} endDate={endDate} branchId={branchId} />
+        <div data-tour-id="tour-agent-panel">
+          <FinanceAgentPanel startDate={startDate} endDate={endDate} branchId={branchId} />
+        </div>
       )}
 
       {loading || error ? null : !hasData ? (
@@ -102,7 +106,7 @@ export const FinanceRevenue = () => {
         />
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div data-tour-id="tour-finance-kpis" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard
               title="Total revenue"
               value={loading ? '' : formatCurrency(summary?.revenue)}
@@ -287,7 +291,7 @@ export const FinanceRevenue = () => {
             ) : <p className="p-6 text-center text-sm text-slate-500">No branches are available in this scope.</p>}
           </section>
 
-          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+          <section data-tour-id="tour-finance-expenses" className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
             <div className="border-b border-slate-100 p-4 sm:p-5">
               <h2 className="text-sm font-bold text-slate-900">Recorded expenses</h2>
               <p className="mt-1 text-xs text-slate-500">Showing the latest {Math.min(expenses.length, 10)} of {formatNumber(expenses.length)} matching entries.</p>
