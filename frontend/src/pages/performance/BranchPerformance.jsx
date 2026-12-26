@@ -1,462 +1,249 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { Award, Ban, Building2, CalendarCheck, Coins, Download } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
-import {
-  BarChart3,
-  Building2,
-  CalendarCheck,
-  Coins,
-  Ban,
-  TrendingUp,
-  AlertTriangle,
-  Sparkles,
-  Download,
-  Calendar,
-  Filter,
-  CheckCircle2,
-  ArrowUpRight,
-  ArrowDownRight,
-  Award
-} from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
-import { formatCurrency, formatLakhs, formatPercent, formatNumber } from '../../utils/formatters';
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  LineChart,
-  Line
-} from 'recharts';
+import { EmptyState } from '../../components/common/EmptyState';
+import { FinanceFilters, FinanceRequestState, getCurrentMonthRange } from '../../components/finance/FinanceFilters';
+import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
+import { formatCurrency, formatDate, formatNumber, formatPercent } from '../../utils/formatters';
 
-const FULL_BRANCH_METRICS = [
-  {
-    rank: 1,
-    branch: 'Bengaluru',
-    revenue: 500000,
-    target: 420000,
-    bookings: 160,
-    cancellations: 7,
-    cancellationRate: 4.38,
-    achievement: 119.05,
-    score: 96.2,
-    status: 'Achieved Target'
-  },
-  {
-    rank: 2,
-    branch: 'Mumbai',
-    revenue: 450000,
-    target: 400000,
-    bookings: 210,
-    cancellations: 12,
-    cancellationRate: 5.71,
-    achievement: 112.50,
-    score: 93.8,
-    status: 'Achieved Target'
-  },
-  {
-    rank: 3,
-    branch: 'Hyderabad',
-    revenue: 420000,
-    target: 400000,
-    bookings: 190,
-    cancellations: 15,
-    cancellationRate: 7.89,
-    achievement: 105.00,
-    score: 88.5,
-    status: 'Achieved Target'
-  },
-  {
-    rank: 4,
-    branch: 'Pune',
-    revenue: 380000,
-    target: 400000,
-    bookings: 175,
-    cancellations: 9,
-    cancellationRate: 5.14,
-    achievement: 95.00,
-    score: 84.0,
-    status: 'Below Target'
-  },
-  {
-    rank: 5,
-    branch: 'Nagpur',
-    revenue: 250000,
-    target: 350000,
-    bookings: 110,
-    cancellations: 18,
-    cancellationRate: 16.36,
-    achievement: 71.43,
-    score: 62.4,
-    status: 'Critical Alert'
-  }
-];
-
-const DAILY_PERF_TREND = [
-  { date: '15 Nov', Mumbai: 380000, Bengaluru: 420000, Hyderabad: 350000, Pune: 320000, Nagpur: 220000 },
-  { date: '16 Nov', Mumbai: 410000, Bengaluru: 450000, Hyderabad: 380000, Pune: 340000, Nagpur: 230000 },
-  { date: '17 Nov', Mumbai: 430000, Bengaluru: 480000, Hyderabad: 400000, Pune: 360000, Nagpur: 240000 },
-  { date: '18 Nov', Mumbai: 450000, Bengaluru: 500000, Hyderabad: 420000, Pune: 380000, Nagpur: 250000 }
-];
+const tooltipStyle = { backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' };
 
 export const BranchPerformance = () => {
-  const { user, role, selectedBranch } = useAuth();
+  const { user, role } = useAuth();
+  const initialRange = useMemo(getCurrentMonthRange, []);
+  const [startDate, setStartDate] = useState(initialRange.startDate);
+  const [endDate, setEndDate] = useState(initialRange.endDate);
+  const [branchId, setBranchId] = useState(
+    role === ROLES.BRANCH_MANAGER && user?.branchId ? String(user.branchId) : '',
+  );
+  const [franchiseId, setFranchiseId] = useState('');
+  const [sortBy, setSortBy] = useState('revenue');
+  const { summary, branches, trends, loading, error, refresh } = useFinanceDashboard({ branchId, franchiseId, startDate, endDate });
 
-  // If role is Franchise Owner, lock down to user's assigned branch
-  const activeBranch = role === ROLES.FRANCHISE_OWNER ? (user?.branchName || 'Mumbai') : selectedBranch;
+  const scopedBranches = franchiseId
+    ? branches.filter((branch) => String(branch.franchise_id) === franchiseId)
+    : branches;
+  const displayBranches = branchId
+    ? scopedBranches.filter((branch) => String(branch.branch_id) === branchId)
+    : scopedBranches;
+  const sortedBranches = [...displayBranches].sort((left, right) => {
+    const sortValue = (branch) => {
+      if (sortBy === 'achievement') return branch.target_achievement_percent ?? -1;
+      if (sortBy === 'expenses') return Number(branch.expenses || 0);
+      if (sortBy === 'net') return Number(branch.net_after_expenses || 0);
+      if (sortBy === 'cancellation') return branch.cancellation_rate_percent ?? -1;
+      return Number(branch.revenue || 0);
+    };
+    return sortValue(right) - sortValue(left);
+  });
+  const cancellationRate = summary?.cancellation_rate_percent ?? null;
+  const achievement = summary?.target_achievement_percent ?? null;
+  const hasData = trends.length > 0;
 
-  const displayData = activeBranch === 'All Branches'
-    ? FULL_BRANCH_METRICS
-    : FULL_BRANCH_METRICS.filter(b => b.branch === activeBranch);
-
-  const totalBranches = displayData.length;
-  const totalRevenue = displayData.reduce((acc, c) => acc + c.revenue, 0);
-  const totalTarget = displayData.reduce((acc, c) => acc + c.target, 0);
-  const totalBookings = displayData.reduce((acc, c) => acc + c.bookings, 0);
-  const totalCancellations = displayData.reduce((acc, c) => acc + c.cancellations, 0);
-  const overallCancellationRate = totalBookings > 0 ? (totalCancellations / totalBookings) * 100 : 0;
-  const avgScore = (displayData.reduce((acc, c) => acc + c.score, 0) / (totalBranches || 1)).toFixed(1);
-
-  // CSV download generator
-  const handleExportCSV = () => {
-    const headers = 'Rank,Branch,Actual Revenue,Target,Achievement (%),Bookings,Cancellations,Cancellation Rate (%),Performance Score,Status\n';
-    const rows = displayData.map(b =>
-      `${b.rank},"${b.branch}",${b.revenue},${b.target},${b.achievement}%,${b.bookings},${b.cancellations},${b.cancellationRate}%,${b.score},"${b.status}"`
-    ).join('\n');
-
-    const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
+  const exportCsv = () => {
+    const headers = ['Branch', 'Revenue', 'Target', 'Target Gap', 'Target Achievement (%)', 'Recorded Expenses', 'Net After Recorded Expenses', 'Bookings', 'Cancellations', 'Cancellation Rate (%)', 'Status'];
+    const rows = sortedBranches.map((branch) => {
+      const rate = branch.cancellation_rate_percent;
+      const achievement = branch.target_achievement_percent;
+      return [
+        branch.branch_name,
+        branch.revenue,
+        branch.target,
+        branch.remaining_target_gap ?? '',
+        achievement ?? '',
+        branch.expenses,
+        branch.net_after_expenses,
+        branch.bookings,
+        branch.cancellations,
+        rate ?? '',
+        branch.performance_status,
+      ];
+    });
+    const content = [headers, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `outlet_performance_${activeBranch.toLowerCase().replace(/\s+/g, '_')}.csv`);
-    document.body.appendChild(link);
+    link.download = 'branch-performance.csv';
     link.click();
-    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <PageHeader
-        title="Branch Performance Analysis"
-        subtitle="Milestone 1 Core Module: Audited branch performance metrics, revenue trajectories, target benchmarking, and cancellation scoring."
-        breadcrumbs={[
-          { label: 'Overview', href: '/dashboard' },
-          { label: 'Branch Performance' }
-        ]}
-        badge={
-          <Badge variant="primary" size="sm" className="bg-teal-50 text-teal-700 border-teal-200">
-            Milestone 1 Agent
-          </Badge>
-        }
-        actions={
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg hidden sm:inline-block">
-              ⚡ Python Performance Agent Verified Data
-            </span>
-            <Button variant="secondary" size="md" icon={Download} onClick={handleExportCSV}>
-              Export Performance CSV
-            </Button>
-          </div>
-        }
+        title="Branch Performance"
+        subtitle="Compare recorded branch revenue, targets, bookings, and cancellations."
+        breadcrumbs={[{ label: 'Overview', href: '/dashboard' }, { label: 'Branch Performance' }]}
+        badge={<Badge variant="primary" size="sm">{role === ROLES.SUPER_ADMIN ? 'Network view' : role === ROLES.FRANCHISE_OWNER ? 'Franchise view' : 'Assigned branch'}</Badge>}
+        actions={(
+          <Button variant="secondary" icon={Download} onClick={exportCsv} disabled={!displayBranches.length}>
+            Export CSV
+          </Button>
+        )}
       />
 
-      {/* 5 Milestone 1 Core KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <MetricCard
-          title="Monitored Branches"
-          value={formatNumber(totalBranches)}
-          subtext={activeBranch === 'All Branches' ? 'All active franchises' : `${activeBranch} Outlet`}
-          icon={Building2}
-          variant="teal"
+      <FinanceFilters
+        role={role}
+        branches={branches}
+        branchId={branchId}
+        franchiseId={franchiseId}
+        onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
+        onBranchChange={setBranchId}
+        startDate={startDate}
+        endDate={endDate}
+        onStartDateChange={setStartDate}
+        onEndDateChange={setEndDate}
+        onRefresh={refresh}
+        loading={loading}
+      />
+      <FinanceRequestState loading={loading} error={error} onRetry={refresh} />
+
+      {loading || error ? null : !hasData ? (
+        <EmptyState
+          title="No performance records for this period"
+          description="Choose another date range or branch. Performance metrics are calculated from recorded database entries."
         />
-
-        <MetricCard
-          title="Total Bookings"
-          value={formatNumber(totalBookings)}
-          subtext="Volume processed"
-          icon={CalendarCheck}
-          variant="navy"
-          trend="+12% MoM"
-          trendType="up"
-        />
-
-        <MetricCard
-          title="Actual Revenue"
-          value={formatLakhs(totalRevenue)}
-          subtext={`Target: ${formatLakhs(totalTarget)}`}
-          icon={Coins}
-          variant="emerald"
-          trend={totalRevenue >= totalTarget ? 'Target Achieved' : 'Deficit'}
-          trendType={totalRevenue >= totalTarget ? 'up' : 'down'}
-        />
-
-        <MetricCard
-          title="Cancellation Rate"
-          value={formatPercent(overallCancellationRate)}
-          subtext={`${totalCancellations} total cancels`}
-          icon={Ban}
-          variant="amber"
-          trend="Threshold: < 10%"
-          trendType={overallCancellationRate < 10 ? 'up' : 'down'}
-        />
-
-        <MetricCard
-          title="Performance Index"
-          value={`${avgScore} / 100`}
-          subtext="Multi-factor score"
-          icon={Award}
-          variant="indigo"
-          trend="Strong"
-          trendType="up"
-        />
-      </div>
-
-      {/* Primary Recharts Visualizations */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Revenue vs Target Bar Chart */}
-        <div className="lg:col-span-7 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Branch Revenue vs. Revenue Target</h3>
-              <p className="text-xs text-slate-500">Benchmark comparison of actual revenue vs assigned targets</p>
-            </div>
-            <Badge variant="primary" size="sm">Milestone 1 Benchmark</Badge>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+            <MetricCard title="Branches in scope" value={loading ? '' : formatNumber(displayBranches.length)} subtext="Visible to your role" icon={Building2} variant="teal" loading={loading} />
+            <MetricCard title="Total bookings" value={loading ? '' : formatNumber(summary?.bookings)} subtext="Performance records" icon={CalendarCheck} variant="navy" loading={loading} />
+            <MetricCard title="Revenue vs target" value={loading ? '' : `${formatCurrency(summary?.revenue)} / ${formatCurrency(summary?.target)}`} subtext="Selected reporting period" icon={Coins} variant="emerald" loading={loading} />
+            <MetricCard title="Target achievement" value={loading ? '' : (achievement === null ? '—' : formatPercent(achievement))} subtext={summary?.target ? 'Revenue divided by target' : 'No target recorded'} icon={Award} variant="indigo" loading={loading} />
+            <MetricCard title="Cancellation rate" value={loading ? '' : (cancellationRate === null ? '—' : formatPercent(cancellationRate))} subtext={`${formatNumber(summary?.cancellations)} cancellations`} icon={Ban} variant="amber" loading={loading} />
+            <MetricCard title="Remaining target gap" value={loading ? '' : summary?.target ? formatCurrency(Math.max(summary.target - summary.revenue, 0)) : 'N/A'} subtext="Zero when target is met" icon={Award} variant="rose" loading={loading} />
           </div>
 
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={displayData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="branch" stroke="#64748b" fontSize={12} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={11} tickFormatter={(val) => `₹${val / 1000}k`} tickLine={false} />
-                <Tooltip
-                  formatter={(value) => [formatCurrency(value), '']}
-                  contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
-                />
-                <Legend iconType="circle" wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
-                <Bar dataKey="revenue" name="Actual Revenue (₹)" fill="#0d9488" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="target" name="Target (₹)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
+              <h2 className="text-sm font-bold text-slate-900">Revenue vs target by branch</h2>
+              <p className="mb-4 mt-1 text-xs text-slate-500">Totals for the selected reporting period</p>
+              {displayBranches.length ? (
+                <div className="h-72 min-w-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={displayBranches} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="branch_name" tick={{ fontSize: 11 }} />
+                      <YAxis tickFormatter={(value) => `₹${Math.round(value / 1000)}k`} tick={{ fontSize: 11 }} />
+                      <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={tooltipStyle} />
+                      <Legend />
+                      <Bar dataKey="revenue" name="Revenue" fill="#0d9488" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="target" name="Target" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : <p className="py-14 text-center text-sm text-slate-500">No branches in this scope.</p>}
+            </section>
 
-        {/* Daily Revenue Trend Line Chart */}
-        <div className="lg:col-span-5 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Daily Revenue Trajectory (15-18 Nov)</h3>
-              <p className="text-xs text-slate-500">Trend comparison across franchise network</p>
-            </div>
-            <span className="text-xs text-teal-600 font-semibold flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5" /> Trajectory
-            </span>
-          </div>
-
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={DAILY_PERF_TREND} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="date" stroke="#64748b" fontSize={12} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={11} tickFormatter={(val) => `₹${val / 1000}k`} tickLine={false} />
-                <Tooltip
-                  formatter={(value) => [formatCurrency(value), '']}
-                  contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
-                />
-                <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
-                {activeBranch === 'All Branches' ? (
-                  <>
-                    <Line type="monotone" dataKey="Bengaluru" stroke="#0d9488" strokeWidth={2.5} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Mumbai" stroke="#3b82f6" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Hyderabad" stroke="#8b5cf6" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Pune" stroke="#f59e0b" strokeWidth={2} dot={{ r: 3 }} />
-                    <Line type="monotone" dataKey="Nagpur" stroke="#f43f5e" strokeWidth={2} strokeDasharray="4 4" dot={{ r: 3 }} />
-                  </>
-                ) : (
-                  <Line type="monotone" dataKey={activeBranch} stroke="#0d9488" strokeWidth={3} dot={{ r: 4 }} name={`${activeBranch} Revenue`} />
-                )}
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </div>
-
-      {/* Branch Performance Rankings Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Branch Performance Ranking & Scoring Ledger</h3>
-            <p className="text-xs text-slate-500">
-              Evaluated with Python Agentic heuristics: Achievement % + Booking Volume - Cancellation Penalty
-            </p>
-          </div>
-          <Badge variant="default" size="sm">5 Outlets Evaluated</Badge>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200">
-              <tr>
-                <th className="py-3 px-4 font-semibold text-center">Rank</th>
-                <th className="py-3 px-4 font-semibold">Franchise Branch</th>
-                <th className="py-3 px-4 font-semibold">Actual Revenue</th>
-                <th className="py-3 px-4 font-semibold">Target Revenue</th>
-                <th className="py-3 px-4 font-semibold">Achievement (%)</th>
-                <th className="py-3 px-4 font-semibold">Bookings</th>
-                <th className="py-3 px-4 font-semibold">Cancellation Rate</th>
-                <th className="py-3 px-4 font-semibold">Score Index</th>
-                <th className="py-3 px-4 font-semibold">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {displayData.map((b) => (
-                <tr key={b.branch} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-3 px-4 text-center">
-                    <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full font-bold text-xs ${
-                      b.rank === 1 ? 'bg-amber-100 text-amber-800 ring-2 ring-amber-300' :
-                      b.rank === 2 ? 'bg-slate-200 text-slate-800' :
-                      b.rank === 3 ? 'bg-amber-50 text-amber-900' : 'text-slate-500'
-                    }`}>
-                      {b.rank}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 font-bold text-slate-900">{b.branch}</td>
-                  <td className="py-3 px-4 font-bold text-slate-900">{formatCurrency(b.revenue)}</td>
-                  <td className="py-3 px-4 text-slate-500">{formatCurrency(b.target)}</td>
-                  <td className="py-3 px-4">
-                    <span className={`font-bold ${b.achievement >= 100 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {formatPercent(b.achievement)}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-slate-700 font-medium">{b.bookings} pax</td>
-                  <td className="py-3 px-4">
-                    <span className={`font-medium ${b.cancellationRate > 10 ? 'text-rose-600 font-bold' : 'text-slate-600'}`}>
-                      {formatPercent(b.cancellationRate)}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4">
-                    <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
-                      {b.score} / 100
-                    </span>
-                  </td>
-                  <td className="py-3 px-4">
-                    <Badge variant={b.achievement >= 100 ? 'success' : b.cancellationRate > 10 ? 'danger' : 'warning'} size="sm">
-                      {b.status}
-                    </Badge>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Top vs Underperforming Highlights & Heuristic Alerts */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Top Performers */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <span className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600">
-                <ArrowUpRight className="w-4 h-4" />
-              </span>
-              Top Performing Outlets
-            </h3>
-            <Badge variant="success" size="sm">Benchmark</Badge>
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
+              <h2 className="text-sm font-bold text-slate-900">Daily revenue trend</h2>
+              <p className="mb-4 mt-1 text-xs text-slate-500">Revenue and target totals by date</p>
+              {trends.length ? (
+                <div className="h-72 min-w-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={trends} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="date" tickFormatter={formatDate} tick={{ fontSize: 11 }} />
+                      <YAxis tickFormatter={(value) => `₹${Math.round(value / 1000)}k`} tick={{ fontSize: 11 }} />
+                      <Tooltip labelFormatter={formatDate} formatter={(value) => formatCurrency(value)} contentStyle={tooltipStyle} />
+                      <Legend />
+                      <Line type="monotone" dataKey="revenue" name="Revenue" stroke="#0d9488" strokeWidth={2.5} dot={false} />
+                      <Line type="monotone" dataKey="target" name="Target" stroke="#64748b" strokeWidth={2} dot={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : <p className="py-14 text-center text-sm text-slate-500">No dated records match these filters.</p>}
+            </section>
           </div>
 
-          <div className="mt-4 space-y-3">
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between">
-              <div>
-                <p className="text-sm font-bold text-slate-900">Bengaluru Flagship Outlet</p>
-                <p className="text-xs text-slate-500">₹5,00,000 Revenue &bull; ₹80,000 Surplus &bull; 4.38% Cancel Rate</p>
+          <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
+            <h2 className="text-sm font-bold text-slate-900">Bookings and cancellations</h2>
+            <p className="mb-4 mt-1 text-xs text-slate-500">Daily counts from performance records</p>
+            {trends.some((trend) => trend.bookings || trend.cancellations) ? (
+              <div className="h-64 min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={trends} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="date" tickFormatter={formatDate} tick={{ fontSize: 11 }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <Tooltip labelFormatter={formatDate} contentStyle={tooltipStyle} />
+                    <Legend />
+                    <Line type="monotone" dataKey="bookings" name="Bookings" stroke="#0d9488" strokeWidth={2.5} dot={false} />
+                    <Line type="monotone" dataKey="cancellations" name="Cancellations" stroke="#f43f5e" strokeWidth={2} dot={false} />
+                  </LineChart>
+                </ResponsiveContainer>
               </div>
-              <span className="text-sm font-bold text-emerald-600">+119.05%</span>
-            </div>
+            ) : <p className="py-12 text-center text-sm text-slate-500">No booking or cancellation counts match these filters.</p>}
+          </section>
 
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between">
-              <div>
-                <p className="text-sm font-bold text-slate-900">Mumbai West Outlet</p>
-                <p className="text-xs text-slate-500">₹4,50,000 Revenue &bull; 210 Bookings (Highest Volume)</p>
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+            <div className="border-b border-slate-100 p-4 sm:p-5">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Branch performance details</h2>
+                  <p className="mt-1 text-xs text-slate-500">Net is revenue less recorded expenses only.</p>
+                </div>
+                <label className="text-xs font-medium text-slate-600">Sort by
+                  <select aria-label="Sort branches by" value={sortBy} onChange={(event) => setSortBy(event.target.value)} className="ml-2 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-800">
+                    <option value="revenue">Revenue</option><option value="achievement">Target achievement</option>
+                    <option value="expenses">Expenses</option><option value="net">Net after expenses</option>
+                    <option value="cancellation">Cancellation rate</option>
+                  </select>
+                </label>
               </div>
-              <span className="text-sm font-bold text-emerald-600">+112.50%</span>
             </div>
-          </div>
-        </div>
-
-        {/* Underperforming Outlets */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <span className="p-1.5 rounded-lg bg-rose-50 text-rose-600">
-                <ArrowDownRight className="w-4 h-4" />
-              </span>
-              Underperforming Outlets Requiring Intervention
-            </h3>
-            <Badge variant="danger" size="sm">Action Required</Badge>
-          </div>
-
-          <div className="mt-4 space-y-3">
-            <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-100 flex items-center justify-between">
-              <div>
-                <p className="text-sm font-bold text-slate-900">Nagpur Central Outlet</p>
-                <p className="text-xs text-rose-700">₹1,00,000 Target Deficit &bull; 16.36% Cancellation Spike</p>
+            {displayBranches.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-xs sm:text-sm">
+                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                    <tr><th className="px-4 py-3">Rank</th><th className="px-4 py-3">Branch</th><th className="px-4 py-3 text-right">Revenue</th><th className="px-4 py-3 text-right">Target</th><th className="px-4 py-3 text-right">Gap</th><th className="px-4 py-3 text-right">Achievement</th><th className="px-4 py-3 text-right">Expenses</th><th className="px-4 py-3 text-right">Net after expenses</th><th className="px-4 py-3 text-right">Bookings</th><th className="px-4 py-3 text-right">Cancellation rate</th><th className="px-4 py-3">Status</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sortedBranches.map((branch, index) => {
+                      const branchAchievement = branch.target_achievement_percent;
+                      const branchCancellationRate = branch.cancellation_rate_percent;
+                      const branchGap = branch.remaining_target_gap;
+                      const status = branch.performance_status === 'NO_TARGET' ? 'No target' : branch.performance_status === 'TARGET_ACHIEVED' ? 'Target achieved' : branch.performance_status === 'AT_RISK' ? 'At risk' : 'Below target';
+                      return (
+                        <tr key={branch.branch_id}>
+                          <td className="px-4 py-3 text-slate-500">{branch.revenue_rank ?? index + 1}</td>
+                          <td className="px-4 py-3 font-semibold text-slate-800">{branch.branch_name}</td>
+                          <td className="px-4 py-3 text-right">{formatCurrency(branch.revenue)}</td>
+                          <td className="px-4 py-3 text-right">{formatCurrency(branch.target)}</td>
+                          <td className="px-4 py-3 text-right">{branchGap === null ? 'N/A' : formatCurrency(branchGap)}</td>
+                          <td className="px-4 py-3 text-right">{branchAchievement === null ? '—' : formatPercent(branchAchievement)}</td>
+                          <td className="px-4 py-3 text-right">{formatCurrency(branch.expenses)}</td>
+                          <td className="px-4 py-3 text-right">{formatCurrency(branch.net_after_expenses)}</td>
+                          <td className="px-4 py-3 text-right">{formatNumber(branch.bookings)}</td>
+                          <td className="px-4 py-3 text-right">{branchCancellationRate === null ? '—' : formatPercent(branchCancellationRate)}</td>
+                          <td className="px-4 py-3">{status}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-              <span className="text-sm font-bold text-rose-600">71.43%</span>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-amber-50/50 border border-amber-100 flex items-center justify-between">
-              <div>
-                <p className="text-sm font-bold text-slate-900">Pune Deccan Pride Outlet</p>
-                <p className="text-xs text-amber-700">₹20,000 Minor Deficit &bull; 5.14% Cancellation Rate</p>
-              </div>
-              <span className="text-sm font-bold text-amber-600">95.00%</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* AI Recommendation Cards (Milestone 1 Agent Heuristics) */}
-      <div className="bg-gradient-to-br from-navy-900 via-navy-950 to-teal-950 text-white p-6 rounded-2xl shadow-md">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-teal-400" />
-            <h3 className="text-base font-bold text-white">Performance Agent Strategic Recommendations</h3>
-          </div>
-          <Badge variant="navy" size="sm" className="bg-teal-400/20 text-teal-300 border-teal-400/30">
-            Milestone 1 Logic
-          </Badge>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-4 rounded-xl bg-navy-800/60 border border-navy-700/60 text-xs leading-relaxed space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-teal-300">Nagpur Action Plan: Deficit Recovery</span>
-              <span className="text-[10px] text-rose-400 font-semibold uppercase">High Priority</span>
-            </div>
-            <p className="text-slate-300">
-              Nagpur is operating ₹1,00,000 below target. Review booking performance and customer enquiries. Reallocate ₹25,000 promotional budget to Goa flash sales and investigate 18 cancellations for vendor refund bottlenecks.
-            </p>
-          </div>
-
-          <div className="p-4 rounded-xl bg-navy-800/60 border border-navy-700/60 text-xs leading-relaxed space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-teal-300">Bengaluru & Mumbai: Capacity Expansion</span>
-              <span className="text-[10px] text-emerald-400 font-semibold uppercase">Opportunity</span>
-            </div>
-            <p className="text-slate-300">
-              Both branches have exceeded target (&gt;112%). Booking trends indicate unmet demand for Himachal and Kerala departures. The Performance Agent suggests adding 15 additional seats with airline and hotel partners.
-            </p>
-          </div>
-        </div>
-      </div>
+            ) : <p className="p-6 text-center text-sm text-slate-500">No branch performance records available.</p>}
+          </section>
+        </>
+      )}
     </div>
   );
 };

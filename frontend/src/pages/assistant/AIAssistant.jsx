@@ -45,6 +45,8 @@ export const AIAssistant = () => {
     switch (role) {
       case ROLES.SUPER_ADMIN:
         return [
+          'Summarize network financial performance and target achievement',
+          'Compare branch revenue, expenses, and cancellations this month',
           'Summarize network-wide revenue and identify top performing franchises',
           'Check franchise compliance and license audit status across all regions',
           'Show me pending registration approvals and user counts by role',
@@ -52,6 +54,8 @@ export const AIAssistant = () => {
         ];
       case ROLES.FRANCHISE_OWNER:
         return [
+          'Which branches in my franchise are below their revenue targets?',
+          'Compare revenue, expenses, and cancellations across my branches',
           `How is my franchise (${user?.franchiseName || 'West Coast Tourism Holdings'}) performing this quarter?`,
           'Show revenue and booking breakdown across my branches',
           'Which staff members in our franchise have the highest task completions?',
@@ -60,6 +64,8 @@ export const AIAssistant = () => {
       case ROLES.BRANCH_MANAGER:
       case ROLES.FRANCHISE_MANAGER:
         return [
+          'Summarize this month’s revenue, expenses, and cancellation rate for my branch',
+          'Why is my branch below its revenue target?',
           `What is today's booking status for ${user?.branchName || 'Mumbai'} branch?`,
           'Show operational task completion rate for my branch staff',
           'Are there any pending customer vouchers or high priority tasks?',
@@ -97,13 +103,14 @@ export const AIAssistant = () => {
     setLoading(true);
 
     try {
-      const res = await sendAssistantChat(textToSend, user?.id, user?.franchiseId, user?.branchId);
+      const res = await sendAssistantChat(textToSend);
       const reply = res?.reply || res?.message || 'I have analyzed your request based on current SQLite records.';
 
       const assistantMsg = {
         id: (Date.now() + 1).toString(),
         sender: 'assistant',
         text: reply,
+        agentSource: res?.agent_source,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
       setMessages((prev) => [...prev, assistantMsg]);
@@ -203,6 +210,11 @@ export const AIAssistant = () => {
                     : 'bg-white border border-slate-200 text-slate-800 rounded-tl-none space-y-1.5'
                 }`}
               >
+                {m.agentSource && (
+                  <span className="inline-flex mb-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-teal-700">
+                    {m.agentSource}
+                  </span>
+                )}
                 <div className="whitespace-pre-wrap">{m.text}</div>
                 <div
                   className={`text-[10px] text-right mt-1 font-medium ${

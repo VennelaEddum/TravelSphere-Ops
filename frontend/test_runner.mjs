@@ -1,5 +1,20 @@
 import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute } from './src/utils/rolePermissions.js';
 import { formatCurrency, formatLakhs, formatPercent, formatNumber, formatDate } from './src/utils/formatters.js';
+import { aggregateExpenseCategories, getTargetAchievement } from './src/utils/financeMetrics.js';
+import api from './src/api/client.js';
+import {
+  getAllFinanceExpenses,
+  analyzeFinance,
+  completeFinanceRecommendation,
+  generateFinanceRecommendations,
+  getFinanceRecommendationActivity,
+  getFinanceRecommendations,
+  getFinanceBranches,
+  getFinanceExpenses,
+  getFinanceSummary,
+  getFinanceTrends,
+  reviewFinanceRecommendation,
+} from './src/api/financeApi.js';
 import {
   DEMO_ACCOUNTS,
   loginUser,
@@ -33,6 +48,51 @@ assert(formatLakhs(2000000) === '₹20.00 L', 'formatLakhs formats ₹20.00 L co
 assert(formatPercent(112.5) === '112.5%', 'formatPercent formats 112.5%');
 assert(formatNumber(845) === '845', 'formatNumber formats 845');
 assert(formatDate('2026-11-18').includes('2026'), 'formatDate formats 2026-11-18');
+
+// Finance metrics are derived from API records without inventing values.
+const expenseMix = aggregateExpenseCategories([
+  { category: 'Rent', amount: 10 },
+  { category: 'Rent', amount: 5 },
+  { category: 'Travel', amount: 8 }
+]);
+assert(expenseMix[0].name === 'Rent' && expenseMix[0].amount === 15, 'Finance expense categories aggregate actual entries');
+assert(getTargetAchievement(75, 100) === 75, 'Target achievement uses actual revenue and target');
+assert(getTargetAchievement(75, 0) === null, 'Target achievement is unavailable when no target exists');
+
+const financeApiCalls = [];
+const originalApiPost = api.post;
+api.get = async (path, config = {}) => {
+  financeApiCalls.push({ path, params: config.params });
+  return { data: path.endsWith('/expenses') ? { expenses: [] } : {} };
+};
+await getFinanceSummary({ branch_id: 7 });
+await getFinanceBranches({ start_date: '2026-11-01' });
+await getFinanceTrends({ end_date: '2026-11-26' });
+await getFinanceExpenses({ category: 'Travel' });
+await getAllFinanceExpenses({ branch_id: 7 });
+api.post = async (path, body, config = {}) => {
+  financeApiCalls.push({ path, body, params: config.params });
+  return { data: { count: 0, recommendations: [], activities: [] } };
+};
+await analyzeFinance({ question: 'Analyze finance', branch_id: 7, start_date: '2026-11-01' });
+await getFinanceRecommendations({ status: 'PENDING' });
+await generateFinanceRecommendations({ start_date: '2026-11-01' });
+await reviewFinanceRecommendation(3, { status: 'APPROVED' });
+await completeFinanceRecommendation(3);
+await getFinanceRecommendationActivity(3);
+api.post = originalApiPost;
+assert(
+  financeApiCalls.map((call) => call.path).join('|') === [
+    '/finance/summary', '/finance/branches', '/finance/trends', '/finance/expenses', '/finance/expenses',
+    '/finance/agent/analyze',
+    '/finance/recommendations', '/finance/recommendations/generate', '/finance/recommendations/3/review',
+    '/finance/recommendations/3/complete', '/finance/recommendations/3/activity'
+  ].join('|'),
+  'Finance API service calls dashboard and recommendation endpoints'
+);
+assert(financeApiCalls[4].params.limit === 100 && financeApiCalls[4].params.offset === 0, 'Expense category loading uses API pagination');
+assert(financeApiCalls[7].params.start_date === '2026-11-01', 'Recommendation generation forwards date filters');
+assert(financeApiCalls[5].body.branch_id === 7 && financeApiCalls[5].body.start_date === '2026-11-01', 'Finance Agent analysis forwards dashboard filters');
 
 // TEST 2: Demo Accounts Verification (All 4 Roles)
 console.log('\n--- 2. Testing 4-Role Demo Accounts Configuration ---');
@@ -101,7 +161,8 @@ assert(canUserAccessRoute(ROLES.FRANCHISE_OWNER, '/notifications'), 'Franchise O
 // Branch Manager Permissions
 assert(canUserAccessRoute(ROLES.BRANCH_MANAGER, '/dashboard'), 'Branch Manager -> /dashboard');
 assert(!canUserAccessRoute(ROLES.BRANCH_MANAGER, '/franchise-management'), 'Branch Manager is BLOCKED from /franchise-management');
-assert(!canUserAccessRoute(ROLES.BRANCH_MANAGER, '/finance-performance'), 'Branch Manager is BLOCKED from /finance-performance');
+assert(canUserAccessRoute(ROLES.BRANCH_MANAGER, '/finance-performance'), 'Branch Manager can access finance for their assigned branch');
+assert(canUserAccessRoute(ROLES.BRANCH_MANAGER, '/finance'), 'Branch Manager can use the legacy finance route');
 assert(canUserAccessRoute(ROLES.BRANCH_MANAGER, '/booking-resources'), 'Branch Manager -> /booking-resources');
 assert(canUserAccessRoute(ROLES.BRANCH_MANAGER, '/workforce'), 'Branch Manager -> /workforce');
 assert(canUserAccessRoute(ROLES.BRANCH_MANAGER, '/customer-marketing'), 'Branch Manager -> /customer-marketing');

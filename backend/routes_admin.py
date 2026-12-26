@@ -1,29 +1,43 @@
+import re
+import secrets
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, HTTPException, status, Query, Header, Depends
+from fastapi import APIRouter, HTTPException, status, Query, Depends, Request
 from database.db_connection import get_connection
-from backend.schemas import ApproveRequest, RejectRequest, CreateStaffRequest
-from backend.auth_utils import decode_access_token, hash_password
+from backend.schemas import (
+    ApproveRequest, RejectRequest, CreateStaffRequest,
+    FranchiseCreate, FranchiseUpdate, BranchCreate, BranchUpdate, AssignManagerRequest
+)
+from backend.auth_utils import hash_password
+from backend.security import (
+    ROLE_SUPER_ADMIN, ROLE_FRANCHISE_OWNER, ROLE_BRANCH_MANAGER, ROLE_STAFF,
+    get_current_user, require_roles, log_activity, client_ip, deny,
+    can_access_branch, can_access_franchise, normalize_role
+)
 from backend.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/admin", tags=["Super Admin & User Management"])
 
-def get_current_user(authorization: Optional[str] = Header(None)):
-    """Extract and verify JWT token claims."""
-    if not authorization:
-        # Fallback for dev/demo if header omitted
-        return {"role": "Super Admin", "userId": 1, "franchiseId": None, "branchId": None}
-    
-    parts = authorization.split(" ")
-    if len(parts) == 2 and parts[0].lower() == "bearer":
-        token = parts[1]
-        payload = decode_access_token(token)
-        if payload:
-            return payload
-    return {"role": "Super Admin", "userId": 1, "franchiseId": None, "branchId": None}
+# Role guards. Every route below declares one of these as a dependency, so an anonymous or
+# unauthorized call is rejected (401/403) BEFORE any handler code or database query runs.
+admin_only = require_roles(ROLE_SUPER_ADMIN)
+admin_or_owner = require_roles(ROLE_SUPER_ADMIN, ROLE_FRANCHISE_OWNER)
+user_provisioners = require_roles(ROLE_SUPER_ADMIN, ROLE_FRANCHISE_OWNER, ROLE_BRANCH_MANAGER)
+
+
+def _actor_label(user: dict) -> str:
+    return f"{user.get('name') or user.get('email') or 'Super Admin'} ({user.get('role')})"
+
+
+# ==============================================================================
+# REGISTRATION REVIEW (Super Admin only)
+# ==============================================================================
 
 @router.get("/registrations")
-def get_all_registrations(status_filter: Optional[str] = Query("ALL", alias="status")):
+def get_all_registrations(
+    status_filter: Optional[str] = Query("ALL", alias="status"),
+    current_user: dict = Depends(admin_only)
+):
     """Retrieve registration requests for Super Admin review."""
     conn = get_connection()
     cursor = conn.cursor()
@@ -45,7 +59,7 @@ def get_all_registrations(status_filter: Optional[str] = Query("ALL", alias="sta
             FROM registration_requests
             ORDER BY id DESC
         """)
-    
+
     rows = [dict(row) for row in cursor.fetchall()]
 
     # Also compute summary statistics
@@ -65,132 +79,163 @@ def get_all_registrations(status_filter: Optional[str] = Query("ALL", alias="sta
         }
     }
 
+
 @router.post("/registrations/{ref_id}/approve")
-def approve_registration(ref_id: str, payload: Optional[ApproveRequest] = None):
-    """Super Admin approves a registration request and activates the user account."""
+def approve_registration(
+    ref_id: str,
+    payload: Optional[ApproveRequest] = None,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    """
+    Super Admin approves a registration request and activates the user account.
+
+    The approving administrator may explicitly assign the franchise and branch
+    (payload.franchiseId / payload.branchId). Without an explicit assignment the
+    legacy behaviour (derive from the requested branch name) is used.
+    """
+    reviewer = _actor_label(current_user)
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM registration_requests WHERE reference_id = ?", (ref_id,))
-    req = cursor.fetchone()
+    try:
+        cursor.execute("SELECT * FROM registration_requests WHERE reference_id = ?", (ref_id,))
+        req = cursor.fetchone()
 
-    if not req:
-        conn.close()
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Registration request with reference '{ref_id}' not found."
+        if not req:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Registration request with reference '{ref_id}' not found."
+            )
+
+        if req["status"] == "APPROVED":
+            return {
+                "success": True,
+                "message": f"Registration request {ref_id} is already approved and active.",
+                "reference_id": ref_id,
+                "status": "APPROVED"
+            }
+
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+        # Map role
+        assigned_role = req["account_type"]
+        if assigned_role in ["Franchise Manager", "Branch Manager"]:
+            assigned_role = ROLE_BRANCH_MANAGER
+
+        explicit_branch = payload.branchId if payload else None
+        explicit_franchise = payload.franchiseId if payload else None
+
+        # 1. Resolve franchise & branch assignment
+        branch_name = req["branch_name"] or req["org_name"] or "Mumbai"
+
+        if explicit_branch:
+            cursor.execute(
+                "SELECT branch_id, branch_name, franchise_id, is_active FROM branches WHERE branch_id = ?",
+                (explicit_branch,)
+            )
+            chosen = cursor.fetchone()
+            if not chosen or not chosen["is_active"]:
+                raise HTTPException(status_code=400, detail="The selected branch does not exist or is inactive.")
+            if explicit_franchise and explicit_franchise != chosen["franchise_id"]:
+                raise HTTPException(status_code=400, detail="The selected branch does not belong to the selected franchise.")
+            branch_id = chosen["branch_id"]
+            branch_name = chosen["branch_name"]
+            franchise_id = chosen["franchise_id"]
+        elif explicit_franchise:
+            if assigned_role == ROLE_BRANCH_MANAGER:
+                raise HTTPException(status_code=400, detail="Branch Manager approvals require a specific branch assignment.")
+            cursor.execute("SELECT franchise_id, status FROM franchises WHERE franchise_id = ?", (explicit_franchise,))
+            chosen_franchise = cursor.fetchone()
+            if not chosen_franchise:
+                raise HTTPException(status_code=400, detail="The selected franchise does not exist.")
+            franchise_id = chosen_franchise["franchise_id"]
+            branch_id = None
+        else:
+            # Legacy behaviour: derive from the requested branch name
+            cursor.execute("SELECT branch_id, franchise_id FROM branches WHERE branch_name = ?", (branch_name,))
+            branch_row = cursor.fetchone()
+            if not branch_row:
+                fid = 1 if "mumbai" in branch_name.lower() or "pune" in branch_name.lower() else 2
+                cursor.execute(
+                    "INSERT INTO branches (branch_name, city, is_active, franchise_id) VALUES (?, ?, 1, ?)",
+                    (branch_name, req["location"] or "India", fid)
+                )
+                branch_id = cursor.lastrowid
+                franchise_id = fid
+            else:
+                branch_id = branch_row["branch_id"]
+                franchise_id = branch_row["franchise_id"]
+
+        # A Franchise Owner is scoped to a franchise, not to a single branch
+        if assigned_role == ROLE_FRANCHISE_OWNER:
+            branch_id = None
+
+        # 2. Activate or Create user in `users` table
+        email_clean = req["email"].lower().strip()
+        cursor.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email_clean,))
+        existing_user = cursor.fetchone()
+
+        default_title = (
+            "Franchise Partner & Principal"
+            if assigned_role == ROLE_FRANCHISE_OWNER
+            else "Branch Operations Manager"
         )
 
-    if req["status"] == "APPROVED":
+        if existing_user:
+            cursor.execute("""
+                UPDATE users
+                SET role = ?, title = ?, branch_id = ?, branch_name = ?, franchise_id = ?,
+                    city = ?, password_hash = ?, is_active = 1, registration_ref = ?
+                WHERE id = ?
+            """, (
+                assigned_role, default_title, branch_id, branch_name, franchise_id,
+                req["location"], req["password_hash"], ref_id, existing_user["id"]
+            ))
+            user_id = existing_user["id"]
+        else:
+            cursor.execute("""
+                INSERT INTO users (
+                    email, password_hash, full_name, phone, role,
+                    title, branch_id, branch_name, franchise_id, city, is_active, registration_ref
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """, (
+                email_clean, req["password_hash"], req["full_name"], req["phone"], assigned_role,
+                default_title, branch_id, branch_name, franchise_id, req["location"], ref_id
+            ))
+            user_id = cursor.lastrowid
+
+        # A newly approved Franchise Owner becomes the principal of an un-owned franchise
+        if assigned_role == ROLE_FRANCHISE_OWNER and franchise_id:
+            cursor.execute(
+                "UPDATE franchises SET owner_id = ? WHERE franchise_id = ? AND owner_id IS NULL",
+                (user_id, franchise_id)
+            )
+
+        # 3. Update request status to APPROVED
+        cursor.execute("""
+            UPDATE registration_requests
+            SET status = 'APPROVED', rejection_reason = NULL, reviewed_at = ?, reviewed_by = ?
+            WHERE reference_id = ?
+        """, (now_str, reviewer, ref_id))
+
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception as exc:
+        conn.rollback()
+        print(f"[ADMIN] Approval failed for {ref_id}: {exc}")
+        raise HTTPException(status_code=500, detail="Could not complete the approval. No changes were saved.")
+    finally:
         conn.close()
-        return {
-            "success": True,
-            "message": f"Registration request {ref_id} is already approved and active.",
-            "reference_id": ref_id,
-            "status": "APPROVED"
-        }
 
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    reviewer = (payload.reviewed_by if payload and payload.reviewed_by else "Super Admin")
-
-    # Map role
-    assigned_role = req["account_type"]
-    if assigned_role in ["Franchise Manager", "Branch Manager"]:
-        assigned_role = "Branch Manager"
-
-    # 1. Ensure branch exists in `branches` table
-    branch_name = req["branch_name"] or req["org_name"] or "Mumbai"
-    cursor.execute("SELECT branch_id, franchise_id FROM branches WHERE branch_name = ?", (branch_name,))
-    branch_row = cursor.fetchone()
-
-    if not branch_row:
-        # Default franchise assignment (West Coast for western territory, Deccan for south, Central for central)
-        fid = 1 if "mumbai" in branch_name.lower() or "pune" in branch_name.lower() else 2
-        cursor.execute(
-            "INSERT INTO branches (branch_name, city, is_active, franchise_id) VALUES (?, ?, 1, ?)",
-            (branch_name, req["location"] or "India", fid)
-        )
-        branch_id = cursor.lastrowid
-        franchise_id = fid
-    else:
-        branch_id = branch_row["branch_id"]
-        franchise_id = branch_row["franchise_id"]
-
-    # If role is Franchise Owner, link to franchise
-    if assigned_role == "Franchise Owner":
-        branch_id = None
-
-    # 2. Activate or Create user in `users` table
-    email_clean = req["email"].lower().strip()
-    cursor.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email_clean,))
-    existing_user = cursor.fetchone()
-
-    default_title = (
-        "Franchise Partner & Principal"
-        if assigned_role == "Franchise Owner"
-        else "Branch Operations Manager"
+    log_activity(
+        "REGISTRATION_APPROVED", user=current_user, resource_type="REGISTRATION", resource_id=ref_id,
+        details=f"Role={assigned_role}, franchise={franchise_id}, branch={branch_id}", ip=client_ip(http_request)
     )
 
-    if existing_user:
-        cursor.execute("""
-            UPDATE users
-            SET role = ?,
-                title = ?,
-                branch_id = ?,
-                branch_name = ?,
-                franchise_id = ?,
-                city = ?,
-                password_hash = ?,
-                is_active = 1,
-                registration_ref = ?
-            WHERE id = ?
-        """, (
-            assigned_role,
-            default_title,
-            branch_id,
-            branch_name,
-            franchise_id,
-            req["location"],
-            req["password_hash"],
-            ref_id,
-            existing_user["id"]
-        ))
-        user_id = existing_user["id"]
-    else:
-        cursor.execute("""
-            INSERT INTO users (
-                email, password_hash, full_name, phone, role,
-                title, branch_id, branch_name, franchise_id, city, is_active, registration_ref
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-        """, (
-            email_clean,
-            req["password_hash"],
-            req["full_name"],
-            req["phone"],
-            assigned_role,
-            default_title,
-            branch_id,
-            branch_name,
-            franchise_id,
-            req["location"],
-            ref_id
-        ))
-        user_id = cursor.lastrowid
-
-    # 3. Update request status to APPROVED
-    cursor.execute("""
-        UPDATE registration_requests
-        SET status = 'APPROVED',
-            rejection_reason = NULL,
-            reviewed_at = ?,
-            reviewed_by = ?
-        WHERE reference_id = ?
-    """, (now_str, reviewer, ref_id))
-
-    conn.commit()
-    conn.close()
-
-    # Module 2 Partner Approval Notification to the newly activated user account
+    # Partner Approval Notification to the newly activated user account
     try:
         NotificationService.create_notification(
             title=f"Registration Application Approved ({ref_id})",
@@ -216,12 +261,21 @@ def approve_registration(ref_id: str, payload: Optional[ApproveRequest] = None):
         "status": "APPROVED",
         "user_id": user_id,
         "role": assigned_role,
-        "branch": branch_name
+        "branch": branch_name,
+        "franchise_id": franchise_id,
+        "branch_id": branch_id
     }
 
+
 @router.post("/registrations/{ref_id}/reject")
-def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
+def reject_registration(
+    ref_id: str,
+    payload: Optional[RejectRequest] = None,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
     """Super Admin rejects a registration request with an optional reason."""
+    reviewer = _actor_label(current_user)
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -237,14 +291,10 @@ def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     reason = (payload.reason if payload and payload.reason else "Application does not meet franchise qualification criteria")
-    reviewer = (payload.reviewed_by if payload and payload.reviewed_by else "Super Admin")
 
     cursor.execute("""
         UPDATE registration_requests
-        SET status = 'REJECTED',
-            rejection_reason = ?,
-            reviewed_at = ?,
-            reviewed_by = ?
+        SET status = 'REJECTED', rejection_reason = ?, reviewed_at = ?, reviewed_by = ?
         WHERE reference_id = ?
     """, (reason, now_str, reviewer, ref_id))
 
@@ -252,13 +302,21 @@ def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
     cursor.execute("UPDATE users SET is_active = 0 WHERE registration_ref = ?", (ref_id,))
 
     # Check if a linked user exists in `users` table to receive status notification
-    cursor.execute("SELECT id, role, branch_id, franchise_id FROM users WHERE registration_ref = ? OR LOWER(email) = ?", (ref_id, req["email"].lower()))
+    cursor.execute(
+        "SELECT id, role, branch_id, franchise_id FROM users WHERE registration_ref = ? OR LOWER(email) = ?",
+        (ref_id, req["email"].lower())
+    )
     linked_user = cursor.fetchone()
 
     conn.commit()
     conn.close()
 
-    # Module 2 Partner Rejection Notification (dispatched ONLY if a valid authenticated user record exists)
+    log_activity(
+        "REGISTRATION_REJECTED", user=current_user, resource_type="REGISTRATION", resource_id=ref_id,
+        details=reason, ip=client_ip(http_request)
+    )
+
+    # Rejection notification (dispatched ONLY if a valid user record exists)
     if linked_user:
         try:
             NotificationService.create_notification(
@@ -286,9 +344,20 @@ def reject_registration(ref_id: str, payload: Optional[RejectRequest] = None):
         "reason": reason
     }
 
+
+# ==============================================================================
+# USER MANAGEMENT
+# ==============================================================================
+
 @router.get("/users")
-def get_all_users(role_filter: Optional[str] = None):
-    """List all users for User Management table."""
+def get_all_users(
+    role_filter: Optional[str] = None,
+    current_user: dict = Depends(admin_or_owner)
+):
+    """
+    List users for the User Management table.
+    Super Admin sees the whole network; a Franchise Owner sees only their own franchise's users.
+    """
     conn = get_connection()
     cursor = conn.cursor()
     query = """
@@ -298,10 +367,15 @@ def get_all_users(role_filter: Optional[str] = None):
         FROM users u
         LEFT JOIN franchises f ON u.franchise_id = f.franchise_id
     """
-    params = []
+    where, params = [], []
     if role_filter and role_filter != "ALL":
-        query += " WHERE u.role = ?"
-        params.append(role_filter)
+        where.append("u.role = ?")
+        params.append(normalize_role(role_filter))
+    if current_user["role"] == ROLE_FRANCHISE_OWNER:
+        where.append("u.franchise_id = ?")
+        params.append(current_user.get("franchiseId"))
+    if where:
+        query += " WHERE " + " AND ".join(where)
     query += " ORDER BY u.id ASC"
 
     cursor.execute(query, tuple(params))
@@ -309,31 +383,86 @@ def get_all_users(role_filter: Optional[str] = None):
     conn.close()
     return {"users": users, "total": len(users)}
 
+
 @router.post("/users/{user_id}/toggle-status")
-def toggle_user_status(user_id: int):
-    """Activate or deactivate a user account."""
+def toggle_user_status(
+    user_id: int,
+    http_request: Request = None,
+    current_user: dict = Depends(user_provisioners)
+):
+    """
+    Activate or deactivate a user account.
+
+      Super Admin     -> any non-Super-Admin user
+      Franchise Owner -> Branch Managers and Staff of their own franchise
+      Branch Manager  -> Staff of their own branch
+    Nobody can deactivate their own account. Deactivation takes effect immediately.
+    """
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, full_name, is_active FROM users WHERE id = ?", (user_id,))
-    user = cursor.fetchone()
-    if not user:
+    cursor.execute(
+        "SELECT id, full_name, role, is_active, franchise_id, branch_id FROM users WHERE id = ?", (user_id,)
+    )
+    target = cursor.fetchone()
+    if not target:
         conn.close()
         raise HTTPException(status_code=404, detail="User not found")
-    
-    new_status = 0 if user["is_active"] else 1
+
+    actor_role = current_user["role"]
+    target_role = normalize_role(target["role"])
+
+    if target["id"] == current_user.get("userId"):
+        conn.close()
+        raise HTTPException(status_code=400, detail="You cannot change the status of your own account.")
+
+    permitted = False
+    if actor_role == ROLE_SUPER_ADMIN:
+        permitted = target_role != ROLE_SUPER_ADMIN
+    elif actor_role == ROLE_FRANCHISE_OWNER:
+        permitted = (target_role in (ROLE_BRANCH_MANAGER, ROLE_STAFF)
+                     and can_access_franchise(current_user, target["franchise_id"]))
+    elif actor_role == ROLE_BRANCH_MANAGER:
+        permitted = (target_role == ROLE_STAFF
+                     and target["branch_id"] is not None
+                     and target["branch_id"] == current_user.get("branchId"))
+    if not permitted:
+        conn.close()
+        deny(current_user, "you are not authorized to change this user's status.", "USER", user_id)
+
+    new_status = 0 if target["is_active"] else 1
     cursor.execute("UPDATE users SET is_active = ? WHERE id = ?", (new_status, user_id))
     conn.commit()
     conn.close()
+
+    log_activity(
+        "USER_ACTIVATED" if new_status else "USER_DEACTIVATED", user=current_user,
+        resource_type="USER", resource_id=user_id, ip=client_ip(http_request)
+    )
     return {
         "success": True,
         "user_id": user_id,
         "is_active": new_status,
-        "message": f"User {user['full_name']} account {'activated' if new_status else 'deactivated'} successfully."
+        "message": f"User {target['full_name']} account {'activated' if new_status else 'deactivated'} successfully."
     }
 
+
 @router.post("/users/create-staff")
-def create_staff_user(req: CreateStaffRequest):
-    """Authorized provisioning of a Staff account by Admin, Owner or Manager."""
+def create_staff_user(
+    req: CreateStaffRequest,
+    http_request: Request = None,
+    current_user: dict = Depends(user_provisioners)
+):
+    """
+    Provision a Staff account.
+
+      Super Admin     -> any branch
+      Franchise Owner -> branches of their own franchise
+      Branch Manager  -> their own branch only
+    Only the Staff role can be created here, whatever the request says.
+    """
+    if (req.role or "Staff").strip().title() != ROLE_STAFF:
+        raise HTTPException(status_code=400, detail="Only Staff accounts can be provisioned through this endpoint.")
+
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -343,40 +472,108 @@ def create_staff_user(req: CreateStaffRequest):
         conn.close()
         raise HTTPException(status_code=409, detail="An account with this email address already exists.")
 
-    # Get branch details
-    cursor.execute("SELECT branch_name, franchise_id, city FROM branches WHERE branch_id = ?", (req.branchId,))
+    cursor.execute(
+        "SELECT branch_id, branch_name, franchise_id, city, is_active FROM branches WHERE branch_id = ?",
+        (req.branchId,)
+    )
     branch = cursor.fetchone()
-    if not branch:
+    if not branch or not branch["is_active"]:
         conn.close()
         raise HTTPException(status_code=400, detail="Invalid branch ID.")
 
-    phash = hash_password(req.password)
+    if not can_access_branch(current_user, branch["branch_id"], branch["franchise_id"]):
+        conn.close()
+        deny(current_user, "you can only provision staff for branches within your own scope.", "BRANCH", req.branchId)
+
+    generated = None
+    password = req.password
+    if not password:
+        generated = secrets.token_urlsafe(9) + "Aa1"
+        password = generated
+
     cursor.execute("""
         INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, franchise_id, city, is_active)
         VALUES (?, ?, ?, ?, 'Staff', ?, ?, ?, ?, ?, 1)
-    """, (email_clean, phash, req.fullName.strip(), req.phone.strip(), req.title, req.branchId, branch["branch_name"], branch["franchise_id"], branch["city"]))
-    
+    """, (
+        email_clean, hash_password(password), req.fullName.strip(), req.phone.strip(), req.title,
+        branch["branch_id"], branch["branch_name"], branch["franchise_id"], branch["city"]
+    ))
     user_id = cursor.lastrowid
     conn.commit()
     conn.close()
 
-    return {
+    log_activity(
+        "STAFF_CREATED", user=current_user, resource_type="USER", resource_id=user_id,
+        details=f"Branch #{branch['branch_id']}", ip=client_ip(http_request)
+    )
+
+    response = {
         "success": True,
         "user_id": user_id,
         "message": f"Staff account created successfully for {req.fullName}."
     }
+    if generated:
+        response["temporaryPassword"] = generated
+        response["message"] += " A temporary password was generated; share it securely and ask the user to change it."
+    return response
+
+
+# ==============================================================================
+# FRANCHISE MANAGEMENT
+# ==============================================================================
+
+def _fetch_franchise(cursor, franchise_id: int):
+    cursor.execute("""
+        SELECT f.franchise_id, f.franchise_name, f.code, f.headquarters, f.status, f.created_at, f.owner_id,
+               u.full_name AS owner_name, u.email AS owner_email
+        FROM franchises f
+        LEFT JOIN users u ON f.owner_id = u.id
+        WHERE f.franchise_id = ?
+    """, (franchise_id,))
+    return cursor.fetchone()
+
+
+def _attach_owner(cursor, owner_id: int, franchise_id: int):
+    """Validate that `owner_id` is an active Franchise Owner free to own `franchise_id`, then link them."""
+    cursor.execute("SELECT id, role, is_active, franchise_id FROM users WHERE id = ?", (owner_id,))
+    owner = cursor.fetchone()
+    if not owner or normalize_role(owner["role"]) != ROLE_FRANCHISE_OWNER or not owner["is_active"]:
+        raise HTTPException(status_code=400, detail="ownerId must reference an active Franchise Owner account.")
+    if owner["franchise_id"] not in (None, franchise_id):
+        raise HTTPException(status_code=409, detail="That Franchise Owner is already assigned to another franchise.")
+    cursor.execute("UPDATE users SET franchise_id = ? WHERE id = ?", (franchise_id, owner_id))
+
+
+def _generate_franchise_code(cursor, name: str) -> str:
+    letters = re.sub(r"[^A-Za-z]", "", name).upper()[:3] or "FRN"
+    seq = cursor.execute("SELECT COUNT(*) FROM franchises").fetchone()[0] + 1
+    while True:
+        code = f"FRAN-{letters}-{seq:02d}"
+        if not cursor.execute("SELECT 1 FROM franchises WHERE code = ?", (code,)).fetchone():
+            return code
+        seq += 1
+
 
 @router.get("/franchises")
-def get_franchise_directory():
-    """Retrieve full franchise directory and outlet hierarchies."""
+def get_franchise_directory(current_user: dict = Depends(admin_or_owner)):
+    """
+    Franchise directory and outlet hierarchies.
+    Super Admin: every franchise. Franchise Owner: only their own franchise.
+    """
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT f.franchise_id, f.franchise_name, f.code, f.headquarters, f.status, f.created_at,
+    query = """
+        SELECT f.franchise_id, f.franchise_name, f.code, f.headquarters, f.status, f.created_at, f.owner_id,
                u.full_name as owner_name, u.email as owner_email
         FROM franchises f
         LEFT JOIN users u ON f.owner_id = u.id
-    """)
+    """
+    params = ()
+    if current_user["role"] == ROLE_FRANCHISE_OWNER:
+        query += " WHERE f.franchise_id = ?"
+        params = (current_user.get("franchiseId"),)
+    query += " ORDER BY f.franchise_id ASC"
+    cursor.execute(query, params)
     franchises = [dict(row) for row in cursor.fetchall()]
 
     for f in franchises:
@@ -389,3 +586,373 @@ def get_franchise_directory():
 
     conn.close()
     return {"franchises": franchises}
+
+
+@router.post("/franchises", status_code=status.HTTP_201_CREATED)
+def create_franchise(
+    req: FranchiseCreate,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    """Super Admin adds a new franchise."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        name = req.franchiseName.strip()
+        if cursor.execute("SELECT 1 FROM franchises WHERE LOWER(franchise_name) = ?", (name.lower(),)).fetchone():
+            raise HTTPException(status_code=409, detail="A franchise with this name already exists.")
+        code = req.code or _generate_franchise_code(cursor, name)
+        if cursor.execute("SELECT 1 FROM franchises WHERE code = ?", (code,)).fetchone():
+            raise HTTPException(status_code=409, detail="A franchise with this code already exists.")
+
+        cursor.execute(
+            "INSERT INTO franchises (franchise_name, code, owner_id, headquarters, status) VALUES (?, ?, ?, ?, ?)",
+            (name, code, None, (req.headquarters or "").strip() or None, req.status)
+        )
+        franchise_id = cursor.lastrowid
+        if req.ownerId:
+            _attach_owner(cursor, req.ownerId, franchise_id)
+            cursor.execute("UPDATE franchises SET owner_id = ? WHERE franchise_id = ?", (req.ownerId, franchise_id))
+        conn.commit()
+        created = dict(_fetch_franchise(cursor, franchise_id))
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    log_activity("FRANCHISE_CREATED", user=current_user, resource_type="FRANCHISE",
+                 resource_id=franchise_id, details=name, ip=client_ip(http_request))
+    return {"success": True, "franchise": created}
+
+
+@router.put("/franchises/{franchise_id}")
+def update_franchise(
+    franchise_id: int,
+    req: FranchiseUpdate,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_or_owner)
+):
+    """
+    Update a franchise.
+    Super Admin: any field. Franchise Owner: only the headquarters of their own franchise.
+    """
+    fields = req.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(status_code=400, detail="No fields supplied to update.")
+
+    if current_user["role"] == ROLE_FRANCHISE_OWNER:
+        if not can_access_franchise(current_user, franchise_id):
+            deny(current_user, "you can only update your own franchise.", "FRANCHISE", franchise_id)
+        if set(fields) - {"headquarters"}:
+            deny(current_user, "Franchise Owners may only update their franchise headquarters.", "FRANCHISE", franchise_id)
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        if not _fetch_franchise(cursor, franchise_id):
+            raise HTTPException(status_code=404, detail="Franchise not found.")
+
+        if "franchiseName" in fields and fields["franchiseName"] is not None:
+            dup = cursor.execute(
+                "SELECT 1 FROM franchises WHERE LOWER(franchise_name) = ? AND franchise_id != ?",
+                (fields["franchiseName"].strip().lower(), franchise_id)
+            ).fetchone()
+            if dup:
+                raise HTTPException(status_code=409, detail="A franchise with this name already exists.")
+        if "code" in fields and fields["code"] is not None:
+            dup = cursor.execute(
+                "SELECT 1 FROM franchises WHERE code = ? AND franchise_id != ?", (fields["code"], franchise_id)
+            ).fetchone()
+            if dup:
+                raise HTTPException(status_code=409, detail="A franchise with this code already exists.")
+
+        column_map = {"franchiseName": "franchise_name", "code": "code",
+                      "headquarters": "headquarters", "status": "status"}
+        sets, params = [], []
+        for key, column in column_map.items():
+            if key in fields and fields[key] is not None:
+                value = fields[key].strip() if isinstance(fields[key], str) else fields[key]
+                sets.append(f"{column} = ?")
+                params.append(value)
+        if fields.get("ownerId"):
+            _attach_owner(cursor, fields["ownerId"], franchise_id)
+            sets.append("owner_id = ?")
+            params.append(fields["ownerId"])
+        if sets:
+            params.append(franchise_id)
+            cursor.execute(f"UPDATE franchises SET {', '.join(sets)} WHERE franchise_id = ?", tuple(params))
+        conn.commit()
+        updated = dict(_fetch_franchise(cursor, franchise_id))
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    log_activity("FRANCHISE_UPDATED", user=current_user, resource_type="FRANCHISE",
+                 resource_id=franchise_id, details=",".join(sorted(fields)), ip=client_ip(http_request))
+    return {"success": True, "franchise": updated}
+
+
+# ==============================================================================
+# BRANCH MANAGEMENT
+# ==============================================================================
+
+class _Denied(Exception):
+    """Internal marker so object-level denials can be logged after the DB handle is released."""
+    def __init__(self, detail, resource_type=None, resource_id=None):
+        super().__init__(detail)
+        self.detail = detail
+        self.resource_type = resource_type
+        self.resource_id = resource_id
+
+
+_BRANCH_SELECT = """
+    SELECT b.branch_id, b.branch_name, b.city, b.is_active, b.franchise_id, f.franchise_name,
+           (SELECT GROUP_CONCAT(u.full_name, ', ') FROM users u
+             WHERE u.branch_id = b.branch_id AND u.role = 'Branch Manager' AND u.is_active = 1) AS manager_names,
+           (SELECT COUNT(*) FROM users u WHERE u.branch_id = b.branch_id AND u.is_active = 1) AS active_users
+    FROM branches b
+    LEFT JOIN franchises f ON b.franchise_id = f.franchise_id
+"""
+
+
+def _fetch_branch(cursor, branch_id: int):
+    cursor.execute(_BRANCH_SELECT + " WHERE b.branch_id = ?", (branch_id,))
+    return cursor.fetchone()
+
+
+@router.get("/branches")
+def list_branches(
+    franchise_id: Optional[int] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    List branches within the caller's scope.
+      Super Admin: all (optionally filtered by franchise)
+      Franchise Owner: branches of their own franchise
+      Branch Manager / Staff: only their own assigned branch
+    """
+    role = current_user["role"]
+    conn = get_connection()
+    cursor = conn.cursor()
+    if role == ROLE_SUPER_ADMIN:
+        if franchise_id:
+            cursor.execute(_BRANCH_SELECT + " WHERE b.franchise_id = ? ORDER BY b.branch_id", (franchise_id,))
+        else:
+            cursor.execute(_BRANCH_SELECT + " ORDER BY b.branch_id")
+    elif role == ROLE_FRANCHISE_OWNER:
+        if franchise_id and franchise_id != current_user.get("franchiseId"):
+            conn.close()
+            deny(current_user, "you can only list branches of your own franchise.", "FRANCHISE", franchise_id)
+        cursor.execute(_BRANCH_SELECT + " WHERE b.franchise_id = ? ORDER BY b.branch_id",
+                       (current_user.get("franchiseId"),))
+    elif role in (ROLE_BRANCH_MANAGER, ROLE_STAFF):
+        cursor.execute(_BRANCH_SELECT + " WHERE b.branch_id = ?", (current_user.get("branchId"),))
+    else:
+        conn.close()
+        deny(current_user, "unrecognised role.")
+    branches = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return {"branches": branches, "total": len(branches)}
+
+
+@router.post("/branches", status_code=status.HTTP_201_CREATED)
+def create_branch(
+    req: BranchCreate,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_or_owner)
+):
+    """Add a branch. Super Admin: any franchise. Franchise Owner: only their own franchise."""
+    if not can_access_franchise(current_user, req.franchiseId):
+        deny(current_user, "you can only add branches to your own franchise.", "FRANCHISE", req.franchiseId)
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        franchise = cursor.execute(
+            "SELECT franchise_id, status FROM franchises WHERE franchise_id = ?", (req.franchiseId,)
+        ).fetchone()
+        if not franchise:
+            raise HTTPException(status_code=404, detail="Franchise not found.")
+        if franchise["status"] != "Active":
+            raise HTTPException(status_code=400, detail="Branches can only be added to an Active franchise.")
+
+        name = req.branchName.strip()
+        if cursor.execute("SELECT 1 FROM branches WHERE LOWER(branch_name) = ?", (name.lower(),)).fetchone():
+            raise HTTPException(status_code=409, detail="A branch with this name already exists.")
+
+        cursor.execute(
+            "INSERT INTO branches (branch_name, city, is_active, franchise_id) VALUES (?, ?, 1, ?)",
+            (name, (req.city or "").strip() or None, req.franchiseId)
+        )
+        branch_id = cursor.lastrowid
+        conn.commit()
+        created = dict(_fetch_branch(cursor, branch_id))
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    log_activity("BRANCH_CREATED", user=current_user, resource_type="BRANCH", resource_id=branch_id,
+                 details=name, ip=client_ip(http_request))
+    return {"success": True, "branch": created}
+
+
+@router.put("/branches/{branch_id}")
+def update_branch(
+    branch_id: int,
+    req: BranchUpdate,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_or_owner)
+):
+    """Update a branch's name, city or active flag within the caller's scope."""
+    fields = req.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(status_code=400, detail="No fields supplied to update.")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        branch = _fetch_branch(cursor, branch_id)
+        if not branch:
+            raise HTTPException(status_code=404, detail="Branch not found.")
+        if not can_access_branch(current_user, branch["branch_id"], branch["franchise_id"]):
+            raise _Denied("this branch belongs to another franchise.", "BRANCH", branch_id)
+
+        sets, params = [], []
+        if fields.get("branchName") is not None:
+            new_name = fields["branchName"].strip()
+            dup = cursor.execute(
+                "SELECT 1 FROM branches WHERE LOWER(branch_name) = ? AND branch_id != ?", (new_name.lower(), branch_id)
+            ).fetchone()
+            if dup:
+                raise HTTPException(status_code=409, detail="A branch with this name already exists.")
+            sets.append("branch_name = ?")
+            params.append(new_name)
+        if fields.get("city") is not None:
+            sets.append("city = ?")
+            params.append(fields["city"].strip() or None)
+        if fields.get("isActive") is not None:
+            sets.append("is_active = ?")
+            params.append(1 if fields["isActive"] else 0)
+        if sets:
+            params.append(branch_id)
+            cursor.execute(f"UPDATE branches SET {', '.join(sets)} WHERE branch_id = ?", tuple(params))
+            # Keep the denormalised branch name on assigned users consistent
+            if fields.get("branchName") is not None:
+                cursor.execute("UPDATE users SET branch_name = ? WHERE branch_id = ?",
+                               (fields["branchName"].strip(), branch_id))
+        conn.commit()
+        updated = dict(_fetch_branch(cursor, branch_id))
+    except _Denied as d:
+        conn.rollback()
+        conn.close()
+        deny(current_user, d.detail, d.resource_type, d.resource_id)
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    log_activity("BRANCH_UPDATED", user=current_user, resource_type="BRANCH",
+                 resource_id=branch_id, details=",".join(sorted(fields)), ip=client_ip(http_request))
+    return {"success": True, "branch": updated}
+
+
+@router.post("/branches/{branch_id}/assign-manager")
+def assign_branch_manager(
+    branch_id: int,
+    req: AssignManagerRequest,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_or_owner)
+):
+    """
+    Assign an existing Branch Manager account to a branch.
+    The manager must belong to (or be unassigned from) the branch's franchise.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        branch = _fetch_branch(cursor, branch_id)
+        if not branch:
+            raise HTTPException(status_code=404, detail="Branch not found.")
+        if not can_access_branch(current_user, branch["branch_id"], branch["franchise_id"]):
+            raise _Denied("this branch belongs to another franchise.", "BRANCH", branch_id)
+        if not branch["is_active"]:
+            raise HTTPException(status_code=400, detail="Cannot assign a manager to an inactive branch.")
+
+        manager = cursor.execute(
+            "SELECT id, full_name, role, is_active, franchise_id FROM users WHERE id = ?", (req.userId,)
+        ).fetchone()
+        if not manager or normalize_role(manager["role"]) != ROLE_BRANCH_MANAGER or not manager["is_active"]:
+            raise HTTPException(status_code=400, detail="userId must reference an active Branch Manager account.")
+        if manager["franchise_id"] not in (None, branch["franchise_id"]):
+            raise HTTPException(status_code=409, detail="That manager belongs to a different franchise.")
+
+        cursor.execute(
+            "UPDATE users SET branch_id = ?, branch_name = ?, franchise_id = ? WHERE id = ?",
+            (branch["branch_id"], branch["branch_name"], branch["franchise_id"], req.userId)
+        )
+        conn.commit()
+        updated = dict(_fetch_branch(cursor, branch_id))
+        manager_name = manager["full_name"]
+        branch_name = branch["branch_name"]
+    except _Denied as d:
+        conn.rollback()
+        conn.close()
+        deny(current_user, d.detail, d.resource_type, d.resource_id)
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    log_activity("BRANCH_MANAGER_ASSIGNED", user=current_user, resource_type="BRANCH", resource_id=branch_id,
+                 details=f"manager userId={req.userId}", ip=client_ip(http_request))
+    return {
+        "success": True,
+        "message": f"{manager_name} is now assigned to {branch_name}.",
+        "branch": updated
+    }
+
+
+# ==============================================================================
+# AUDIT TRAIL (Super Admin only)
+# ==============================================================================
+
+@router.get("/activity-logs")
+def get_activity_logs(
+    limit: int = Query(50, ge=1, le=200),
+    action: Optional[str] = None,
+    outcome: Optional[str] = None,
+    current_user: dict = Depends(admin_only)
+):
+    """Recent security and administrative events (logins, approvals, permission denials...)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    where, params = [], []
+    if action:
+        where.append("action = ?")
+        params.append(action.upper())
+    if outcome:
+        where.append("outcome = ?")
+        params.append(outcome.upper())
+    query = ("SELECT log_id, created_at, user_id, user_email, role, action, resource_type, resource_id, "
+             "outcome, details, ip_address FROM activity_logs")
+    if where:
+        query += " WHERE " + " AND ".join(where)
+    query += " ORDER BY log_id DESC LIMIT ?"
+    params.append(limit)
+    cursor.execute(query, tuple(params))
+    logs = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return {"logs": logs, "total": len(logs)}

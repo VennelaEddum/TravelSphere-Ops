@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { loginUser, DEMO_ACCOUNTS } from '../api/authApi';
+import { loginUser, logoutUser, DEMO_ACCOUNTS } from '../api/authApi';
 import { ROLES, canUserAccessRoute } from '../utils/rolePermissions';
 
 const AuthContext = createContext(null);
@@ -77,37 +77,20 @@ export const AuthProvider = ({ children }) => {
 
   // Quick Demo Login helper (authenticates strictly via backend /auth/login)
   const loginAsDemo = async (roleName) => {
-    setLoading(true);
-    setAuthError(null);
-    try {
-      const demoAccount = DEMO_ACCOUNTS[roleName];
-      if (!demoAccount) throw new Error(`Demo role ${roleName} not found`);
-
-      const result = await loginUser(demoAccount.email, demoAccount.password);
-      const isDemoSession = Boolean(result.isDemo);
-      localStorage.setItem('travelsphere_token', result.token);
-      localStorage.setItem('travelsphere_user', JSON.stringify(result.user));
-      localStorage.setItem('travelsphere_is_demo', isDemoSession ? 'true' : 'false');
-      setUser(result.user);
-      setToken(result.token);
-      setIsDemo(isDemoSession);
-      if (result.user.role === ROLES.SUPER_ADMIN) {
-        setSelectedBranch('All Branches');
-      } else {
-        setSelectedBranch(result.user.branchName || demoAccount.branchName);
-      }
-      return result.user;
-    } catch (err) {
-      const msg = err.message || 'Demo login failed.';
-      setAuthError(msg);
-      throw new Error(msg);
-    } finally {
-      setLoading(false);
+    const demoAccount = DEMO_ACCOUNTS[roleName];
+    if (!demoAccount) {
+      const err = new Error(`Demo role ${roleName} not found`);
+      setAuthError(err.message);
+      throw err;
     }
+    // Goes through the real /auth/login endpoint so the session carries a signed JWT.
+    // (The old client-side "demo_jwt_*" token is no longer accepted by the backend.)
+    return login(demoAccount.email, demoAccount.password);
   };
 
   // Logout
   const logout = () => {
+    logoutUser(token); // revoke the token on the server (fire and forget)
     setUser(null);
     setToken(null);
     setIsDemo(false);

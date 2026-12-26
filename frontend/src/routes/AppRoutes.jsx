@@ -55,7 +55,7 @@ export const AppRoutes = () => {
         <Route
           path="finance-performance"
           element={
-            <ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER]}>
+            <ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER]}>
               <FinanceBranchPerformance />
             </ProtectedRoute>
           }

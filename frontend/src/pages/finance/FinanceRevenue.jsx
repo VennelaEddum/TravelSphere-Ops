@@ -1,285 +1,320 @@
-import React, { useState } from 'react';
-import { useAuth } from '../../context/AuthContext';
-import { ROLES } from '../../utils/rolePermissions';
-import {
-  Coins,
-  TrendingUp,
-  TrendingDown,
-  DollarSign,
-  Download,
-  Calendar,
-  Filter,
-  PieChart as PieIcon,
-  CheckCircle2,
-  AlertTriangle,
-  Building2,
-  FileSpreadsheet
-} from 'lucide-react';
-import { PageHeader } from '../../components/common/PageHeader';
-import { MetricCard } from '../../components/common/MetricCard';
-import { Badge } from '../../components/common/Badge';
-import { Button } from '../../components/common/Button';
-import {
-  FINANCE_SUMMARY,
-  BRANCH_FINANCIALS,
-  MONTHLY_FINANCIAL_TREND,
-  EXPENSE_CATEGORIES
-} from '../../mock/financeData';
-import { formatCurrency, formatLakhs, formatPercent, formatNumber } from '../../utils/formatters';
+import React, { useMemo, useState } from 'react';
+import { Coins, TrendingDown, TrendingUp, Building2, Receipt } from 'lucide-react';
 import {
   ResponsiveContainer,
-  BarChart,
-  Bar,
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  AreaChart,
-  Area,
-  PieChart,
-  Pie,
-  Cell
 } from 'recharts';
+import { useAuth } from '../../context/AuthContext';
+import { ROLES } from '../../utils/rolePermissions';
+import { PageHeader } from '../../components/common/PageHeader';
+import { MetricCard } from '../../components/common/MetricCard';
+import { EmptyState } from '../../components/common/EmptyState';
+import { FinanceFilters, FinanceRequestState, getCurrentMonthRange } from '../../components/finance/FinanceFilters';
+import { FinanceAgentPanel } from '../../components/finance/FinanceAgentPanel';
+import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
+import { formatCurrency, formatDate, formatNumber, formatPercent } from '../../utils/formatters';
+
+const CATEGORY_COLORS = ['#0d9488', '#3b82f6', '#8b5cf6', '#f59e0b', '#10b981', '#f43f5e', '#64748b'];
+
+const chartTooltipStyle = {
+  backgroundColor: '#0f172a',
+  color: '#fff',
+  borderRadius: '8px',
+  fontSize: '12px',
+};
 
 export const FinanceRevenue = () => {
-  const { user, role, selectedBranch } = useAuth();
+  const { user, role } = useAuth();
+  const initialRange = useMemo(getCurrentMonthRange, []);
+  const [startDate, setStartDate] = useState(initialRange.startDate);
+  const [endDate, setEndDate] = useState(initialRange.endDate);
+  const [branchId, setBranchId] = useState(
+    role === ROLES.BRANCH_MANAGER && user?.branchId ? String(user.branchId) : '',
+  );
+  const [franchiseId, setFranchiseId] = useState('');
+  const [category, setCategory] = useState('');
+  const { summary, branches, trends, trendChangePercent, expenses, allExpenses, loading, error, refresh } = useFinanceDashboard(
+    { branchId, franchiseId, startDate, endDate, category },
+    { includeExpenses: true },
+  );
 
-  const isSuperAdmin = role === ROLES.SUPER_ADMIN;
-  const userBranch = isSuperAdmin ? selectedBranch : (user?.branchName || 'Mumbai');
-
-  const [dateRange, setDateRange] = useState('Current Cycle (Nov 2026)');
-
-  // Filtered branch financials
-  const displayBranches = userBranch === 'All Branches'
-    ? BRANCH_FINANCIALS
-    : BRANCH_FINANCIALS.filter((b) => b.branch === userBranch);
-
-  const totalRevenue = displayBranches.reduce((acc, b) => acc + b.revenue, 0);
-  const totalExpenses = displayBranches.reduce((acc, b) => acc + b.operatingCosts, 0);
-  const netProfit = totalRevenue - totalExpenses;
-  const profitMargin = totalRevenue > 0 ? ((netProfit / totalRevenue) * 100).toFixed(1) : 0;
-  const totalRoyalty = displayBranches.reduce((acc, b) => acc + b.royaltyDue, 0);
-
-  // CSV Export Handler
-  const handleExportFinancialReport = () => {
-    const headers = 'Branch,Revenue,Operating Costs,Staff Payroll,Marketing,Net Profit,Net Margin (%),Royalty Due (8%),Royalty Status\n';
-    const rows = displayBranches.map(b =>
-      `"${b.branch}",${b.revenue},${b.operatingCosts},${b.payroll},${b.marketing},${b.netProfit},${b.netMargin},${b.royaltyDue},"${b.royaltyStatus}"`
-    ).join('\n');
-
-    const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `financial_pnl_${userBranch.toLowerCase().replace(/\s+/g, '_')}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  const availableCategories = [...new Set(allExpenses.map((expense) => expense.category).filter(Boolean))].sort();
+  const expenseBreakdown = (summary?.expense_categories || []).map((entry, index) => ({
+    name: entry.category,
+    amount: Number(entry.amount || 0),
+    fill: CATEGORY_COLORS[index % CATEGORY_COLORS.length],
+  }));
+  const franchiseBranches = franchiseId
+    ? branches.filter((branch) => String(branch.franchise_id) === franchiseId)
+    : branches;
+  const branchResults = branchId
+    ? franchiseBranches.filter((branch) => String(branch.branch_id) === branchId)
+    : franchiseBranches;
+  const targetAchievement = summary?.target_achievement_percent ?? null;
+  const hasData = trends.length > 0 || allExpenses.length > 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <PageHeader
-        title="Finance & Franchise Revenue Management"
-        subtitle="Audited financial statements, branch profit & loss accounts, operating expense distributions, and franchise royalty tracking."
-        breadcrumbs={[
-          { label: 'Overview', href: '/dashboard' },
-          { label: 'Finance & Revenue' }
-        ]}
-        badge={
-          <Badge variant="navy" size="sm" className="bg-teal-500/20 text-teal-700 border-teal-500/30">
-            {isSuperAdmin ? 'Head Office Global' : `${userBranch} P&L`}
-          </Badge>
-        }
-        actions={
-          <Button variant="secondary" size="md" icon={Download} onClick={handleExportFinancialReport}>
-            Export Financial Report (CSV)
-          </Button>
-        }
+        title="Finance & Revenue"
+        subtitle="Recorded branch revenue, targets, and operating expenses from the finance database."
+        breadcrumbs={[{ label: 'Overview', href: '/dashboard' }, { label: 'Finance & Revenue' }]}
+        badge={<span className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-700">{role}</span>}
       />
 
-      {/* Top 4 Financial KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricCard
-          title="Gross Bookings Revenue"
-          value={formatLakhs(totalRevenue)}
-          subtext={`Exact: ${formatCurrency(totalRevenue)}`}
-          icon={Coins}
-          variant="teal"
-          trend="+8.2% vs target"
-          trendType="up"
-        />
+      <FinanceFilters
+        role={role}
+        branches={branches}
+        branchId={branchId}
+        franchiseId={franchiseId}
+        onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
+        onBranchChange={setBranchId}
+        startDate={startDate}
+        endDate={endDate}
+        onStartDateChange={setStartDate}
+        onEndDateChange={setEndDate}
+        category={category}
+        onCategoryChange={setCategory}
+        categories={availableCategories}
+        onRefresh={refresh}
+        loading={loading}
+      />
 
-        <MetricCard
-          title="Operating Expenses"
-          value={formatLakhs(totalExpenses)}
-          subtext="Hotels, transport & payroll"
-          icon={TrendingDown}
-          variant="amber"
-          trend="Controlled (< 68%)"
-          trendType="up"
-        />
+      <FinanceRequestState loading={loading} error={error} onRetry={refresh} />
 
-        <MetricCard
-          title="Net Franchise Profit"
-          value={formatLakhs(netProfit)}
-          subtext={`Net margin: ${profitMargin}%`}
-          icon={TrendingUp}
-          variant="emerald"
-          trend="+14% MoM"
-          trendType="up"
-        />
+      {!error && (
+        <FinanceAgentPanel startDate={startDate} endDate={endDate} branchId={branchId} />
+      )}
 
-        <MetricCard
-          title="Franchise Royalty (8%)"
-          value={formatCurrency(totalRoyalty)}
-          subtext="Head Office entitlement"
-          icon={DollarSign}
-          variant="navy"
-          trend="Collection status: Normal"
-          trendType="up"
+      {loading || error ? null : !hasData ? (
+        <EmptyState
+          title="No finance records for this period"
+          description="Try a different date range or branch. The dashboard only displays records entered in the finance and performance database."
         />
-      </div>
-
-      {/* Visual Analytics: 6-Month Trajectory & Expense Categories */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Revenue & Profit Trajectory Area Chart */}
-        <div className="lg:col-span-7 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Revenue & Net Profit Trajectory (6 Months)</h3>
-              <p className="text-xs text-slate-500">Historical performance from June 2026 to November 2026</p>
-            </div>
-            <Badge variant="primary" size="sm">H2 2026</Badge>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <MetricCard
+              title="Total revenue"
+              value={loading ? '' : formatCurrency(summary?.revenue)}
+              subtext="From recorded branch performance"
+              icon={Coins}
+              variant="teal"
+              loading={loading}
+            />
+            <MetricCard
+              title="Total expenses"
+              value={loading ? '' : formatCurrency(summary?.expenses)}
+              subtext="Recorded finance expenses"
+              icon={TrendingDown}
+              variant="amber"
+              loading={loading}
+            />
+            <MetricCard
+              title="Net after recorded expenses"
+              value={loading ? '' : formatCurrency(summary?.net_after_expenses)}
+              subtext="Revenue less expenses entered in the system"
+              icon={TrendingUp}
+              variant="emerald"
+              loading={loading}
+            />
+            <MetricCard
+              title="Target achievement"
+              value={loading ? '' : (targetAchievement === null ? '—' : formatPercent(targetAchievement))}
+              subtext={summary?.target ? `Target ${formatCurrency(summary.target)}` : 'No target recorded'}
+              icon={Building2}
+              variant="navy"
+              loading={loading}
+            />
+            <MetricCard
+              title="Revenue target"
+              value={loading ? '' : summary?.target ? formatCurrency(summary.target) : 'N/A'}
+              subtext="For the selected date range"
+              icon={Building2}
+              variant="navy"
+              loading={loading}
+            />
+            <MetricCard
+              title="Branches in scope"
+              value={loading ? '' : formatNumber(summary?.branch_count)}
+              subtext="Branches visible to your role and filters"
+              icon={Building2}
+              variant="indigo"
+              loading={loading}
+            />
+            <MetricCard
+              title="Average revenue per branch"
+              value={loading ? '' : summary?.average_revenue_per_branch == null ? 'N/A' : formatCurrency(summary.average_revenue_per_branch)}
+              subtext="Total revenue divided by branches in scope"
+              icon={Coins}
+              variant="emerald"
+              loading={loading}
+            />
+            <MetricCard
+              title="Remaining target gap"
+              value={loading ? '' : summary?.remaining_target_gap === null ? 'N/A' : formatCurrency(summary?.remaining_target_gap)}
+              subtext="Zero when target is met"
+              icon={TrendingDown}
+              variant="amber"
+              loading={loading}
+            />
+            <MetricCard
+              title="Bookings"
+              value={loading ? '' : formatNumber(summary?.bookings)}
+              subtext="From daily performance records"
+              icon={Receipt}
+              variant="indigo"
+              loading={loading}
+            />
+            <MetricCard
+              title="Cancellation rate"
+              value={loading ? '' : summary?.cancellation_rate_percent == null ? 'N/A' : formatPercent(summary.cancellation_rate_percent)}
+              subtext={`${formatNumber(summary?.cancellations)} cancellations`}
+              icon={Receipt}
+              variant="indigo"
+              loading={loading}
+            />
+            <MetricCard
+              title="Revenue change"
+              value={loading ? '' : trendChangePercent == null ? 'N/A' : formatPercent(trendChangePercent)}
+              subtext="First to last recorded day in range"
+              icon={TrendingUp}
+              variant="teal"
+              loading={loading}
+            />
           </div>
 
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={MONTHLY_FINANCIAL_TREND} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0d9488" stopOpacity={0.3}/>
-                    <stop offset="95%" stopColor="#0d9488" stopOpacity={0.0}/>
-                  </linearGradient>
-                  <linearGradient id="colorProf" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.3}/>
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0.0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="month" stroke="#64748b" fontSize={11} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={11} tickFormatter={(v) => `₹${v / 100000}L`} tickLine={false} />
-                <Tooltip
-                  formatter={(val) => [formatCurrency(val), '']}
-                  contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
-                />
-                <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
-                <Area type="monotone" dataKey="revenue" name="Gross Revenue (₹)" stroke="#0d9488" strokeWidth={2.5} fillOpacity={1} fill="url(#colorRev)" />
-                <Area type="monotone" dataKey="profit" name="Net Profit (₹)" stroke="#10b981" strokeWidth={2} fillOpacity={1} fill="url(#colorProf)" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Operating Expense Breakdown Pie Chart */}
-        <div className="lg:col-span-5 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Operating Expense Breakdown</h3>
-                <p className="text-xs text-slate-500">Resource and partner disbursements</p>
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5 xl:col-span-7">
+              <div className="mb-4">
+                <h2 className="text-sm font-bold text-slate-900">Revenue and recorded expense trends</h2>
+                <p className="mt-1 text-xs text-slate-500">Daily totals for the selected period</p>
               </div>
-              <Badge variant="default" size="sm">Cost Centers</Badge>
-            </div>
-
-            <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={EXPENSE_CATEGORIES}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={55}
-                    outerRadius={80}
-                    paddingAngle={3}
-                    dataKey="amount"
-                  >
-                    {EXPENSE_CATEGORIES.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.fill} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    formatter={(val) => [formatCurrency(val), 'Expense']}
-                    contentStyle={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-
-            {/* Expense Legend List */}
-            <div className="space-y-1.5 mt-2">
-              {EXPENSE_CATEGORIES.map((item, idx) => (
-                <div key={idx} className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.fill }} />
-                    <span className="text-slate-700 truncate max-w-[180px]">{item.name}</span>
-                  </div>
-                  <span className="font-semibold text-slate-900">{formatCurrency(item.amount)}</span>
+              {trends.length ? (
+                <div className="h-72 min-w-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={trends} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="financeRevenueFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#0d9488" stopOpacity={0.28} />
+                          <stop offset="95%" stopColor="#0d9488" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="date" tickFormatter={formatDate} tick={{ fontSize: 11 }} />
+                      <YAxis tickFormatter={(value) => `₹${Math.round(value / 1000)}k`} tick={{ fontSize: 11 }} />
+                      <Tooltip labelFormatter={formatDate} formatter={(value) => formatCurrency(value)} contentStyle={chartTooltipStyle} />
+                      <Legend />
+                      <Area type="monotone" dataKey="revenue" name="Revenue" stroke="#0d9488" strokeWidth={2.5} fill="url(#financeRevenueFill)" />
+                      <Area type="monotone" dataKey="expenses" name="Recorded expenses" stroke="#f59e0b" strokeWidth={2} fill="#f59e0b" fillOpacity={0.12} />
+                      <Area type="monotone" dataKey="net_after_expenses" name="Net after recorded expenses" stroke="#3b82f6" strokeWidth={2} fill="#3b82f6" fillOpacity={0.08} />
+                    </AreaChart>
+                  </ResponsiveContainer>
                 </div>
-              ))}
+              ) : <p className="py-16 text-center text-sm text-slate-500">No dated revenue or expense records match these filters.</p>}
+            </section>
+
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5 xl:col-span-5">
+              <div className="mb-4">
+                <h2 className="text-sm font-bold text-slate-900">Expense category breakdown</h2>
+                <p className="mt-1 text-xs text-slate-500">Based on recorded expense entries and the selected category filter</p>
+              </div>
+              {expenseBreakdown.length ? (
+                <>
+                  <div className="h-56 min-w-0">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie data={expenseBreakdown} dataKey="amount" nameKey="name" innerRadius={52} outerRadius={82} paddingAngle={2}>
+                          {expenseBreakdown.map((entry) => <Cell key={entry.name} fill={entry.fill} />)}
+                        </Pie>
+                        <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={chartTooltipStyle} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <div className="mt-2 space-y-2">
+                    {expenseBreakdown.map((entry) => (
+                      <div key={entry.name} className="flex items-center justify-between gap-3 text-xs">
+                        <span className="flex min-w-0 items-center gap-2 text-slate-600">
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.fill }} />
+                          <span className="truncate">{entry.name}</span>
+                        </span>
+                        <span className="shrink-0 font-semibold text-slate-900">{formatCurrency(entry.amount)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : <p className="py-16 text-center text-sm text-slate-500">No expense categories have entries for these filters.</p>}
+            </section>
+          </div>
+
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+            <div className="border-b border-slate-100 p-4 sm:p-5">
+              <h2 className="text-sm font-bold text-slate-900">Branch revenue and expenses</h2>
+              <p className="mt-1 text-xs text-slate-500">Net is calculated as recorded revenue minus recorded finance expenses; it is not a full audited profit figure.</p>
             </div>
-          </div>
-        </div>
-      </div>
+            {branchResults.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[620px] text-left text-xs sm:text-sm">
+                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Branch</th><th className="px-4 py-3 text-right">Revenue</th>
+                      <th className="px-4 py-3 text-right">Target</th><th className="px-4 py-3 text-right">Expenses</th>
+                      <th className="px-4 py-3 text-right">Net after expenses</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {branchResults.map((branch) => (
+                      <tr key={branch.branch_id}>
+                        <td className="px-4 py-3 font-semibold text-slate-800">{branch.branch_name}</td>
+                        <td className="px-4 py-3 text-right">{formatCurrency(branch.revenue)}</td>
+                        <td className="px-4 py-3 text-right">{formatCurrency(branch.target)}</td>
+                        <td className="px-4 py-3 text-right">{formatCurrency(branch.expenses)}</td>
+                        <td className="px-4 py-3 text-right font-semibold text-teal-700">{formatCurrency(branch.net_after_expenses)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <p className="p-6 text-center text-sm text-slate-500">No branches are available in this scope.</p>}
+          </section>
 
-      {/* Branch P&L and Royalty Summary Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Branch Profit & Loss (P&L) and Royalty Ledger</h3>
-            <p className="text-xs text-slate-500">Audited monthly financials with mandatory 8% franchise royalty calculation</p>
-          </div>
-          <Badge variant="success" size="sm">Current Billing Cycle</Badge>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200">
-              <tr>
-                <th className="py-3 px-4 font-semibold">Franchise Branch</th>
-                <th className="py-3 px-4 font-semibold">Revenue (₹)</th>
-                <th className="py-3 px-4 font-semibold">Target (₹)</th>
-                <th className="py-3 px-4 font-semibold">Operating Costs</th>
-                <th className="py-3 px-4 font-semibold">Staff Payroll</th>
-                <th className="py-3 px-4 font-semibold">Net Profit</th>
-                <th className="py-3 px-4 font-semibold">Net Margin</th>
-                <th className="py-3 px-4 font-semibold">Royalty Due (8%)</th>
-                <th className="py-3 px-4 font-semibold">Royalty Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {displayBranches.map((b) => (
-                <tr key={b.branch} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-3.5 px-4 font-bold text-slate-900">{b.branch} Outlet</td>
-                  <td className="py-3.5 px-4 font-bold text-slate-900">{formatCurrency(b.revenue)}</td>
-                  <td className="py-3.5 px-4 text-slate-500">{formatCurrency(b.target)}</td>
-                  <td className="py-3.5 px-4 text-slate-700">{formatCurrency(b.operatingCosts)}</td>
-                  <td className="py-3.5 px-4 text-slate-700">{formatCurrency(b.payroll)}</td>
-                  <td className="py-3.5 px-4 font-bold text-emerald-600">{formatCurrency(b.netProfit)}</td>
-                  <td className="py-3.5 px-4 font-semibold text-slate-800">{b.netMargin}</td>
-                  <td className="py-3.5 px-4 font-mono font-bold text-teal-800">{formatCurrency(b.royaltyDue)}</td>
-                  <td className="py-3.5 px-4">
-                    <Badge variant={b.royaltyStatus === 'Paid' ? 'success' : 'warning'} size="sm" dot>
-                      {b.royaltyStatus}
-                    </Badge>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+            <div className="border-b border-slate-100 p-4 sm:p-5">
+              <h2 className="text-sm font-bold text-slate-900">Recorded expenses</h2>
+              <p className="mt-1 text-xs text-slate-500">Showing the latest {Math.min(expenses.length, 10)} of {formatNumber(expenses.length)} matching entries.</p>
+            </div>
+            {expenses.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] text-left text-xs sm:text-sm">
+                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                    <tr><th className="px-4 py-3">Date</th><th className="px-4 py-3">Branch</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Description</th><th className="px-4 py-3 text-right">Amount</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {expenses.slice(0, 10).map((expense) => (
+                      <tr key={expense.expense_id}>
+                        <td className="whitespace-nowrap px-4 py-3">{formatDate(expense.expense_date)}</td>
+                        <td className="px-4 py-3">{expense.branch_name}</td>
+                        <td className="px-4 py-3">{expense.category}</td>
+                        <td className="max-w-xs truncate px-4 py-3">{expense.description}</td>
+                        <td className="px-4 py-3 text-right font-semibold">{formatCurrency(expense.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <p className="p-6 text-center text-sm text-slate-500">No expense entries match this category and date range.</p>}
+          </section>
+        </>
+      )}
     </div>
   );
 };
