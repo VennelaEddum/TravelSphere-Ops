@@ -677,6 +677,10 @@ assert(financePageSource.includes('data-tour-id="tour-tabs"') && financePageSour
 ['tour-verify-claims', 'tour-generate-button', 'tour-rec-filters', 'tour-rec-list'].forEach((id) => assert(recsPageSource.includes(`data-tour-id="${id}"`), `Anchor ${id} present`));
 ['tour-reports-tabs', 'tour-export-csv', 'tour-schedule-email'].forEach((id) => assert(reportsSource.includes(`data-tour-id="${id}"`), `Anchor ${id} present`));
 
+// Module contributor attribution (Module 2 – Finance Agent)
+['Module Contributors', 'Shambhavi Trivedi', 'Finance Module Contributor', 'Finance &amp; Analytics', 'Finance Agent Development &amp; Enhancements'].forEach((token) =>
+  assert(financeRevSource.includes(token), `Finance module contributor attribution includes "${token}"`));
+
 // Shared tour mechanics: navigation, skip, finish, restart, keyboard
 ['Skip Tour', 'Finish', 'Back', 'Next', 'ArrowLeft', 'ArrowRight', 'Escape', 'replayKey', 'travelsphere_tour_seen_'].forEach((token) =>
   assert(guidedTourSource.includes(token), `GuidedTour supports ${token}`));

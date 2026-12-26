@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Coins, TrendingDown, TrendingUp, Building2, Receipt } from 'lucide-react';
+import { Coins, TrendingDown, TrendingUp, Building2, Receipt, UserRound } from 'lucide-react';
 import {
   ResponsiveContainer,
   Area,
@@ -319,6 +319,38 @@ export const FinanceRevenue = () => {
           </section>
         </>
       )}
+
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-600">
+            <UserRound className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900">Module Contributors</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Module 2 – Finance Agent · Finance &amp; Analytics
+            </p>
+            <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Name:</dt>
+                <dd className="text-slate-800">Shambhavi Trivedi</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Designation:</dt>
+                <dd className="text-slate-800">Finance Module Contributor</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Department:</dt>
+                <dd className="text-slate-800">Finance &amp; Analytics</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="shrink-0 font-semibold text-slate-600">Responsibility:</dt>
+                <dd className="text-slate-800">Finance Agent Development &amp; Enhancements</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
     </div>
   );
 };
