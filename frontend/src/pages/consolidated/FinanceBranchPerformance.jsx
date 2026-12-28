@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { BarChart3, Coins, FileText, Sparkles, FlaskConical, Play } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -29,10 +29,10 @@ export const FinanceBranchPerformance = () => {
     setActiveTab(validTab);
   }, [validTab]);
 
-  const handleTabChange = (tab) => {
+  const handleTabChange = useCallback((tab) => {
     setActiveTab(tab);
     setSearchParams({ tab });
-  };
+  }, [setSearchParams]);
 
   const startTour = () => setTourReplayKey((key) => key + 1);
 
