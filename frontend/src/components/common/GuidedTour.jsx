@@ -18,22 +18,46 @@ const TAB_LABELS = {
   attendance: 'Attendance & Shifts',
   productivity: 'Employee Productivity',
   personal: 'My Personal Tasks',
-  staff_productivity: 'My Productivity'
+  staff_productivity: 'My Productivity',
+  customers: 'Customer Directory & CRM',
+  marketing: 'Marketing & Campaigns',
+  offers: 'Offers & Discounts',
+  feedback: 'Customer Feedback & Reviews',
+  notifications: 'Notifications Center'
 };
+
+function findTourElement(targetId, fallbackTargetId) {
+  const tryMatch = (id) => {
+    if (!id) return null;
+    const el =
+      document.querySelector(`[data-tour-id="${id}"]`) ||
+      document.querySelector(`[data-tour="${id}"]`);
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? { el, id } : null;
+  };
+  return tryMatch(targetId) || tryMatch(fallbackTargetId);
+}
 
 export const GuidedTour = ({
   steps = [],
   role,
   userId,
   moduleKey,
+  tabLabels = {},
   onNavigate,
+  onStepChange,
   replayKey = 0
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
+  const [targetMissing, setTargetMissing] = useState(false);
   const highlightRef = useRef(null);
   const onNavigateRef = useRef(onNavigate);
   onNavigateRef.current = onNavigate;
+  const onStepChangeRef = useRef(onStepChange);
+  onStepChangeRef.current = onStepChange;
+
   const storageKey = userId == null ? '' : `travelsphere_tour_seen_${moduleKey}_${userId}`;
   const visibleSteps = useMemo(
     () => steps.filter((step) => !step.roles || step.roles.includes(role)),
@@ -57,7 +81,9 @@ export const GuidedTour = ({
       }
     }
     setIsOpen(false);
+    setTargetMissing(false);
     removeHighlight();
+    onStepChangeRef.current?.(null, false);
   }, [removeHighlight, storageKey]);
 
   const start = useCallback(() => {
@@ -80,26 +106,56 @@ export const GuidedTour = ({
   }, [replayKey, start]);
 
   useEffect(() => {
+    if (visibleSteps.length > 0 && stepIndex >= visibleSteps.length) {
+      setStepIndex(0);
+    }
+  }, [visibleSteps.length, stepIndex]);
+
+  useEffect(() => {
     if (!isOpen || !activeStep) {
       removeHighlight();
+      setTargetMissing(false);
       return undefined;
     }
-    if (activeStep.tab && activeStep.tab !== 'current') onNavigateRef.current?.(activeStep.tab);
+    if (activeStep.tab && activeStep.tab !== 'current') {
+      onNavigateRef.current?.(activeStep.tab);
+    }
+    onStepChangeRef.current?.(activeStep, true);
     removeHighlight();
-    const timeoutId = window.setTimeout(() => {
-      const targetId = document.querySelector(`[data-tour-id="${activeStep.targetId}"]`)
-        ? activeStep.targetId
-        : activeStep.fallbackTargetId;
-      const target = targetId ? document.querySelector(`[data-tour-id="${targetId}"]`) : null;
-      if (!target) return;
-      if (targetId.startsWith('tour-tab-')) window.scrollTo({ top: 0, behavior: 'smooth' });
-      else target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTargetMissing(false);
+
+    let cancelled = false;
+    let retryTimer = null;
+
+    const applyHighlight = (isRetry = false) => {
+      if (cancelled) return;
+      const match = findTourElement(activeStep.targetId, activeStep.fallbackTargetId);
+      if (!match) {
+        if (!isRetry) {
+          retryTimer = window.setTimeout(() => applyHighlight(true), 220);
+        } else {
+          setTargetMissing(true);
+        }
+        return;
+      }
+
+      const { el: target, id: matchedId } = match;
+      setTargetMissing(false);
+      if (matchedId.startsWith('tour-tab-') || matchedId.startsWith('cm-tab-')) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }
       const addedClasses = HIGHLIGHT_CLASSES.filter((name) => !target.classList.contains(name));
       target.classList.add(...HIGHLIGHT_CLASSES);
       highlightRef.current = { element: target, addedClasses };
-    }, 140);
+    };
+
+    const timeoutId = window.setTimeout(() => applyHighlight(false), 140);
     return () => {
+      cancelled = true;
       window.clearTimeout(timeoutId);
+      if (retryTimer) window.clearTimeout(retryTimer);
       removeHighlight();
     };
   }, [activeStep, isOpen, removeHighlight, stepIndex]);
@@ -119,12 +175,19 @@ export const GuidedTour = ({
 
   if (!isOpen || !activeStep) return null;
 
+  const resolvedTabLabel =
+    activeStep.tabLabel ||
+    tabLabels[activeStep.tab] ||
+    TAB_LABELS[activeStep.tab] ||
+    'Module Navigation';
+
   return (
     <aside
       role="dialog"
       aria-modal="false"
       aria-labelledby="guided-tour-title"
-      className="fixed bottom-6 right-6 z-50 w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-teal-300 border-l-4 border-l-teal-600 bg-white shadow-2xl"
+      data-tour-id="guided-tour-panel"
+      className="fixed bottom-6 right-6 z-[70] w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-teal-300 border-l-4 border-l-teal-600 bg-white shadow-2xl"
     >
       <div className="h-1.5 bg-teal-100">
         <div
@@ -134,20 +197,19 @@ export const GuidedTour = ({
       </div>
       <div className="space-y-4 p-5">
         <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-semibold text-slate-500">
+          <span className="text-xs font-semibold text-slate-500" data-tour-id="guided-tour-progress">
             Step {stepIndex + 1} of {visibleSteps.length}
           </span>
-          <Badge variant="primary" size="sm">{role || 'Workforce access'}</Badge>
+          <Badge variant="primary" size="sm">{role || 'Authorized access'}</Badge>
         </div>
         <Badge variant="default" size="sm">
-          Tab: {TAB_LABELS[activeStep.tab] || 'Workforce Navigation'}
+          Tab: {resolvedTabLabel}
         </Badge>
         <div>
           <h2 id="guided-tour-title" className="text-base font-bold text-slate-900">{activeStep.title}</h2>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{activeStep.description}</p>
-          {!document.querySelector(`[data-tour-id="${activeStep.targetId}"]`)
-            && !document.querySelector(`[data-tour-id="${activeStep.fallbackTargetId}"]`) && (
-              <p className="mt-2 text-xs text-amber-700">This tour target is not currently visible; continue to the next step.</p>
+          {targetMissing && (
+            <p className="mt-2 text-xs text-amber-700">This tour target is not currently visible; continue to the next step.</p>
           )}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">

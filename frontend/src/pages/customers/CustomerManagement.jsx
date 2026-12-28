@@ -591,7 +591,10 @@ export const CustomerManagement = ({ tourFocusStep = null }) => {
         className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden"
       >
         {/* Toolbar */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div
+          data-tour-id="cm-customer-filters"
+          className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
           <div className="relative w-full sm:w-80">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input

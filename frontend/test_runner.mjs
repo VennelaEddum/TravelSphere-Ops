@@ -1,4 +1,13 @@
 import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute } from './src/utils/rolePermissions.js';
+import {
+  parseNotificationTimestamp,
+  isNotificationWithinDateRange,
+  filterNotifications
+} from './src/utils/notificationFilters.js';
+import {
+  getCustomerMarketingTourSteps,
+  getNotificationTourSteps
+} from './src/utils/module5TourSteps.js';
 import { formatCurrency, formatLakhs, formatPercent, formatNumber, formatDate, formatNetAfterExpenses, formatRecordedExpenses } from './src/utils/formatters.js';
 import { aggregateExpenseCategories, getTargetAchievement, buildFinanceQueryParams, toApiDateParam, deriveFranchiseOptions, filterBranchesByFranchise, getFinanceReportCsv, financeNetCsvCell, simulateFinancialScenario, describeFinanceScope, buildSimulatorChartData } from './src/utils/financeMetrics.js';
 import { getLocalAssistantReply, resolveAssistantScopeLabel } from './src/utils/assistantIntents.js';
@@ -684,6 +693,61 @@ assert(financePageSource.includes('data-tour-id="tour-tabs"') && financePageSour
 // Shared tour mechanics: navigation, skip, finish, restart, keyboard
 ['Skip Tour', 'Finish', 'Back', 'Next', 'ArrowLeft', 'ArrowRight', 'Escape', 'replayKey', 'travelsphere_tour_seen_'].forEach((token) =>
   assert(guidedTourSource.includes(token), `GuidedTour supports ${token}`));
+// TEST 8: Module 5 Notification Date Search, Filters & Role-Aware Guided Tours
+console.log('\n--- 8. Testing Notification Date Search & Role-Aware Guided Tours ---');
+assert(
+  isNotificationWithinDateRange('2026-12-17 00:00:00', '2026-12-17', '2026-12-17') === true,
+  'Same-day From/To boundary includes SQLite midnight timestamp'
+);
+assert(
+  isNotificationWithinDateRange('2026-12-17 23:59:59', '2026-12-17', '2026-12-17') === true,
+  'Same-day From/To boundary includes SQLite end-of-day timestamp'
+);
+assert(
+  isNotificationWithinDateRange('2026-12-16 23:59:59', '2026-12-17', '2026-12-17') === false,
+  'Excludes notification strictly before From date'
+);
+const localTzIsoSameDay = `${new Date(2026, 11, 17, 14, 30, 0).toISOString()}`;
+assert(
+  isNotificationWithinDateRange(localTzIsoSameDay, '2026-12-17', '2026-12-17') === true,
+  'Handles ISO UTC timestamp within local same-day boundary'
+);
+assert(
+  parseNotificationTimestamp('15 mins ago', new Date(2026, 11, 17, 12, 0, 0).getTime()) !== null,
+  'Parses relative timestamp fallback cleanly'
+);
+
+const sampleNotifs = [
+  { id: 1, title: 'Kerala Booking', message: 'Confirmed', category: 'Booking', priority: 'Info', isRead: false, branch: 'Mumbai', rawTimestamp: '2026-12-17 09:15:00' },
+  { id: 2, title: 'Goa Reminder', message: '10d guide', category: 'Travel Reminder', priority: 'Warning', isRead: true, branch: 'Pune', rawTimestamp: '2026-12-18 18:45:00' },
+  { id: 3, title: 'Nagpur Alert', message: 'Target check', category: 'System', priority: 'Critical', isRead: false, branch: 'Nagpur', rawTimestamp: '2026-12-19 23:59:59' }
+];
+assert(
+  filterNotifications(sampleNotifs, { readStatus: 'unread', branch: 'Mumbai', fromDate: '2026-12-17', toDate: '2026-12-17' }).length === 1,
+  'Combined unread + branch + same-day date filter returns matching item'
+);
+assert(
+  filterNotifications(sampleNotifs, { fromDate: '2026-12-20', toDate: '2026-12-21' }).length === 0,
+  'Out-of-range date filter yields 0 results for clear empty state'
+);
+
+const adminCmSteps = getCustomerMarketingTourSteps(ROLES.SUPER_ADMIN);
+const ownerCmSteps = getCustomerMarketingTourSteps(ROLES.FRANCHISE_OWNER);
+const managerCmSteps = getCustomerMarketingTourSteps(ROLES.BRANCH_MANAGER);
+const staffCmSteps = getCustomerMarketingTourSteps(ROLES.STAFF);
+assert(adminCmSteps.length > staffCmSteps.length, 'Staff Customer Marketing tour excludes privileged write/global steps');
+assert(!staffCmSteps.some((s) => /launch new campaigns|create percentage/i.test(s.description)), 'Staff Customer Marketing tour never advertises restricted create/launch actions');
+assert(ownerCmSteps.some((s) => s.description.includes('franchise branches')), 'Franchise Owner tour reflects franchise scope');
+assert(managerCmSteps.some((s) => s.description.includes('assigned branch')), 'Branch Manager tour reflects assigned branch scope');
+
+const adminNotifSteps = getNotificationTourSteps(ROLES.SUPER_ADMIN);
+const ownerNotifSteps = getNotificationTourSteps(ROLES.FRANCHISE_OWNER);
+const managerNotifSteps = getNotificationTourSteps(ROLES.BRANCH_MANAGER);
+const staffNotifSteps = getNotificationTourSteps(ROLES.STAFF);
+assert(adminNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Super Admin Notifications tour covers reminder evaluation');
+assert(!ownerNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Franchise Owner Notifications tour excludes Super Admin reminder evaluation');
+assert(!managerNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Branch Manager Notifications tour excludes Super Admin reminder evaluation');
+assert(!staffNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Staff Notifications tour excludes Super Admin reminder evaluation');
 
 console.log('\n====================================================');
 console.log(`TOTAL TESTS: ${passCount + failCount} | PASSED: ${passCount} | FAILED: ${failCount}`);
