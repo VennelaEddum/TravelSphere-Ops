@@ -32,6 +32,8 @@ export const GuidedTour = ({
   const [isOpen, setIsOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const highlightRef = useRef(null);
+  const onNavigateRef = useRef(onNavigate);
+  onNavigateRef.current = onNavigate;
   const storageKey = userId == null ? '' : `travelsphere_tour_seen_${moduleKey}_${userId}`;
   const visibleSteps = useMemo(
     () => steps.filter((step) => !step.roles || step.roles.includes(role)),
@@ -82,7 +84,7 @@ export const GuidedTour = ({
       removeHighlight();
       return undefined;
     }
-    if (activeStep.tab && activeStep.tab !== 'current') onNavigate?.(activeStep.tab);
+    if (activeStep.tab && activeStep.tab !== 'current') onNavigateRef.current?.(activeStep.tab);
     removeHighlight();
     const timeoutId = window.setTimeout(() => {
       const targetId = document.querySelector(`[data-tour-id="${activeStep.targetId}"]`)
@@ -100,7 +102,7 @@ export const GuidedTour = ({
       window.clearTimeout(timeoutId);
       removeHighlight();
     };
-  }, [activeStep, isOpen, onNavigate, removeHighlight, stepIndex]);
+  }, [activeStep, isOpen, removeHighlight, stepIndex]);
 
   useEffect(() => {
     if (!isOpen) return undefined;

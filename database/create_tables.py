@@ -96,6 +96,22 @@ def create_tables():
         ON finance_recommendations (branch_id, status)
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS report_schedules (
+            schedule_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            email TEXT NOT NULL,
+            frequency TEXT NOT NULL
+                CHECK (frequency IN ('Daily', 'Weekly', 'Monthly')),
+            format TEXT NOT NULL
+                CHECK (format IN ('CSV', 'PDF')),
+            report_scope TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        )
+    """)
+
+    cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_finance_activity_branch_created
         ON finance_activity_log (branch_id, created_at)
     """)

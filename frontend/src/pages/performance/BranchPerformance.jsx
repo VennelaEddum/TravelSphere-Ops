@@ -22,6 +22,7 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { FinanceFilters, FinanceRequestState, getCurrentMonthRange } from '../../components/finance/FinanceFilters';
 import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
 import { formatCurrency, formatDate, formatNumber, formatPercent, formatNetAfterExpenses, formatRecordedExpenses } from '../../utils/formatters';
+import { getPerformanceStatusDisplay } from '../../utils/performanceStatus';
 
 const tooltipStyle = { backgroundColor: '#0f172a', color: '#fff', borderRadius: '8px', fontSize: '12px' };
 
@@ -104,20 +105,22 @@ export const BranchPerformance = () => {
         )}
       />
 
-      <FinanceFilters
-        role={role}
-        branches={branches}
-        branchId={branchId}
-        franchiseId={franchiseId}
-        onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
-        onBranchChange={setBranchId}
-        startDate={startDate}
-        endDate={endDate}
-        onStartDateChange={setStartDate}
-        onEndDateChange={setEndDate}
-        onRefresh={refresh}
-        loading={loading}
-      />
+      <div data-tour-id="tour-performance-filters">
+        <FinanceFilters
+          role={role}
+          branches={branches}
+          branchId={branchId}
+          franchiseId={franchiseId}
+          onFranchiseChange={(value) => { setFranchiseId(value); setBranchId(''); }}
+          onBranchChange={setBranchId}
+          startDate={startDate}
+          endDate={endDate}
+          onStartDateChange={setStartDate}
+          onEndDateChange={setEndDate}
+          onRefresh={refresh}
+          loading={loading}
+        />
+      </div>
       <FinanceRequestState loading={loading} error={error} onRetry={refresh} />
 
       {loading || error ? null : !hasData ? (
@@ -127,7 +130,7 @@ export const BranchPerformance = () => {
         />
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          <div data-tour-id="tour-performance-kpis" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <MetricCard title="Branches in scope" value={loading ? '' : formatNumber(displayBranches.length)} subtext="Visible to your role" icon={Building2} variant="teal" loading={loading} />
             <MetricCard title="Total bookings" value={loading ? '' : formatNumber(summary?.bookings)} subtext="Performance records" icon={CalendarCheck} variant="navy" loading={loading} />
             <MetricCard title="Revenue vs target" value={loading ? '' : `${formatCurrency(summary?.revenue)} / ${formatCurrency(summary?.target)}`} subtext="Selected reporting period" icon={Coins} variant="emerald" loading={loading} />
@@ -198,7 +201,7 @@ export const BranchPerformance = () => {
             ) : <p className="py-12 text-center text-sm text-slate-500">No booking or cancellation counts match these filters.</p>}
           </section>
 
-          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+          <section data-tour-id="tour-performance-table" className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
             <div className="border-b border-slate-100 p-4 sm:p-5">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -225,7 +228,7 @@ export const BranchPerformance = () => {
                       const branchAchievement = branch.target_achievement_percent;
                       const branchCancellationRate = branch.cancellation_rate_percent;
                       const branchGap = branch.remaining_target_gap;
-                      const status = branch.performance_status === 'NO_TARGET' ? 'No target' : branch.performance_status === 'TARGET_ACHIEVED' ? 'Target achieved' : branch.performance_status === 'AT_RISK' ? 'At risk' : 'Below target';
+                      const statusDisplay = getPerformanceStatusDisplay(branch.performance_status);
                       return (
                         <tr key={branch.branch_id}>
                           <td className="px-4 py-3 text-slate-500">{branch.revenue_rank ?? index + 1}</td>
@@ -238,7 +241,7 @@ export const BranchPerformance = () => {
                           <td className="px-4 py-3 text-right">{formatNetAfterExpenses(branch.net_after_expenses, branch.expense_evidence_status)}</td>
                           <td className="px-4 py-3 text-right">{formatNumber(branch.bookings)}</td>
                           <td className="px-4 py-3 text-right">{branchCancellationRate === null ? '—' : formatPercent(branchCancellationRate)}</td>
-                          <td className="px-4 py-3">{status}</td>
+                          <td className="px-4 py-3"><Badge variant={statusDisplay.variant} size="sm">{statusDisplay.label}</Badge></td>
                         </tr>
                       );
                     })}

@@ -77,7 +77,7 @@ export const FinanceRecommendations = () => {
       const result = await generateFinanceRecommendations();
       setNotice(result.count
         ? `Generated ${result.count} new recommendation${result.count === 1 ? '' : 's'}.`
-        : 'No new recommendations were needed; recent matching items are already on record.');
+        : 'No new recommendations generated — either no branches met the risk thresholds or matching items are already on record.');
       refresh();
     } catch (requestError) {
       setError(getFinanceErrorMessage(requestError));
@@ -178,12 +178,14 @@ export const FinanceRecommendations = () => {
         title="Finance Recommendations"
         subtitle="Rule-based actions grounded in recorded revenue, targets, expenses, and cancellations. Review each action before it proceeds."
         breadcrumbs={[{ label: 'Overview', href: '/dashboard' }, { label: 'Finance Agent' }, { label: 'Recommendations' }]}
-        actions={<Button icon={Sparkles} loading={generating} onClick={handleGenerate}>Generate recommendations</Button>}
+        actions={<Button icon={Sparkles} loading={generating} onClick={handleGenerate} data-tour-id="tour-generate-button">Generate recommendations</Button>}
       />
 
-      <NumericalVerificationPanel branchId={branchId || undefined} />
+      <div data-tour-id="tour-verify-claims">
+        <NumericalVerificationPanel branchId={branchId || undefined} />
+      </div>
 
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-end">
+      <div data-tour-id="tour-rec-filters" className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-end">
         <label className="flex-1 text-xs font-semibold text-slate-600">
           Branch
           <select aria-label="Recommendation branch filter" value={branchId} onChange={(event) => setBranchId(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800">
@@ -207,9 +209,9 @@ export const FinanceRecommendations = () => {
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
 
       {!loading && !error && !recommendations.length ? (
-        <EmptyState title="No recommendations found" description="Generate recommendations from the latest authorized finance data or choose another status or branch." />
+        <EmptyState title="No recommendations found" description="No recommendations match the current filters — either none have been generated yet, no branches met the risk thresholds, or matching items are already on record. Try a different status or branch, or generate recommendations." />
       ) : !loading && !error && (
-        <div className="space-y-3">
+        <div data-tour-id="tour-rec-list" className="space-y-3">
           {recommendations.map((recommendation) => (
             <article key={recommendation.recommendation_id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
               <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">

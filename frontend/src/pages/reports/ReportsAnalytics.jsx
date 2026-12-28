@@ -24,14 +24,16 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
 import { EmptyState } from '../../components/common/EmptyState';
-import { INITIAL_BOOKINGS } from '../../mock/bookingData';
 import { INITIAL_PACKAGES } from '../../mock/packageData';
 import { BRANCH_SATISFACTION } from '../../mock/feedbackData';
-import { formatCurrency, formatNumber, formatPercent, formatNetAfterExpenses, formatRecordedExpenses } from '../../utils/formatters';
+import { formatCurrency, formatNumber, formatPercent, formatDate, formatNetAfterExpenses, formatRecordedExpenses } from '../../utils/formatters';
 import { useFinanceDashboard } from '../../hooks/useFinanceDashboard';
 import { FinanceFilters, FinanceRequestState, getCurrentMonthRange } from '../../components/finance/FinanceFilters';
 import { getFinanceBranches } from '../../api/financeApi';
+import { fetchScopedBookings } from '../../api/authApi';
+import { createReportSchedule, getReportSchedules } from '../../api/reportsApi';
 import { getFinanceReportCsv } from '../../utils/financeMetrics';
+import { getPerformanceStatusDisplay } from '../../utils/performanceStatus';
 
 export const ReportsAnalytics = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -70,11 +72,22 @@ export const ReportsAnalytics = () => {
     return () => controller.abort();
   }, [user?.id, role]);
 
-  // Schedule report modal state
+  // Schedule report modal state — schedules are persisted server-side; no
+  // email is sent because no digest delivery pipeline exists yet.
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
   const [scheduleFreq, setScheduleFreq] = useState('Weekly');
-  const [scheduleEmail, setScheduleEmail] = useState(user?.email || 'admin@travelsphere.demo');
-  const [scheduleSuccess, setScheduleSuccess] = useState(false);
+  const [scheduleFormat, setScheduleFormat] = useState('CSV');
+  const [scheduleEmail, setScheduleEmail] = useState(user?.email || '');
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [scheduleError, setScheduleError] = useState('');
+  const [scheduleSaved, setScheduleSaved] = useState(null);
+  const [savedSchedules, setSavedSchedules] = useState([]);
+
+  // Live bookings manifest — the backend enforces role/branch/franchise scope.
+  const [liveBookings, setLiveBookings] = useState([]);
+  const [bookingsLoading, setBookingsLoading] = useState(false);
+  const [bookingsError, setBookingsError] = useState('');
+  const [bookingsLoaded, setBookingsLoaded] = useState(false);
 
   // 1. Filtered Data by Branch & Search Query
   const filterByBranch = (list, branchField = 'branch') => {
@@ -94,18 +107,52 @@ export const ReportsAnalytics = () => {
     branch.bookings,
     branch.cancellations,
   ].some((value) => Number(value || 0) !== 0));
-  const performanceFiltered = financeFiltered.map((branch) => ({
-    ...branch,
-    branch: branch.branch_name,
-    achievement: branch.target_achievement_percent,
-    cancelRate: branch.cancellation_rate_percent,
-    status: branch.performance_status === 'NO_TARGET' ? 'No target'
-      : branch.performance_status === 'TARGET_ACHIEVED' ? 'Target achieved'
-        : branch.performance_status === 'AT_RISK' ? 'At risk' : 'Below target',
-  }));
+  const performanceFiltered = financeFiltered.map((branch) => {
+    const statusDisplay = getPerformanceStatusDisplay(branch.performance_status);
+    return {
+      ...branch,
+      branch: branch.branch_name,
+      achievement: branch.target_achievement_percent,
+      cancelRate: branch.cancellation_rate_percent,
+      status: statusDisplay.label,
+      statusVariant: statusDisplay.variant,
+    };
+  });
 
-  // Bookings Report Data
-  const bookingsFiltered = filterByBranch(INITIAL_BOOKINGS).filter((item) =>
+  // Bookings Report Data — live API records scoped by the backend to the
+  // caller's role (Staff: own bookings, Branch Manager: own branch,
+  // Franchise Owner: own franchise, Super Admin: network or requested scope).
+  useEffect(() => {
+    if (activeReportTab !== 'bookings' || bookingsLoaded) return;
+    const controller = new AbortController();
+    setBookingsLoading(true);
+    setBookingsError('');
+    fetchScopedBookings()
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        const rows = (response.bookings || []).map((booking) => ({
+          id: booking.booking_reference || `BK-${booking.booking_id}`,
+          customerName: booking.customer_name || 'Unknown customer',
+          branch: booking.branch_name || 'Unassigned',
+          tourPackage: booking.package_name || '—',
+          pax: booking.pax ?? 0,
+          amount: booking.amount ?? 0,
+          paymentStatus: booking.payment_status || 'Pending',
+          travelDate: booking.travel_date ? formatDate(booking.travel_date) : '—',
+        }));
+        setLiveBookings(rows);
+        setBookingsLoaded(true);
+      })
+      .catch((requestError) => {
+        if (!controller.signal.aborted) setBookingsError(requestError?.message || 'Unable to load bookings.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBookingsLoading(false);
+      });
+    return () => controller.abort();
+  }, [activeReportTab, bookingsLoaded]);
+
+  const bookingsFiltered = liveBookings.filter((item) =>
     item.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
     item.customerName.toLowerCase().includes(searchQuery.toLowerCase()) ||
     item.tourPackage.toLowerCase().includes(searchQuery.toLowerCase())
@@ -176,13 +223,34 @@ export const ReportsAnalytics = () => {
     window.print();
   };
 
-  const handleScheduleSubmit = (e) => {
+  const openScheduleModal = () => {
+    setScheduleError('');
+    setScheduleSaved(null);
+    setIsScheduleOpen(true);
+    getReportSchedules()
+      .then((response) => setSavedSchedules(response.schedules || []))
+      .catch(() => setSavedSchedules([]));
+  };
+
+  const handleScheduleSubmit = async (e) => {
     e.preventDefault();
-    setScheduleSuccess(true);
-    setTimeout(() => {
-      setScheduleSuccess(false);
-      setIsScheduleOpen(false);
-    }, 1500);
+    setScheduleSaving(true);
+    setScheduleError('');
+    setScheduleSaved(null);
+    try {
+      const result = await createReportSchedule({
+        email: scheduleEmail,
+        frequency: scheduleFreq,
+        format: scheduleFormat,
+        reportScope: userBranch,
+      });
+      setScheduleSaved(result.schedule);
+      setSavedSchedules((current) => [result.schedule, ...current]);
+    } catch (requestError) {
+      setScheduleError(requestError?.message || 'Unable to save the report schedule.');
+    } finally {
+      setScheduleSaving(false);
+    }
   };
 
   return (
@@ -216,7 +284,8 @@ export const ReportsAnalytics = () => {
               variant="outline"
               size="md"
               icon={Mail}
-              onClick={() => setIsScheduleOpen(true)}
+              onClick={openScheduleModal}
+              data-tour-id="tour-schedule-email"
             >
               Schedule Email
             </Button>
@@ -226,6 +295,7 @@ export const ReportsAnalytics = () => {
               size="md"
               icon={Download}
               onClick={handleExportCSV}
+              data-tour-id="tour-export-csv"
             >
               Export CSV Report
             </Button>
@@ -234,7 +304,7 @@ export const ReportsAnalytics = () => {
       />
 
       {/* Report Categories Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto pb-1 bg-white px-2 pt-2 rounded-t-2xl">
+      <div data-tour-id="tour-reports-tabs" className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto pb-1 bg-white px-2 pt-2 rounded-t-2xl">
         <button
           onClick={() => setActiveReportTab('performance')}
           className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all cursor-pointer ${
@@ -244,7 +314,7 @@ export const ReportsAnalytics = () => {
           }`}
         >
           <BarChart3 className="w-4 h-4" />
-          Branch Performance (Milestone 1 Agent)
+          Branch Performance
         </button>
 
         <button
@@ -373,7 +443,7 @@ export const ReportsAnalytics = () => {
                         <td className="py-3.5 px-4 text-center">{formatNumber(branch.cancellations)}</td>
                         <td className="py-3.5 px-4 text-center">{branch.cancelRate === null ? 'N/A' : formatPercent(branch.cancelRate)}</td>
                         <td className="py-3.5 px-4 text-center">{branch.achievement === null ? 'N/A' : formatPercent(branch.achievement)}</td>
-                        <td className="py-3.5 px-4 text-center"><Badge variant={branch.status === 'Target achieved' ? 'success' : branch.status === 'Below target' ? 'warning' : 'default'} size="sm">{branch.status}</Badge></td>
+                        <td className="py-3.5 px-4 text-center"><Badge variant={branch.statusVariant || 'default'} size="sm">{branch.status}</Badge></td>
                       </tr>
                     ))}
                   </tbody>
@@ -439,7 +509,17 @@ export const ReportsAnalytics = () => {
             <h3 className="font-bold text-sm text-slate-900">Passenger Manifest & Booking Ledger</h3>
             <span className="text-xs text-slate-400">{bookingsFiltered.length} Records</span>
           </div>
-          <div className="overflow-x-auto">
+          {bookingsLoading ? (
+            <div role="status" className="px-4 py-8 text-center text-sm text-slate-500">Loading bookings…</div>
+          ) : bookingsError ? (
+            <div role="alert" className="px-4 py-8 text-center">
+              <p className="text-sm text-rose-700">{bookingsError}</p>
+              <Button size="sm" variant="secondary" className="mt-3" onClick={() => { setBookingsLoaded(false); setBookingsError(''); }}>Try again</Button>
+            </div>
+          ) : !bookingsFiltered.length ? (
+            <EmptyState title="No bookings found" description="No bookings match your role scope or the current search." />
+          ) : (
+          <div data-tour-id="tour-bookings-table" className="overflow-x-auto">
             <table className="w-full text-left text-xs sm:text-sm text-slate-600">
               <thead className="bg-slate-50/75 border-b border-slate-100 font-semibold text-slate-700">
                 <tr>
@@ -473,6 +553,7 @@ export const ReportsAnalytics = () => {
               </tbody>
             </table>
           </div>
+          )}
         </div>
       )}
 
@@ -572,27 +653,30 @@ export const ReportsAnalytics = () => {
       <Modal
         isOpen={isScheduleOpen}
         onClose={() => setIsScheduleOpen(false)}
-        title="Schedule Automated Operational Report"
-        subtitle="Receive automated recurring PDF / CSV digests directly in your inbox"
+        title="Schedule Report Delivery"
+        subtitle="Save a recurring report preference. Schedules are stored durably; automated email delivery is not yet enabled."
         footer={
           <>
             <Button variant="secondary" size="sm" onClick={() => setIsScheduleOpen(false)}>
-              Cancel
+              Close
             </Button>
-            <Button variant="primary" size="sm" onClick={handleScheduleSubmit}>
-              Schedule Report
+            <Button variant="primary" size="sm" loading={scheduleSaving} disabled={scheduleSaving} onClick={handleScheduleSubmit}>
+              Save Schedule
             </Button>
           </>
         }
       >
         <form onSubmit={handleScheduleSubmit} className="space-y-4 text-xs sm:text-sm">
-          {scheduleSuccess ? (
+          {scheduleSaved ? (
             <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              Automated report schedule configured successfully!
+              Schedule saved (ID {scheduleSaved.schedule_id}) for {scheduleSaved.email} — {scheduleSaved.frequency} {scheduleSaved.format}. No email has been sent.
             </div>
           ) : (
             <>
+              {scheduleError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800">{scheduleError}</div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Recipient Email *</label>
                 <input
@@ -620,7 +704,11 @@ export const ReportsAnalytics = () => {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Format *</label>
-                  <select className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500">
+                  <select
+                    value={scheduleFormat}
+                    onChange={(e) => setScheduleFormat(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  >
                     <option value="CSV">CSV Data Ledger</option>
                     <option value="PDF">Formatted PDF Executive Report</option>
                   </select>
@@ -628,8 +716,19 @@ export const ReportsAnalytics = () => {
               </div>
 
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 text-xs">
-                Scheduled digest will include current filtered branch scope ({userBranch}) and active report modules.
+                Saved scope: {userBranch}. Saved schedules are listed below and can be reviewed by an administrator.
               </div>
+
+              {savedSchedules.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-slate-700">Saved schedules</p>
+                  {savedSchedules.slice(0, 5).map((item) => (
+                    <p key={item.schedule_id} className="text-[11px] text-slate-500">
+                      #{item.schedule_id} · {item.email} · {item.frequency} · {item.format}{item.report_scope ? ` · ${item.report_scope}` : ''}
+                    </p>
+                  ))}
+                </div>
+              )}
             </>
           )}
         </form>
