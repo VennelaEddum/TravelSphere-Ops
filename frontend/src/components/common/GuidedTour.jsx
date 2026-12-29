@@ -18,7 +18,11 @@ const TAB_LABELS = {
   attendance: 'Attendance & Shifts',
   productivity: 'Employee Productivity',
   personal: 'My Personal Tasks',
-  staff_productivity: 'My Productivity'
+  staff_productivity: 'My Productivity',
+  packages: 'Tour Packages',
+  bookings: 'Bookings Management',
+  partners: 'Travel Partners',
+  itineraries: 'Itineraries'
 };
 
 export const GuidedTour = ({
@@ -84,12 +88,21 @@ export const GuidedTour = ({
     }
     if (activeStep.tab && activeStep.tab !== 'current') onNavigate?.(activeStep.tab);
     removeHighlight();
-    const timeoutId = window.setTimeout(() => {
+    // Retry for a short window so lazily-mounted tab content has time to render
+    // before we give up highlighting the target.
+    let attempts = 0;
+    const maxAttempts = 12;
+    const intervalId = window.setInterval(() => {
+      attempts += 1;
       const targetId = document.querySelector(`[data-tour-id="${activeStep.targetId}"]`)
         ? activeStep.targetId
         : activeStep.fallbackTargetId;
       const target = targetId ? document.querySelector(`[data-tour-id="${targetId}"]`) : null;
-      if (!target) return;
+      if (!target) {
+        if (attempts >= maxAttempts) window.clearInterval(intervalId);
+        return;
+      }
+      window.clearInterval(intervalId);
       if (targetId.startsWith('tour-tab-')) window.scrollTo({ top: 0, behavior: 'smooth' });
       else target.scrollIntoView({ behavior: 'smooth', block: 'center' });
       const addedClasses = HIGHLIGHT_CLASSES.filter((name) => !target.classList.contains(name));
@@ -97,7 +110,7 @@ export const GuidedTour = ({
       highlightRef.current = { element: target, addedClasses };
     }, 140);
     return () => {
-      window.clearTimeout(timeoutId);
+      window.clearInterval(intervalId);
       removeHighlight();
     };
   }, [activeStep, isOpen, onNavigate, removeHighlight, stepIndex]);
