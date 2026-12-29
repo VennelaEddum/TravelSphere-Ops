@@ -19,15 +19,50 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from backend.server import app
+from backend.auth_utils import create_access_token
 from database.db_connection import get_connection
 from backend.services.notification_service import NotificationService
 from backend.services.travel_reminder_service import TravelReminderService
 
-# Pre-defined auth headers
-SUPER_ADMIN_AUTH = {"Authorization": "Bearer demo_jwt_token_super_admin"}
-FRANCHISE_OWNER_AUTH = {"Authorization": "Bearer demo_jwt_token_franchise_owner"}  # franchiseId: 1
-BRANCH_MANAGER_AUTH = {"Authorization": "Bearer demo_jwt_token_branch_manager"}    # branchId: 1, franchiseId: 1
-STAFF_AUTH = {"Authorization": "Bearer demo_jwt_token_staff"}                      # userId: 4, branchId: 1, franchiseId: 1
+
+def _auth_headers_for_seeded_user(role, franchise_id=None, branch_id=None):
+    conn = get_connection()
+    try:
+        user = conn.execute(
+            """
+            SELECT id, email, role, franchise_id, branch_id
+            FROM users
+            WHERE role=? AND franchise_id IS ? AND branch_id IS ? AND is_active=1
+            ORDER BY id
+            LIMIT 1
+            """,
+            (role, franchise_id, branch_id),
+        ).fetchone()
+    finally:
+        conn.close()
+    if user is None:
+        raise AssertionError(
+            f"Expected an active seeded {role} with franchise_id={franchise_id} "
+            f"and branch_id={branch_id}."
+        )
+    token = create_access_token({
+        "userId": user["id"],
+        "sub": user["email"],
+        "role": user["role"],
+        "franchiseId": user["franchise_id"],
+        "branchId": user["branch_id"],
+    })
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _future_date(days=30):
+    return (date.today() + timedelta(days=days)).isoformat()
+
+
+SUPER_ADMIN_AUTH = _auth_headers_for_seeded_user("Super Admin")
+FRANCHISE_OWNER_AUTH = _auth_headers_for_seeded_user("Franchise Owner", franchise_id=1)
+BRANCH_MANAGER_AUTH = _auth_headers_for_seeded_user("Branch Manager", franchise_id=1, branch_id=1)
+STAFF_AUTH = _auth_headers_for_seeded_user("Staff", franchise_id=1, branch_id=1)
 
 class TestMilestone2Phase2(unittest.TestCase):
     @classmethod
@@ -174,7 +209,7 @@ class TestMilestone2Phase2(unittest.TestCase):
             "customerId": 1,
             "customerName": "Aarav Sharma",
             "packageName": "Goa Coastal Cruise",
-            "travelDate": "2026-12-25",
+            "travelDate": _future_date(),
             "pax": 2,
             "amount": 45000.0,
             "branchId": 1,
@@ -253,10 +288,10 @@ class TestMilestone2Phase2(unittest.TestCase):
         """12. Unauthorized booking update by cross-tenant or wrong staff returns 403 Forbidden."""
         b_id = self.__class__.created_booking_id
         # Staff #4 tries to reassign or modify a booking assigned to another user
-        # Assign booking to user 1
+        # Assign booking to another valid Staff user in the same branch.
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("UPDATE bookings SET assigned_staff_id = 99 WHERE booking_id = ?", (b_id,))
+        cursor.execute("UPDATE bookings SET assigned_staff_id = 5 WHERE booking_id = ?", (b_id,))
         conn.commit()
         conn.close()
 
@@ -433,8 +468,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "discountValue": 15.0,
             "minBookingAmount": 50000.0,
             "maxDiscountAmount": 12000.0,
-            "startDate": "2026-06-01",
-            "endDate": "2026-12-31",
+            "startDate": _future_date(1),
+            "endDate": _future_date(60),
             "status": "ACTIVE",
             "applicablePackages": ["Kerala Backwaters & Houseboat Extravaganza"]
         }
@@ -478,8 +513,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Invalid Over 100 Percent Offer",
             "discountType": "PERCENTAGE",
             "discountValue": 150.0,
-            "startDate": "2026-01-01",
-            "endDate": "2026-12-31"
+            "startDate": _future_date(1),
+            "endDate": _future_date(60)
         }
         res = self.client.post("/api/v1/offers", json=payload_invalid, headers=FRANCHISE_OWNER_AUTH)
         self.assertEqual(res.status_code, 422)
@@ -491,8 +526,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Invalid Negative Fixed Offer",
             "discountType": "FIXED",
             "discountValue": -500.0,
-            "startDate": "2026-01-01",
-            "endDate": "2026-12-31"
+            "startDate": _future_date(1),
+            "endDate": _future_date(60)
         }
         res = self.client.post("/api/v1/offers", json=payload_neg, headers=FRANCHISE_OWNER_AUTH)
         self.assertEqual(res.status_code, 422)
@@ -504,8 +539,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Invalid Date Offer",
             "discountType": "PERCENTAGE",
             "discountValue": 10.0,
-            "startDate": "2026-12-31",
-            "endDate": "2026-01-01"
+            "startDate": _future_date(30),
+            "endDate": _future_date(10)
         }
         res = self.client.post("/api/v1/offers", json=payload_date, headers=FRANCHISE_OWNER_AUTH)
         self.assertEqual(res.status_code, 422)
@@ -520,8 +555,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Invalid Package Association Offer",
             "discountType": "FIXED",
             "discountValue": 1000.0,
-            "startDate": "2026-06-01",
-            "endDate": "2026-12-31",
+            "startDate": _future_date(1),
+            "endDate": _future_date(60),
             "applicablePackages": ["NonExistentFantasyGalacticTour"]
         }
         res_invalid = self.client.post("/api/v1/offers", json=payload_invalid_pkg, headers=FRANCHISE_OWNER_AUTH)
@@ -531,7 +566,7 @@ class TestMilestone2Phase2(unittest.TestCase):
             "offerId": off_id,
             "packageName": "Unmapped Ladakh Odyssey Tour",
             "bookingAmount": 80000.0,
-            "travelDate": "2026-08-15"
+            "travelDate": _future_date()
         }
         res = self.client.post("/api/v1/offers/validate", json=val_payload)
         self.assertEqual(res.status_code, 200)
@@ -544,7 +579,7 @@ class TestMilestone2Phase2(unittest.TestCase):
             "offerId": off_id,
             "packageName": "Kerala Backwaters & Houseboat Extravaganza",
             "bookingAmount": 80000.0,
-            "travelDate": "2026-08-15"
+            "travelDate": _future_date()
         }
         res_ok = self.client.post("/api/v1/offers/validate", json=val_matching)
         self.assertEqual(res_ok.status_code, 200)
@@ -563,7 +598,7 @@ class TestMilestone2Phase2(unittest.TestCase):
             "offerId": off_id,
             "packageName": "Kerala Backwaters & Houseboat Extravaganza",
             "bookingAmount": 80000.0,
-            "travelDate": "2026-08-15"
+            "travelDate": _future_date()
         }
         res = self.client.post("/api/v1/offers/validate", json=val_payload)
         self.assertEqual(res.status_code, 200)
@@ -581,8 +616,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Cross Franchise Illegal Offer",
             "discountType": "FIXED",
             "discountValue": 2000.0,
-            "startDate": "2026-01-01",
-            "endDate": "2026-12-31",
+            "startDate": _future_date(1),
+            "endDate": _future_date(60),
             "branchId": 3  # Hyderabad Branch (Franchise #2)
         }
         res = self.client.post("/api/v1/offers", json=payload, headers=FRANCHISE_OWNER_AUTH)
@@ -597,8 +632,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Staff Unauthorized Offer",
             "discountType": "FIXED",
             "discountValue": 1000.0,
-            "startDate": "2026-01-01",
-            "endDate": "2026-12-31"
+            "startDate": _future_date(1),
+            "endDate": _future_date(60)
         }, headers=STAFF_AUTH)
         self.assertEqual(res_create.status_code, 403)
 
@@ -642,7 +677,7 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Verify Passports for Himachal Trek",
             "description": "Cross-check passport validity and medical clearances",
             "assignedTo": 4,  # Staff user
-            "dueDate": "2026-12-05",
+            "dueDate": _future_date(),
             "priority": "High",
             "status": "Pending",
             "branchId": 1,
@@ -680,15 +715,15 @@ class TestMilestone2Phase2(unittest.TestCase):
         self.assertEqual(res_status.status_code, 200)
         self.assertEqual(res_status.json()["status"], "In Progress")
 
-        # 2. Branch Manager reassigns task to user 3 (Branch Manager)
-        res_reassign = self.client.put(f"/api/v1/workforce/tasks/{task_id}", json={"assignedTo": 3}, headers=BRANCH_MANAGER_AUTH)
+        # 2. Branch Manager reassigns the task to another Staff member in Branch 1.
+        res_reassign = self.client.put(f"/api/v1/workforce/tasks/{task_id}", json={"assignedTo": 5}, headers=BRANCH_MANAGER_AUTH)
         self.assertEqual(res_reassign.status_code, 200)
-        self.assertEqual(res_reassign.json()["assigned_to"], 3)
+        self.assertEqual(res_reassign.json()["assigned_to"], 5)
 
         # Verify reassignment notification
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM notifications WHERE idempotency_key = ?", (f"task_reassigned_{task_id}_3",))
+        cursor.execute("SELECT * FROM notifications WHERE idempotency_key = ?", (f"task_reassigned_{task_id}_5",))
         notif = cursor.fetchone()
         conn.close()
 
@@ -702,7 +737,7 @@ class TestMilestone2Phase2(unittest.TestCase):
             "title": "Unauthorized Staff Task",
             "description": "Staff attempting to assign task",
             "assignedTo": 3,
-            "dueDate": "2026-12-10",
+            "dueDate": _future_date(),
             "priority": "Medium",
             "status": "Pending"
         }
@@ -721,7 +756,7 @@ class TestMilestone2Phase2(unittest.TestCase):
             "customerId": 1,
             "customerName": "Multi-Recipient Traveler",
             "packageName": "Golden Triangle Heritage",
-            "travelDate": "2026-12-25",
+            "travelDate": _future_date(),
             "pax": 2,
             "amount": 45000.0,
             "branchId": 1,
@@ -821,8 +856,8 @@ class TestMilestone2Phase2(unittest.TestCase):
             "offerCode": "INV-OFFER-99",
             "discountType": "Percentage",
             "discountValue": 10.0,
-            "startDate": "2026-12-01",
-            "endDate": "2026-12-31",
+            "startDate": _future_date(1),
+            "endDate": _future_date(60),
             "applicablePackages": ["PKG-NONEXISTENT"]
         }
         res_inv = self.client.post("/api/v1/offers", json=invalid_offer, headers=FRANCHISE_OWNER_AUTH)
@@ -1018,19 +1053,52 @@ class TestMilestone2Phase2(unittest.TestCase):
 
     def test_41_promotional_consent_opted_in_vs_opted_out(self):
         """41. Promotional communications respect consent: opted-out customers are not treated as opted-in."""
-        # Customer 14 has communication_consent = 1 (Opted-in)
-        res_optin = self.client.get("/api/v1/agent/customer-marketing/offer-recommendations/14", headers=FRANCHISE_OWNER_AUTH)
-        self.assertEqual(res_optin.status_code, 200)
-        data_optin = res_optin.json()
-        self.assertTrue(data_optin["communication_consent"])
-        self.assertIn("permitted", data_optin["promotional_status"])
+        prefix = f"phase2-consent-{os.getpid()}-{datetime.now().timestamp()}"
+        customer_ids = []
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            for suffix, consent in (("in", 1), ("out", 0)):
+                cursor.execute(
+                    """
+                    INSERT INTO customers (
+                        full_name, email, city, tier, status, total_spend, bookings_count,
+                        loyalty_points, franchise_id, branch_id, communication_consent
+                    ) VALUES (?, ?, 'Mumbai', 'Bronze', 'Active', 0, 0, 0, 1, 1, ?)
+                    """,
+                    (f"Phase 2 Consent {suffix}", f"{prefix}-{suffix}@example.test", consent),
+                )
+                customer_ids.append(cursor.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
 
-        # Customer 1 has communication_consent = 0 (Opted-out)
-        res_optout = self.client.get("/api/v1/agent/customer-marketing/offer-recommendations/1", headers=FRANCHISE_OWNER_AUTH)
-        self.assertEqual(res_optout.status_code, 200)
-        data_optout = res_optout.json()
-        self.assertFalse(data_optout["communication_consent"])
-        self.assertIn("restricted", data_optout["promotional_status"])
+        try:
+            res_optin = self.client.get(
+                f"/api/v1/agent/customer-marketing/offer-recommendations/{customer_ids[0]}",
+                headers=FRANCHISE_OWNER_AUTH,
+            )
+            self.assertEqual(res_optin.status_code, 200)
+            data_optin = res_optin.json()
+            self.assertTrue(data_optin["communication_consent"])
+            self.assertIn("permitted", data_optin["promotional_status"])
+
+            res_optout = self.client.get(
+                f"/api/v1/agent/customer-marketing/offer-recommendations/{customer_ids[1]}",
+                headers=FRANCHISE_OWNER_AUTH,
+            )
+            self.assertEqual(res_optout.status_code, 200)
+            data_optout = res_optout.json()
+            self.assertFalse(data_optout["communication_consent"])
+            self.assertIn("restricted", data_optout["promotional_status"])
+        finally:
+            conn = get_connection()
+            conn.executemany(
+                "DELETE FROM customers WHERE customer_id=?",
+                [(customer_id,) for customer_id in customer_ids],
+            )
+            conn.commit()
+            conn.close()
         print("[TEST 41 PASSED] Promotional consent differentiation verified.")
 
     def test_42_customer_reminders_available_to_internal_staff_and_no_consent_leak(self):
