@@ -750,6 +750,17 @@ class BookingUpdate(BaseModel):
             raise ValueError(f"Status must be one of: {', '.join(allowed)}")
         return clean
 
+class RefundRequest(BaseModel):
+    """
+    Records an actual refund against a booking. A refund is only marked as
+    processed once this endpoint succeeds; the manual "Refunded" payment
+    status is no longer accepted on booking create/update.
+    """
+    amount: Optional[float] = Field(None, gt=0)
+    reference: Optional[str] = Field(None, max_length=120)
+    method: Optional[str] = Field(None, max_length=60)
+    reason: Optional[str] = Field(None, max_length=500)
+
 # ==============================================================================
 # WORKFORCE & TASK SCHEMAS
 # ==============================================================================

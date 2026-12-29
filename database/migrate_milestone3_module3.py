@@ -35,6 +35,10 @@ def migrate_module3():
         "minimum_group_size": "INTEGER NOT NULL DEFAULT 1",
         "maximum_group_size": "INTEGER NOT NULL DEFAULT 100",
         "updated_at": "TIMESTAMP",
+        # Tenant ownership. NULL/NULL means the package is part of the shared
+        # global catalogue and is visible to every internal role.
+        "franchise_id": "INTEGER",
+        "branch_id": "INTEGER",
     }
     for column, column_type in additions.items():
         if column not in package_cols:
@@ -116,6 +120,9 @@ def migrate_module3():
         "inventory_restored": "INTEGER DEFAULT 0",
         "special_requests": "TEXT",
         "updated_at": "TEXT",
+        # Amount currently counted towards customers.total_spend for this
+        # booking. Enables idempotent spend sync (net-delta only).
+        "spend_counted": "REAL DEFAULT 0",
     }
     for column, column_type in booking_additions.items():
         if column not in booking_cols:
@@ -222,22 +229,23 @@ def migrate_module3():
     cursor.execute("UPDATE travel_partners SET updated_at = COALESCE(updated_at, created_at, CURRENT_TIMESTAMP)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_travel_partners_category ON travel_partners(category)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_travel_partners_status ON travel_partners(contract_status)")
-    cursor.execute("SELECT COUNT(*) AS count FROM travel_partners")
-    if cursor.fetchone()["count"] == 0:
-        partner_seed = [
-            ("Taj Hotels & Resorts (IHCL)", "Hotels & Resorts", "Pan-India (Goa, Kerala, Rajasthan)", "Siddharth Roy", "siddharth.roy@ihcltata.com", "+91 22 6665 3366", 14.5, "14.5%", "Active", "2027-12-31", 4.9, 142),
-            ("IndiGo Airlines (InterGlobe Aviation)", "Airlines", "Corporate HQ, Gurugram", "Neha Kapoor", "corporate.desk@goindigo.in", "+91 124 435 2000", 5.0, "5.0%", "Active", "2027-06-30", 4.7, 310),
-            ("Kumarakom Luxury Houseboat Operators", "Local Tour Services", "Alleppey & Kumarakom, Kerala", "Babu Varghese", "babu.v@keralahouseboats.org", "+91 477 224 4800", 18.0, "18.0%", "Active", "2027-03-31", 4.8, 88),
-            ("Sharma Luxury Fleet & Tourist Coaches", "Transport", "Mumbai & Pune Hubs", "Anand Sharma", "anand@sharmatravels.in", "+91 20 2612 8844", 12.0, "12.0%", "Active", "2027-10-15", 4.6, 125),
-            ("Himalayan Sherpa Mountain Guides Association", "Tour Guides", "Manali, Himachal Pradesh", "Tenzing Norbu", "tenzing@himalayanguides.in", "+91 1902 252 110", 0.0, "Fixed ₹2,500/day", "Active", "2027-11-30", 5.0, 94),
-            ("Lemon Tree Hotels & Premier Resorts", "Hotels & Resorts", "Bengaluru, Hyderabad, Goa", "Ravi Malhotra", "ravi.m@lemontreehotels.com", "+91 11 4605 0101", 12.5, "12.5%", "Pending Renewal", "2026-12-15", 4.4, 76),
-        ]
-        cursor.executemany("""
-            INSERT INTO travel_partners (
+    partner_seed = [
+        ("Taj Hotels & Resorts (IHCL)", "Hotels & Resorts", "Pan-India (Goa, Kerala, Rajasthan)", "Siddharth Roy", "siddharth.roy@ihcltata.com", "+91 22 6665 3366", 14.5, "14.5%", "Active", "2027-12-31", 4.9, 142),
+        ("IndiGo Airlines (InterGlobe Aviation)", "Airlines", "Corporate HQ, Gurugram", "Neha Kapoor", "corporate.desk@goindigo.in", "+91 124 435 2000", 5.0, "5.0%", "Active", "2027-06-30", 4.7, 310),
+        ("Kumarakom Luxury Houseboat Operators", "Local Tour Services", "Alleppey & Kumarakom, Kerala", "Babu Varghese", "babu.v@keralahouseboats.org", "+91 477 224 4800", 18.0, "18.0%", "Active", "2027-03-31", 4.8, 88),
+        ("Sharma Luxury Fleet & Tourist Coaches", "Transport", "Mumbai & Pune Hubs", "Anand Sharma", "anand@sharmatravels.in", "+91 20 2612 8844", 12.0, "12.0%", "Active", "2027-10-15", 4.6, 125),
+        ("Himalayan Sherpa Mountain Guides Association", "Tour Guides", "Manali, Himachal Pradesh", "Tenzing Norbu", "tenzing@himalayanguides.in", "+91 1902 252 110", 0.0, "Fixed ₹2,500/day", "Active", "2027-11-30", 5.0, 94),
+        ("Lemon Tree Hotels & Premier Resorts", "Hotels & Resorts", "Bengaluru, Hyderabad, Goa", "Ravi Malhotra", "ravi.m@lemontreehotels.com", "+91 11 4605 0101", 12.5, "12.5%", "Pending Renewal", "2026-12-15", 4.4, 76),
+    ]
+    # Idempotent per-row seeding: `name` is UNIQUE, so re-running the migration
+    # never duplicates the seeded vendors.
+    for partner in partner_seed:
+        cursor.execute("""
+            INSERT OR IGNORE INTO travel_partners (
                 name, category, location, contact_person, email, phone, commission_rate,
                 commission_label, contract_status, contract_expiry, rating, trips_handled, is_active
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-        """, partner_seed)
+        """, partner)
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS itineraries (
@@ -338,6 +346,144 @@ def migrate_module3():
     for column, column_type in day_additions.items():
         if column not in day_cols:
             cursor.execute(f"ALTER TABLE itinerary_days ADD COLUMN {column} {column_type}")
+
+    # ------------------------------------------------------------------
+    # Booking lifecycle / payment / invoice / refund / audit tables.
+    # These are queried by backend/routes_data.py (booking deletion guards,
+    # cancellation history, audit trail) but were never created by a
+    # migration. All statements are idempotent.
+    # ------------------------------------------------------------------
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS booking_payments (
+            payment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            booking_id INTEGER NOT NULL,
+            amount REAL NOT NULL DEFAULT 0,
+            payment_method TEXT,
+            payment_status TEXT DEFAULT 'Pending',
+            transaction_reference TEXT,
+            paid_at TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            payment_date TEXT,
+            notes TEXT,
+            recorded_by INTEGER,
+            recorded_by_name TEXT,
+            FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE CASCADE
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_booking_payments_booking ON booking_payments(booking_id)")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS booking_invoices (
+            invoice_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            booking_id INTEGER NOT NULL,
+            invoice_number TEXT,
+            amount REAL NOT NULL DEFAULT 0,
+            tax_amount REAL DEFAULT 0,
+            status TEXT DEFAULT 'Issued',
+            issued_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            subtotal_amount REAL DEFAULT 0,
+            issued_by INTEGER,
+            issued_by_name TEXT,
+            FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE CASCADE
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_booking_invoices_booking ON booking_invoices(booking_id)")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS booking_cancellations (
+            cancellation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            booking_id INTEGER NOT NULL,
+            requested_by INTEGER,
+            requested_by_name TEXT,
+            reason TEXT,
+            status TEXT DEFAULT 'Pending',
+            refund_amount REAL DEFAULT 0,
+            refund_status TEXT,
+            refund_reference TEXT,
+            refunded_at TEXT,
+            reviewed_by INTEGER,
+            reviewed_at TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE CASCADE
+        )
+    """)
+    # Backfill refund tracking columns on pre-existing cancellation tables.
+    cancellation_cols = {row[1] for row in cursor.execute("PRAGMA table_info(booking_cancellations)").fetchall()}
+    for column, column_type in {
+        "refund_status": "TEXT",
+        "refund_reference": "TEXT",
+        "refunded_at": "TEXT",
+    }.items():
+        if column not in cancellation_cols:
+            cursor.execute(f"ALTER TABLE booking_cancellations ADD COLUMN {column} {column_type}")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS booking_audit (
+            audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            booking_id INTEGER NOT NULL,
+            actor_id INTEGER,
+            actor_name TEXT,
+            action TEXT NOT NULL,
+            old_value TEXT,
+            new_value TEXT,
+            reason TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE CASCADE
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_booking_audit_booking ON booking_audit(booking_id)")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS booking_deletion_audit_archive (
+            archive_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            booking_id INTEGER,
+            booking_reference TEXT,
+            audit_json TEXT,
+            deleted_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # ------------------------------------------------------------------
+    # Seed a couple of itinerary plans so the Itineraries tab is not empty.
+    # Idempotent: only runs when no itinerary exists yet.
+    # ------------------------------------------------------------------
+    from backend.services.itinerary_service import expected_package_days
+
+    cursor.execute("SELECT COUNT(*) AS count FROM itineraries")
+    if cursor.fetchone()["count"] == 0:
+        cursor.execute("""
+            SELECT package_id, name, duration, COALESCE(destination, destinations) AS destination
+            FROM tour_packages
+            WHERE is_active = 1
+            ORDER BY package_id
+            LIMIT 2
+        """)
+        for package in cursor.fetchall():
+            number_of_days = expected_package_days(package["duration"])
+            if not number_of_days:
+                continue
+            cursor.execute("""
+                INSERT INTO itineraries (
+                    package_id, title, description, number_of_days, status, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'Draft', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """, (
+                package["package_id"],
+                f"{package['name']} — Standard Itinerary",
+                f"Day-by-day plan for {package['name']}.",
+                number_of_days,
+            ))
+            itinerary_id = cursor.lastrowid
+            for day_number in range(1, number_of_days + 1):
+                cursor.execute("""
+                    INSERT INTO itinerary_days (
+                        itinerary_id, day_number, day_title, destination, activities,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, (
+                    itinerary_id, day_number, f"Day {day_number}",
+                    package["destination"] or "Destination to be confirmed",
+                    "Sightseeing and leisure activities as per the package plan.",
+                ))
 
     conn.commit()
     conn.close()

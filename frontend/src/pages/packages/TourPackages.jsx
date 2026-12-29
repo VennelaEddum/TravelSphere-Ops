@@ -473,8 +473,9 @@ export const TourPackages = () => {
 
   return (
     <div className="space-y-6">
+      <div data-tour-id="tour-packages-header">
       <PageHeader
-        title="Tour Packages & Inventory Agent"
+        title="Tour Packages & Availability Agent"
         subtitle="Manage holiday packages, pricing, departure schedules, and real-time seat allotments across Goa, Kerala, Himachal, and Kashmir."
         breadcrumbs={[
           { label: 'Overview', href: '/dashboard' },
@@ -486,6 +487,7 @@ export const TourPackages = () => {
           </Button>
         )}
       />
+      </div>
 
       {error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
@@ -570,7 +572,7 @@ export const TourPackages = () => {
           }}
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div data-tour-id="tour-packages-table" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredPackages.map((pkg) => {
             const fillPercent = ((pkg.totalSlots - pkg.availableSlots) / pkg.totalSlots) * 100;
             const isLowInventory = pkg.availableSlots <= 4;

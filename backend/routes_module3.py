@@ -69,6 +69,65 @@ def _package_row(cursor, package_id):
     return dict(row) if row else None
 
 
+def _package_is_global(package):
+    return package is not None and package.get("franchise_id") is None and package.get("branch_id") is None
+
+
+def _package_in_read_scope(user, package):
+    """Return True when the user may read a package (and everything derived from it).
+
+    A package with no tenant ownership (franchise_id and branch_id both NULL) is
+    part of the shared global catalogue and is visible to every internal role.
+    Franchise-scoped packages belong to one franchise; branch-scoped packages
+    belong to one branch. Staff also need the franchise to match, so a package
+    that has ``branch_id`` unset but ``franchise_id`` set is never treated as
+    globally shared for them.
+    """
+    role = user.get("role")
+    if role == "Super Admin":
+        return True
+    if package is None:
+        return False
+    if _package_is_global(package):
+        return True
+    if role == "Franchise Owner":
+        return package.get("franchise_id") == user.get("franchiseId")
+    if role in ("Branch Manager", "Staff"):
+        return (
+            package.get("branch_id") == user.get("branchId")
+            and package.get("franchise_id") in (None, user.get("franchiseId"))
+        )
+    return False
+
+
+def _ensure_package_scope(user, package):
+    if not _package_in_read_scope(user, package):
+        raise HTTPException(status_code=403, detail="This package is outside your authorized scope.")
+
+
+def _package_scope_for_itinerary(cursor, itinerary_id):
+    """Resolve the tenant ownership of the package an itinerary belongs to."""
+    cursor.execute(
+        """
+        SELECT p.franchise_id AS franchise_id, p.branch_id AS branch_id
+        FROM itineraries i
+        LEFT JOIN tour_packages p ON p.package_id = i.package_id
+        WHERE i.itinerary_id = ?
+        """,
+        (itinerary_id,),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
+def _ensure_itinerary_scope(cursor, itinerary_id, user):
+    """Authorize access to an itinerary via its package ownership (404 if missing)."""
+    package = _package_scope_for_itinerary(cursor, itinerary_id)
+    if package is None:
+        raise HTTPException(status_code=404, detail="Itinerary not found.")
+    _ensure_package_scope(user, package)
+
+
 def _validate_itinerary_for_release(cursor, itinerary_id):
     cursor.execute("""
         SELECT i.*, p.duration AS package_duration
@@ -297,7 +356,6 @@ def update_package(package_id: str, payload: PackageUpdate, authorization: Optio
     mapping = [
         ("name", payload.name, "name"),
         ("code", payload.code, "code"),
-        ("destination", payload.destination, "destination"),
         ("category", payload.category, "category"),
         ("description", payload.description, "description"),
         ("duration", payload.duration, "duration"),
@@ -308,6 +366,12 @@ def update_package(package_id: str, payload: PackageUpdate, authorization: Optio
         if value is not None:
             updates.append(f"{column} = ?")
             params.append(value.strip() if isinstance(value, str) else value)
+    # `destination` is the canonical column; keep the legacy `destinations`
+    # column in lock-step so older consumers never read a stale value.
+    if payload.destination is not None:
+        clean_destination = payload.destination.strip()
+        updates.extend(["destination = ?", "destinations = ?"])
+        params.extend([clean_destination, clean_destination])
     if payload.name is not None:
         cursor.execute("SELECT 1 FROM tour_packages WHERE LOWER(name)=LOWER(?) AND package_id<>?", (payload.name.strip(), package_id))
         if cursor.fetchone():
@@ -668,10 +732,28 @@ def list_itineraries(packageId: Optional[str] = Query(None), authorization: Opti
     conn = get_connection()
     cursor = conn.cursor()
     if packageId:
+        package = _package_row(cursor, packageId)
+        if not package:
+            conn.close()
+            raise HTTPException(status_code=404, detail="Package not found.")
+        # Cross-tenant filter must be rejected explicitly instead of silently
+        # returning an empty (200) result.
+        _ensure_package_scope(user, package)
         cursor.execute("SELECT * FROM itineraries WHERE package_id=? ORDER BY itinerary_id DESC", (packageId,))
+        records = [dict(row) for row in cursor.fetchall()]
     else:
-        cursor.execute("SELECT * FROM itineraries ORDER BY itinerary_id DESC")
-    records = [dict(row) for row in cursor.fetchall()]
+        cursor.execute("""
+            SELECT i.*, p.franchise_id AS pkg_franchise_id, p.branch_id AS pkg_branch_id
+            FROM itineraries i
+            LEFT JOIN tour_packages p ON p.package_id = i.package_id
+            ORDER BY i.itinerary_id DESC
+        """)
+        records = []
+        for row in cursor.fetchall():
+            data = dict(row)
+            package = {"franchise_id": data.pop("pkg_franchise_id"), "branch_id": data.pop("pkg_branch_id")}
+            if _package_in_read_scope(user, package):
+                records.append(data)
     conn.close()
     return {"itineraries": records, "count": len(records)}
 
@@ -688,6 +770,11 @@ def get_itinerary(itinerary_id: int, authorization: Optional[str] = Header(None)
     if not itinerary:
         conn.close()
         raise HTTPException(status_code=404, detail="Itinerary not found.")
+    try:
+        _ensure_itinerary_scope(cursor, itinerary_id, user)
+    except HTTPException:
+        conn.close()
+        raise
     data = dict(itinerary)
     cursor.execute("SELECT * FROM itinerary_days WHERE itinerary_id=? ORDER BY day_number", (itinerary_id,))
     data["days"] = [dict(row) for row in cursor.fetchall()]
@@ -701,11 +788,16 @@ def create_itinerary(payload: ItineraryCreate, authorization: Optional[str] = He
     _ensure_mutation_role(user)
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT duration FROM tour_packages WHERE package_id=?", (payload.packageId,))
+    cursor.execute("SELECT * FROM tour_packages WHERE package_id=?", (payload.packageId,))
     package = cursor.fetchone()
     if not package:
         conn.close()
         raise HTTPException(status_code=404, detail="Package not found.")
+    try:
+        _ensure_package_scope(user, dict(package))
+    except HTTPException:
+        conn.close()
+        raise
     expected_days = expected_package_days(package["duration"])
     if expected_days is not None and payload.numberOfDays != expected_days:
         conn.close()
@@ -756,6 +848,11 @@ def update_itinerary(itinerary_id: int, payload: ItineraryUpdate, authorization:
     if not existing:
         conn.close()
         raise HTTPException(status_code=404, detail="Itinerary not found.")
+    try:
+        _ensure_itinerary_scope(cursor, itinerary_id, user)
+    except HTTPException:
+        conn.close()
+        raise
     if payload.numberOfDays is not None:
         cursor.execute("""
             SELECT p.duration FROM itineraries i JOIN tour_packages p ON p.package_id=i.package_id
@@ -804,6 +901,11 @@ def add_itinerary_day(itinerary_id: int, payload: ItineraryDayCreate, authorizat
     if not itinerary:
         conn.close()
         raise HTTPException(status_code=404, detail="Itinerary not found.")
+    try:
+        _ensure_itinerary_scope(cursor, itinerary_id, user)
+    except HTTPException:
+        conn.close()
+        raise
     if payload.dayNumber > itinerary["number_of_days"]:
         conn.close()
         raise HTTPException(status_code=400, detail="Day number exceeds the itinerary duration.")
@@ -839,6 +941,11 @@ def update_itinerary_day(day_id: int, payload: ItineraryDayCreate, authorization
     if not existing:
         conn.close()
         raise HTTPException(status_code=404, detail="Itinerary day not found.")
+    try:
+        _ensure_itinerary_scope(cursor, existing["itinerary_id"], user)
+    except HTTPException:
+        conn.close()
+        raise
     if payload.dayNumber > existing["number_of_days"]:
         conn.close()
         raise HTTPException(status_code=400, detail="Day number exceeds the itinerary duration.")
@@ -876,6 +983,11 @@ def delete_itinerary_day(day_id: int, authorization: Optional[str] = Header(None
     if not old_day:
         conn.close()
         raise HTTPException(status_code=404, detail="Itinerary day not found.")
+    try:
+        _ensure_itinerary_scope(cursor, old_day["itinerary_id"], user)
+    except HTTPException:
+        conn.close()
+        raise
     cursor.execute("DELETE FROM itinerary_days WHERE day_id=?", (day_id,))
     cursor.execute("UPDATE itineraries SET status='Draft', updated_at=? WHERE itinerary_id=?", (datetime.now().isoformat(), old_day["itinerary_id"]))
     record_itinerary_change(cursor, old_day["itinerary_id"], user, "Day Deleted", dict(old_day), None)
@@ -892,6 +1004,7 @@ def mark_itinerary_ready(itinerary_id: int, authorization: Optional[str] = Heade
     conn.execute("BEGIN IMMEDIATE")
     cursor = conn.cursor()
     try:
+        _ensure_itinerary_scope(cursor, itinerary_id, user)
         itinerary, _ = _validate_itinerary_for_release(cursor, itinerary_id)
     except HTTPException:
         conn.close()
@@ -912,6 +1025,7 @@ def publish_itinerary(itinerary_id: int, authorization: Optional[str] = Header(N
     conn.execute("BEGIN IMMEDIATE")
     cursor = conn.cursor()
     try:
+        _ensure_itinerary_scope(cursor, itinerary_id, user)
         itinerary, _ = _validate_itinerary_for_release(cursor, itinerary_id)
     except HTTPException:
         conn.close()
@@ -970,6 +1084,11 @@ def get_itinerary_history(itinerary_id: int, authorization: Optional[str] = Head
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Itinerary not found.")
+    try:
+        _ensure_itinerary_scope(cursor, itinerary_id, user)
+    except HTTPException:
+        conn.close()
+        raise
     cursor.execute("SELECT * FROM itinerary_change_history WHERE itinerary_id=? ORDER BY history_id DESC", (itinerary_id,))
     history = [dict(row) for row in cursor.fetchall()]
     cursor.execute("SELECT version, snapshot_json, published_by_name, created_at FROM itinerary_versions WHERE itinerary_id=? ORDER BY version DESC", (itinerary_id,))
@@ -993,6 +1112,11 @@ def delete_itinerary(itinerary_id: int, authorization: Optional[str] = Header(No
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Itinerary not found.")
+    try:
+        _ensure_itinerary_scope(cursor, itinerary_id, user)
+    except HTTPException:
+        conn.close()
+        raise
     cursor.execute("SELECT COUNT(*) AS count FROM booking_itinerary_snapshots WHERE itinerary_id=?", (itinerary_id,))
     if cursor.fetchone()["count"]:
         conn.close()

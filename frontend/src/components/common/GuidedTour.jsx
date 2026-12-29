@@ -23,7 +23,11 @@ const TAB_LABELS = {
   marketing: 'Marketing & Campaigns',
   offers: 'Offers & Discounts',
   feedback: 'Customer Feedback & Reviews',
-  notifications: 'Notifications Center'
+  notifications: 'Notifications Center',
+  packages: 'Tour Packages',
+  bookings: 'Bookings Management',
+  partners: 'Travel Partners',
+  itineraries: 'Itineraries'
 };
 
 function findTourElement(targetId, fallbackTargetId) {
@@ -125,18 +129,19 @@ export const GuidedTour = ({
     setTargetMissing(false);
 
     let cancelled = false;
-    let retryTimer = null;
+    let attempts = 0;
+    const maxAttempts = 12;
 
-    const applyHighlight = (isRetry = false) => {
-      if (cancelled) return;
+    const tryHighlight = () => {
+      if (cancelled) return true;
+      attempts += 1;
       const match = findTourElement(activeStep.targetId, activeStep.fallbackTargetId);
       if (!match) {
-        if (!isRetry) {
-          retryTimer = window.setTimeout(() => applyHighlight(true), 220);
-        } else {
+        if (attempts >= maxAttempts) {
           setTargetMissing(true);
+          return true;
         }
-        return;
+        return false;
       }
 
       const { el: target, id: matchedId } = match;
@@ -149,13 +154,18 @@ export const GuidedTour = ({
       const addedClasses = HIGHLIGHT_CLASSES.filter((name) => !target.classList.contains(name));
       target.classList.add(...HIGHLIGHT_CLASSES);
       highlightRef.current = { element: target, addedClasses };
+      return true;
     };
 
-    const timeoutId = window.setTimeout(() => applyHighlight(false), 140);
+    const intervalId = window.setInterval(() => {
+      if (tryHighlight()) {
+        window.clearInterval(intervalId);
+      }
+    }, 140);
+
     return () => {
       cancelled = true;
-      window.clearTimeout(timeoutId);
-      if (retryTimer) window.clearTimeout(retryTimer);
+      window.clearInterval(intervalId);
       removeHighlight();
     };
   }, [activeStep, isOpen, removeHighlight, stepIndex]);

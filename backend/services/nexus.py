@@ -150,7 +150,7 @@ def facts(u, msg):
     if not manager and has("revenue|finance|profit|target|sales|branch performance"):
         return ["Finance data is not available for the Staff role."], "access-control"
     if has("package|tour|travel|trip|destination"):
-        p = _q("SELECT name, destinations, base_price FROM tour_packages WHERE is_active=1 ORDER BY created_at DESC, package_id DESC")
+        p = _q("SELECT name, COALESCE(destination, destinations) AS destinations, base_price FROM tour_packages WHERE is_active=1 ORDER BY created_at DESC, package_id DESC")
         return ([f"{x['name']} ({x['destinations']}): from Rs {x['base_price']:,.0f}" for x in p[:6]]
                 or ["There are no active tour packages."]), "Booking Agent"
 

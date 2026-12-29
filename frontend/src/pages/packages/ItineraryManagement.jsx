@@ -285,17 +285,19 @@ export const ItineraryManagement = () => {
 
   return (
     <div className="space-y-6">
+      <div data-tour-id="tour-itineraries-header">
       <PageHeader
         title="Tour Itinerary Builder"
         subtitle="Create package-linked, day-wise itineraries with destinations, activities, meals, and accommodation."
         actions={canManageItineraries && <Button variant="primary" size="md" icon={Plus} onClick={openCreate}>Create Itinerary</Button>}
       />
+      </div>
       {error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}
       {notice && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</div>}
       {itineraries.length === 0 ? (
         <EmptyState title="No itineraries found" description="Create an itinerary and link it to an existing tour package." onReset={openCreate} />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div data-tour-id="tour-itineraries-list" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {itineraries.map((item) => (
             <div key={item.itinerary_id} className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
               <div className="flex items-start justify-between">

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from database.db_connection import get_connection
 from backend.security import authenticate
 from backend.schemas import (
-    ChatRequest, ChatResponse, BookingCreate, BookingUpdate,
+    ChatRequest, ChatResponse, BookingCreate, BookingUpdate, RefundRequest,
     TaskCreate, TaskUpdate
 )
 from backend.routes_workforce import (
@@ -110,12 +110,18 @@ def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None
                bk.created_at, bk.updated_at,
                b.branch_name, f.franchise_name,
                c.full_name as customer_full_name, c.email as customer_email, c.phone as customer_phone,
-               u.full_name as assigned_staff_name
+               u.full_name as assigned_staff_name,
+               rc.refund_amount, rc.refund_status, rc.refund_reference, rc.refunded_at
         FROM bookings bk
         LEFT JOIN branches b ON bk.branch_id = b.branch_id
         LEFT JOIN franchises f ON bk.franchise_id = f.franchise_id
         LEFT JOIN customers c ON bk.customer_id = c.customer_id
         LEFT JOIN users u ON bk.assigned_staff_id = u.id
+        LEFT JOIN booking_cancellations rc ON rc.cancellation_id = (
+            SELECT cancellation_id FROM booking_cancellations
+            WHERE booking_id = bk.booking_id AND refund_status IS NOT NULL
+            ORDER BY cancellation_id DESC LIMIT 1
+        )
     """
 
     # 1. Staff Level Isolation: strictly assigned bookings
@@ -169,6 +175,40 @@ def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None
 
     conn.close()
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized role.")
+
+
+def _booking_counts_toward_spend(booking_status: Optional[str], payment_status: Optional[str]) -> bool:
+    """A booking contributes to customer lifetime spend once it is confirmed/paid."""
+    status = str(booking_status or "").strip().title()
+    payment = str(payment_status or "").strip().title()
+    return status in ("Confirmed", "Completed") or payment == "Paid"
+
+
+def _sync_customer_spend(cursor, customer_id, booking_id: int, booking_status: Optional[str],
+                         payment_status: Optional[str], amount: float):
+    """Idempotently keep ``customers.total_spend`` in sync for a single booking.
+
+    The amount currently attributed to the booking is persisted on
+    ``bookings.spend_counted`` and only the net delta is applied. Because the
+    stored value is compared against the desired value, repeated status flips
+    (Confirmed -> Pending -> Confirmed) or amount edits can never double-count,
+    and any pre-existing customer totals are preserved.
+    """
+    if not customer_id:
+        return
+    cursor.execute("SELECT COALESCE(spend_counted, 0) AS counted FROM bookings WHERE booking_id = ?", (booking_id,))
+    row = cursor.fetchone()
+    previously_counted = float(row["counted"]) if row and row["counted"] is not None else 0.0
+    currently_counted = round(float(amount), 2) if _booking_counts_toward_spend(booking_status, payment_status) else 0.0
+    delta = round(currently_counted - previously_counted, 2)
+    if delta == 0:
+        return
+    cursor.execute("""
+        UPDATE customers
+        SET total_spend = MAX(0.0, COALESCE(total_spend, 0) + ?)
+        WHERE customer_id = ?
+    """, (delta, customer_id))
+    cursor.execute("UPDATE bookings SET spend_counted = ? WHERE booking_id = ?", (currently_counted, booking_id))
 
 @router.get("/bookings")
 def get_bookings(
@@ -316,7 +356,7 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
         alias_destination = next((value for key, value in legacy_aliases.items() if key in payload.packageName.lower()), None)
         if alias_destination:
             cursor.execute(
-                "SELECT * FROM tour_packages WHERE LOWER(destinations) LIKE ? OR LOWER(name) LIKE ? LIMIT 1",
+                "SELECT * FROM tour_packages WHERE LOWER(COALESCE(destination, destinations)) LIKE ? OR LOWER(name) LIKE ? LIMIT 1",
                 (f"%{alias_destination.lower()}%", f"%{alias_destination.lower()}%")
             )
             package = cursor.fetchone()
@@ -358,13 +398,13 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Not enough package slots. Only {available_slots} slots available.")
 
     trusted_amount = round(float(package["base_price"]) * payload.pax, 2)
-    allowed_payments = ("Pending", "Paid", "Partially Paid", "Refunded")
+    allowed_payments = ("Pending", "Paid", "Partially Paid")
     payment_status = (payload.paymentStatus or "Pending").strip().title()
     if payment_status == "Partially Paid":
         payment_status = "Partially Paid"
     if payment_status not in allowed_payments:
         conn.close()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment status must be Pending, Paid, Partially Paid, or Refunded.")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment status must be Pending, Paid, or Partially Paid. Refunds must be processed through the refund endpoint.")
 
     # 5. Generate unique booking reference
     cursor.execute("SELECT MAX(booking_id) as max_id FROM bookings")
@@ -413,10 +453,11 @@ def create_booking(payload: BookingCreate, authorization: Optional[str] = Header
         cursor.execute("""
             UPDATE customers
             SET bookings_count = COALESCE(bookings_count, 0) + 1,
-                total_spend = COALESCE(total_spend, 0) + ?,
                 last_booking_date = ?
             WHERE customer_id = ?
-        """, (payload.amount, payload.travelDate, payload.customerId))
+        """, (payload.travelDate, payload.customerId))
+    # Idempotent spend attribution (uses the server-trusted amount).
+    _sync_customer_spend(cursor, payload.customerId, new_booking_id, booking_status, payment_status, trusted_amount)
 
     create_booking_itinerary_snapshot(cursor, new_booking_id, package["package_id"])
     cursor.execute(
@@ -701,13 +742,20 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
 
     trusted_amount = round(float(package["base_price"]) * new_pax, 2)
     new_amount = trusted_amount
-    new_payment_status = payload.paymentStatus if payload.paymentStatus is not None else booking.get("payment_status") or "Pending"
-    new_payment_status = new_payment_status.strip().title()
-    if new_payment_status == "Partially paid":
-        new_payment_status = "Partially Paid"
-    if new_payment_status not in ("Pending", "Paid", "Partially Paid", "Refunded"):
-        conn.close()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid payment status.")
+    if payload.paymentStatus is not None:
+        new_payment_status = payload.paymentStatus.strip().title()
+        if new_payment_status == "Partially paid":
+            new_payment_status = "Partially Paid"
+        if new_payment_status not in ("Pending", "Paid", "Partially Paid"):
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Payment status must be Pending, Paid, or Partially Paid. Refunds must be processed through the refund endpoint.",
+            )
+    else:
+        new_payment_status = booking.get("payment_status") or "Pending"
+        if str(new_payment_status).strip().title() == "Partially paid":
+            new_payment_status = "Partially Paid"
 
     status_changed = new_status.strip().title() != prev_status.strip().title()
 
@@ -797,19 +845,20 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
             cursor.execute("""
                 UPDATE customers
                 SET bookings_count = COALESCE(bookings_count, 0) + 1,
-                    total_spend = COALESCE(total_spend, 0) + ?,
                     last_booking_date = ?
                 WHERE customer_id = ?
-            """, (new_amount, new_travel_date, cust_id))
-            conn.commit()
+            """, (new_travel_date, cust_id))
         elif prev_status.strip().title() == "Confirmed" and new_status.strip().title() == "Cancelled":
             cursor.execute("""
                 UPDATE customers
-                SET bookings_count = MAX(0, COALESCE(bookings_count, 0) - 1),
-                    total_spend = MAX(0.0, COALESCE(total_spend, 0) - ?)
+                SET bookings_count = MAX(0, COALESCE(bookings_count, 0) - 1)
                 WHERE customer_id = ?
-            """, (booking["amount"], cust_id))
-            conn.commit()
+            """, (cust_id,))
+    # Idempotent spend attribution: only the net delta is applied, so status
+    # round-trips or amount edits never double-count.
+    if cust_id:
+        _sync_customer_spend(cursor, cust_id, booking_id, new_status, new_payment_status, new_amount)
+    conn.commit()
 
     # Event Notifications
     # 1. Did status become Confirmed?
@@ -904,6 +953,107 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
     conn.close()
 
     return updated_row
+
+
+@router.post("/bookings/{booking_id}/refund", status_code=status.HTTP_201_CREATED)
+def refund_booking(booking_id: int, payload: RefundRequest, authorization: Optional[str] = Header(None)):
+    """
+    Records an actual refund against a cancelled booking.
+
+    The booking's payment status only becomes 'Refunded' once this endpoint has
+    persisted a processed refund (amount, status, timestamp, reference). Repeat
+    calls for the same booking are rejected so a refund can never be duplicated.
+    """
+    user = get_auth_user(authorization)
+    role = user.get("role")
+    if role not in ("Super Admin", "Franchise Owner", "Branch Manager"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only management roles can process refunds.",
+        )
+
+    # Reuse the tenant-aware booking scope so cross-tenant refunds are impossible.
+    records, _ = query_scoped_bookings(user)
+    booking = next((r for r in records if int(r.get("booking_id") or 0) == int(booking_id)), None)
+    if not booking:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
+
+    if str(booking.get("status") or "").strip().title() != "Cancelled":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only cancelled bookings can be refunded.")
+
+    conn = get_connection()
+    conn.execute("BEGIN IMMEDIATE")
+    cursor = conn.cursor()
+    cursor.execute("PRAGMA foreign_keys = ON")
+
+    cursor.execute(
+        "SELECT COUNT(*) AS c FROM booking_cancellations WHERE booking_id=? AND refund_status='Processed'",
+        (booking_id,),
+    )
+    if cursor.fetchone()["c"]:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A refund has already been processed for this booking.")
+
+    paid_amount = round(float(booking.get("amount") or 0), 2)
+    refund_amount = round(float(payload.amount), 2) if payload.amount is not None else paid_amount
+    if refund_amount <= 0:
+        conn.close()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Refund amount must be greater than zero.")
+    if refund_amount > paid_amount:
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Refund amount cannot exceed the booking amount ({paid_amount}).",
+        )
+
+    now = datetime.now(timezone.utc).isoformat()
+    actor_name = user.get("name") or user.get("sub") or role
+    reference = (payload.reference or "").strip() or f"REF-{booking.get('booking_reference') or booking_id}"
+
+    cursor.execute(
+        "SELECT cancellation_id FROM booking_cancellations WHERE booking_id=? ORDER BY cancellation_id DESC LIMIT 1",
+        (booking_id,),
+    )
+    existing = cursor.fetchone()
+    if existing:
+        cursor.execute("""
+            UPDATE booking_cancellations
+            SET status='Approved', refund_amount=?, refund_status='Processed',
+                refund_reference=?, refunded_at=?, reviewed_by=?, reviewed_at=?,
+                reason=COALESCE(?, reason)
+            WHERE cancellation_id=?
+        """, (
+            refund_amount, reference, now, user.get("userId"), now,
+            payload.reason, existing["cancellation_id"],
+        ))
+    else:
+        cursor.execute("""
+            INSERT INTO booking_cancellations (
+                booking_id, requested_by, requested_by_name, reason, status,
+                refund_amount, refund_status, refund_reference, refunded_at, reviewed_by, reviewed_at
+            ) VALUES (?, ?, ?, ?, 'Approved', ?, 'Processed', ?, ?, ?, ?)
+        """, (
+            booking_id, user.get("userId"), actor_name, payload.reason or "Refund processed",
+            refund_amount, reference, now, user.get("userId"), now,
+        ))
+
+    cursor.execute("UPDATE bookings SET payment_status='Refunded', updated_at=? WHERE booking_id=?", (now, booking_id))
+    cursor.execute("""
+        INSERT INTO booking_audit (booking_id, actor_id, actor_name, action, old_value, new_value, reason)
+        VALUES (?, ?, ?, 'Refund Processed', ?, 'Refunded', ?)
+    """, (booking_id, user.get("userId"), actor_name, booking.get("payment_status"), payload.reason))
+    conn.commit()
+    conn.close()
+
+    return {
+        "success": True,
+        "booking_id": booking_id,
+        "refund_amount": refund_amount,
+        "refund_status": "Processed",
+        "refund_reference": reference,
+        "refunded_at": now,
+        "payment_status": "Refunded",
+    }
 
 
 # ==============================================================================

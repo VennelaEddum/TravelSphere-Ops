@@ -35,6 +35,7 @@ export const TravelPartners = () => {
   const [partners, setPartners] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [saving, setSaving] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -113,6 +114,7 @@ export const TravelPartners = () => {
 
   // Handlers
   const handleOpenAdd = () => {
+    setModalError('');
     setFormData({
       name: '',
       category: 'Hotels & Resorts',
@@ -129,7 +131,7 @@ export const TravelPartners = () => {
   const handleSaveAdd = async (e) => {
     e.preventDefault();
     if (!formData.name) return;
-    setError('');
+    setModalError('');
     const commissionLabel = String(formData.commissionRate).trim();
     const numericCommission = commissionLabel.includes('%')
       ? Number(commissionLabel.replace(/[^0-9.]/g, '')) || 0
@@ -151,13 +153,14 @@ export const TravelPartners = () => {
       await loadPartners();
       setIsAddOpen(false);
     } catch (err) {
-      setError(err.response?.data?.detail || 'Unable to register the partner.');
+      setModalError(err.response?.data?.detail || 'Unable to register the partner.');
     } finally {
       setSaving(false);
     }
   };
 
   const handleOpenEdit = (p) => {
+    setModalError('');
     setSelectedPartner(p);
     setFormData({ ...p });
     setIsEditOpen(true);
@@ -165,7 +168,7 @@ export const TravelPartners = () => {
 
   const handleSaveEdit = async (e) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     const commissionLabel = String(formData.commissionRate).trim();
     const numericCommission = commissionLabel.includes('%')
       ? Number(commissionLabel.replace(/[^0-9.]/g, '')) || 0
@@ -187,7 +190,7 @@ export const TravelPartners = () => {
       await loadPartners();
       setIsEditOpen(false);
     } catch (err) {
-      setError(err.response?.data?.detail || 'Unable to update the partner.');
+      setModalError(err.response?.data?.detail || 'Unable to update the partner.');
     } finally {
       setSaving(false);
     }
@@ -236,6 +239,7 @@ export const TravelPartners = () => {
 
   return (
     <div className="space-y-6">
+      <div data-tour-id="tour-partners-header">
       <PageHeader
         title="Travel Partners & Vendor Management"
         subtitle="Manage preferred hospitality chains, airline charters, local coach fleets, certified mountaineering guides, and commission agreements."
@@ -249,6 +253,7 @@ export const TravelPartners = () => {
           </Button>
         )}
       />
+      </div>
 
       {error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
@@ -289,7 +294,7 @@ export const TravelPartners = () => {
       </div>
 
       {/* Directory Table Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <div data-tour-id="tour-partners-table" className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative w-full sm:w-80">
@@ -406,12 +411,12 @@ export const TravelPartners = () => {
       {/* Add Partner Modal */}
       {canManagePartners && <Modal
         isOpen={isAddOpen}
-        onClose={() => setIsAddOpen(false)}
+        onClose={() => { setIsAddOpen(false); setModalError(''); }}
         title="Register Travel Vendor Partner"
         subtitle="Add a new hospitality, airline, or transport partner with contract agreements."
         footer={
           <>
-            <Button variant="secondary" size="sm" onClick={() => setIsAddOpen(false)}>
+            <Button variant="secondary" size="sm" onClick={() => { setIsAddOpen(false); setModalError(''); }}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" form="create-partner-form" loading={saving}>
@@ -421,6 +426,11 @@ export const TravelPartners = () => {
         }
       >
         <form id="create-partner-form" onSubmit={handleSaveAdd} className="space-y-4 text-xs sm:text-sm">
+          {modalError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
+              {modalError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Company / Partner Name *</label>
             <input
@@ -507,12 +517,12 @@ export const TravelPartners = () => {
       {/* Edit Partner Modal */}
       {canManagePartners && <Modal
         isOpen={isEditOpen}
-        onClose={() => setIsEditOpen(false)}
+        onClose={() => { setIsEditOpen(false); setModalError(''); }}
         title={`Edit ${selectedPartner?.name}`}
         subtitle="Update partner coordinates or commission rate."
         footer={
           <>
-            <Button variant="secondary" size="sm" onClick={() => setIsEditOpen(false)}>
+            <Button variant="secondary" size="sm" onClick={() => { setIsEditOpen(false); setModalError(''); }}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" form="edit-partner-form" loading={saving}>
@@ -522,6 +532,11 @@ export const TravelPartners = () => {
         }
       >
         <form id="edit-partner-form" onSubmit={handleSaveEdit} className="space-y-4 text-xs sm:text-sm">
+          {modalError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
+              {modalError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Partner Name</label>
             <input

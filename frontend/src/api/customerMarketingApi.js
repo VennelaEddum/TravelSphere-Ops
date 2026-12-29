@@ -487,6 +487,16 @@ export const bookingsApi = {
   async deleteBooking(bookingId) {
     const response = await api.delete(`/bookings/${bookingId}`);
     return response.data;
+  },
+
+  async refundBooking(bookingId, refundData = {}) {
+    try {
+      const response = await api.post(`/bookings/${bookingId}/refund`, refundData);
+      return response.data;
+    } catch (err) {
+      console.error('Error processing refund on backend:', err.message);
+      throw err;
+    }
   }
 };
 

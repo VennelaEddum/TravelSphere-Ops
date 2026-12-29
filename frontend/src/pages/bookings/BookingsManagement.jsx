@@ -17,7 +17,14 @@ import {
   IndianRupee,
   MapPin,
   Download,
-  Trash2
+  Trash2,
+  Tag,
+  Sparkles,
+  Send,
+  Bell,
+  Loader2,
+  MessageSquare,
+  RotateCcw
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -28,11 +35,23 @@ import { Drawer } from '../../components/common/Drawer';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { EmptyState } from '../../components/common/EmptyState';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
-import { bookingsApi, packagesApi, customerApi } from '../../api/customerMarketingApi';
+import {
+  bookingsApi,
+  packagesApi,
+  customerApi,
+  offersApi,
+  customerMarketingAgentApi
+} from '../../api/customerMarketingApi';
 
 const getDefaultTravelDate = () => {
   const date = new Date();
   date.setDate(date.getDate() + 5);
+  return date.toISOString().slice(0, 10);
+};
+
+const getFutureDateStr = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() + (Number(days) || 0));
   return date.toISOString().slice(0, 10);
 };
 
@@ -74,10 +93,14 @@ export const BookingsManagement = () => {
   const [bookingToCancel, setBookingToCancel] = useState(null);
   const [bookingToDelete, setBookingToDelete] = useState(null);
   const [deletingBooking, setDeletingBooking] = useState(false);
+  const [bookingToRefund, setBookingToRefund] = useState(null);
+  const [isRefundConfirmOpen, setIsRefundConfirmOpen] = useState(false);
+  const [refunding, setRefunding] = useState(false);
   const [editForm, setEditForm] = useState(null);
 
   // Create Booking Form State
   const [formError, setFormError] = useState('');
+  const [activeOffers, setActiveOffers] = useState([]);
   const [selectedOfferId, setSelectedOfferId] = useState('');
   const [offerPreview, setOfferPreview] = useState(null);
   const [validatingOffer, setValidatingOffer] = useState(false);
@@ -91,7 +114,7 @@ export const BookingsManagement = () => {
     branchName: userBranch === 'All Branches' ? 'Mumbai' : userBranch,
     travelDate: getDefaultTravelDate(),
     pax: 2,
-    totalAmount: CANONICAL_PACKAGES[0].price,
+    totalAmount: 0,
     status: 'Pending',
     specialRequests: ''
   });
@@ -121,7 +144,11 @@ export const BookingsManagement = () => {
     bookingStatus: b.status || 'Confirmed',
     assignedStaffName: b.assigned_staff_name || 'Travel Consultant',
     assignedStaffId: b.assigned_staff_id,
-    specialRequests: b.special_requests || b.specialRequests || ''
+    specialRequests: b.special_requests || b.specialRequests || '',
+    refundAmount: b.refund_amount ?? null,
+    refundStatus: b.refund_status || null,
+    refundReference: b.refund_reference || null,
+    refundedAt: b.refunded_at || null
   });
 
   const loadBookings = async () => {
@@ -146,11 +173,13 @@ export const BookingsManagement = () => {
 
   const loadBookingDependencies = async () => {
     try {
-      const [, customerRes] = await Promise.all([
+      const [, customerRes, offersRes] = await Promise.all([
         refreshPackages(),
-        customerApi.getLiveCustomers()
+        customerApi.getCustomers(),
+        offersApi.getActiveOffers()
       ]);
       setCustomers(customerRes.customers || []);
+      setActiveOffers(offersRes?.active_offers || offersRes?.offers || []);
     } catch (err) {
       setError(err.response?.data?.detail || 'Unable to load packages or customers.');
     }
@@ -216,7 +245,7 @@ export const BookingsManagement = () => {
   };
 
   const handleCustomerSelect = (custIdStr) => {
-    const found = customersList.find((c) => String(c.customer_id) === String(custIdStr));
+    const found = customers.find((c) => String(c.customer_id) === String(custIdStr));
     if (found) {
       setFormData((prev) => ({
         ...prev,
@@ -233,13 +262,13 @@ export const BookingsManagement = () => {
   };
 
   const handlePackageChange = (pkgName) => {
-    const found = ALL_PACKAGES.find((p) => p.name === pkgName);
+    const found = packages.find((p) => p.name === pkgName);
     setOfferPreview(null);
     setSelectedOfferId('');
     setFormData((prev) => ({
       ...prev,
       packageName: pkgName,
-      totalAmount: found ? found.price : prev.totalAmount
+      totalAmount: found ? (found.price ?? found.base_price) : prev.totalAmount
     }));
   };
 
@@ -377,6 +406,26 @@ export const BookingsManagement = () => {
       setBookingToCancel(null);
     } catch (err) {
       setError(err.response?.data?.detail || 'Unable to cancel the booking.');
+    }
+  };
+
+  const handleConfirmRefund = async () => {
+    if (!bookingToRefund?.backendId) return;
+    setError('');
+    setRefunding(true);
+    try {
+      await bookingsApi.refundBooking(bookingToRefund.backendId, {});
+      await loadBookings();
+      if (selectedBooking?.backendId === bookingToRefund.backendId) {
+        const detail = await bookingsApi.getBooking(bookingToRefund.backendId);
+        setSelectedBooking(normalizeBooking(detail));
+      }
+      setIsRefundConfirmOpen(false);
+      setBookingToRefund(null);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to process the refund.');
+    } finally {
+      setRefunding(false);
     }
   };
 
@@ -522,6 +571,7 @@ export const BookingsManagement = () => {
 
   return (
     <div className="space-y-6">
+      <div data-tour-id="tour-bookings-header">
       <PageHeader
         title="Bookings Management"
         subtitle="Track customer reservation manifests, payments, ticket issuance, and cancellation processing."
@@ -547,6 +597,7 @@ export const BookingsManagement = () => {
           </div>
         }
       />
+      </div>
 
       {error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
@@ -588,7 +639,7 @@ export const BookingsManagement = () => {
         <MetricCard
           title="Cancelled Bookings"
           value={formatNumber(cancelledCount)}
-          subtext="Refunds processed"
+          subtext="Cancellations tracked for refunds"
           icon={Ban}
           variant="rose"
         />
@@ -647,7 +698,7 @@ export const BookingsManagement = () => {
             }}
           />
         ) : (
-          <div className="overflow-x-auto">
+          <div data-tour-id="tour-bookings-table" className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200">
                 <tr>
@@ -750,6 +801,15 @@ export const BookingsManagement = () => {
                             title="Cancel Booking"
                           >
                             <X className="w-4 h-4" />
+                          </button>
+                        )}
+                        {b.bookingStatus === 'Cancelled' && b.paymentStatus !== 'Refunded' && canDeleteBookings && (
+                          <button
+                            onClick={() => { setBookingToRefund(b); setIsRefundConfirmOpen(true); }}
+                            className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg"
+                            title="Process Refund"
+                          >
+                            <RotateCcw className="w-4 h-4" />
                           </button>
                         )}
                         {canDeleteBookings && b.bookingStatus === 'Pending' && (
@@ -1069,16 +1129,19 @@ export const BookingsManagement = () => {
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-slate-500">Payment Status:</span>
-                  <select
-                    value={selectedBooking.paymentStatus}
-                    onChange={(e) => handleUpdatePaymentStatus(e.target.value)}
-                    className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2 py-1"
-                  >
-                    <option>Pending</option>
-                    <option>Paid</option>
-                    <option>Partially Paid</option>
-                    <option>Refunded</option>
-                  </select>
+                  {selectedBooking.paymentStatus === 'Refunded' ? (
+                    <Badge variant="primary" size="sm">Refunded</Badge>
+                  ) : (
+                    <select
+                      value={selectedBooking.paymentStatus}
+                      onChange={(e) => handleUpdatePaymentStatus(e.target.value)}
+                      className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2 py-1"
+                    >
+                      <option>Pending</option>
+                      <option>Paid</option>
+                      <option>Partially Paid</option>
+                    </select>
+                  )}
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Customer Name:</span>
@@ -1098,6 +1161,43 @@ export const BookingsManagement = () => {
                 </div>
               </div>
             </div>
+
+            {/* Cancellation & Refund Tracking */}
+            {(selectedBooking.refundStatus || selectedBooking.paymentStatus === 'Refunded') && (
+              <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/60 space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900">Refund</h4>
+                <div className="flex justify-between text-xs">
+                  <span className="text-slate-600">Refund Amount:</span>
+                  <span className="font-semibold text-slate-900">{formatCurrency(selectedBooking.refundAmount || 0)}</span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-slate-600">Status:</span>
+                  <span className="font-semibold text-slate-900">{selectedBooking.refundStatus || 'Refunded'}</span>
+                </div>
+                {selectedBooking.refundReference && (
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-600">Reference:</span>
+                    <span className="font-mono text-slate-800">{selectedBooking.refundReference}</span>
+                  </div>
+                )}
+                {selectedBooking.refundedAt && (
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-600">Processed At:</span>
+                    <span className="text-slate-800">{new Date(selectedBooking.refundedAt).toLocaleString()}</span>
+                  </div>
+                )}
+              </div>
+            )}
+            {selectedBooking.bookingStatus === 'Cancelled' && selectedBooking.paymentStatus !== 'Refunded' && canDeleteBookings && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={RotateCcw}
+                onClick={() => { setBookingToRefund(selectedBooking); setIsRefundConfirmOpen(true); }}
+              >
+                Process Refund
+              </Button>
+            )}
 
             {/* AI Engagement & Travel Reminder Generator (Preview Only) */}
             <div className="p-4 rounded-xl border border-teal-200 bg-teal-50/40 space-y-3">
@@ -1242,6 +1342,16 @@ export const BookingsManagement = () => {
         confirmVariant="danger"
         confirmText="Delete Booking"
         loading={deletingBooking}
+      />}
+      {canDeleteBookings && <ConfirmDialog
+        isOpen={isRefundConfirmOpen}
+        onClose={() => { if (!refunding) { setIsRefundConfirmOpen(false); setBookingToRefund(null); } }}
+        onConfirm={handleConfirmRefund}
+        title="Process Refund"
+        message={`Refund booking ${bookingToRefund?.id} for ${bookingToRefund?.customerName}? This records the refund and marks the payment as Refunded.`}
+        confirmVariant="danger"
+        confirmText="Process Refund"
+        loading={refunding}
       />}
     </div>
   );
