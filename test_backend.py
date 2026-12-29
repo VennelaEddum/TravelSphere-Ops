@@ -1,6 +1,13 @@
 import os
+import shutil
 import sys
+import tempfile
 
+# Run against an isolated temporary SQLite database so development/production data
+# in database/travelspere.db is never modified or deleted.
+_TMP_DIR = tempfile.mkdtemp(prefix="travelsphere_smoke_")
+os.environ["TRAVELSPHERE_DB_PATH"] = os.path.join(_TMP_DIR, "test_backend.db")
+os.environ.setdefault("JWT_SECRET_KEY", "test-backend-isolated-secret-" + "x" * 32)
 # Opt in to demo account seeding for this development test suite only.
 os.environ["SEED_DEMO_ACCOUNTS"] = "1"
 os.environ["ENVIRONMENT"] = "development"
@@ -14,14 +21,13 @@ from backend.server import app
 from database.db_connection import get_connection
 
 def run_tests():
-    # Clean up test accounts
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("DELETE FROM users WHERE email IN ('pooja.mgr@travelsphere.test', 'vikram.singh@rajasthantours.test')")
-    c.execute("DELETE FROM registration_requests WHERE email IN ('pooja.mgr@travelsphere.test', 'vikram.singh@rajasthantours.test')")
-    conn.commit()
-    conn.close()
+    try:
+        _run_suite()
+    finally:
+        shutil.rmtree(_TMP_DIR, ignore_errors=True)
 
+
+def _run_suite():
     with TestClient(app) as client:
         print("1. Testing Health...")
         res = client.get("/api/v1/health")

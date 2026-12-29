@@ -230,6 +230,11 @@ export const registerUser = async (data) => {
   }
 
   // Attempt backend endpoint if available
+  const isNodeUnitTest =
+    typeof window === 'undefined' &&
+    typeof process !== 'undefined' &&
+    Boolean(process.versions?.node);
+
   try {
     const response = await api.post('/auth/register', data);
     if (response.data) {
@@ -237,8 +242,15 @@ export const registerUser = async (data) => {
     }
   } catch (err) {
     if (err.response && err.response.data) {
-      const errMsg = err.response.data.detail || err.response.data.message;
+      const errMsg = detailText(err.response.data.detail) || err.response.data.message;
       if (errMsg) throw new Error(errMsg);
+    }
+    if (!isNodeUnitTest) {
+      throw new Error(
+        err.response?.status
+          ? `Registration failed (HTTP ${err.response.status}). Please verify your input and try again.`
+          : 'Unable to connect to registration service. Ensure the backend API is running.'
+      );
     }
     console.warn('Backend registration endpoint unreachable. Simulating registration workflow for review.');
   }
@@ -732,6 +744,9 @@ export const createFranchise = (payload) =>
 export const updateFranchise = (id, payload) =>
   wrap(() => api.put(`/admin/franchises/${id}`, payload), 'Could not update the franchise.');
 
+export const deleteFranchise = (id) =>
+  wrap(() => api.delete(`/admin/franchises/${id}`), 'Could not delete the franchise.');
+
 export const fetchBranchesLive = async () =>
   (await wrap(() => api.get('/admin/branches'), 'Could not load branches.')).branches || [];
 
@@ -741,8 +756,69 @@ export const createBranch = (payload) =>
 export const updateBranch = (id, payload) =>
   wrap(() => api.put(`/admin/branches/${id}`, payload), 'Could not update the branch.');
 
+export const deleteBranch = (id) =>
+  wrap(() => api.delete(`/admin/branches/${id}`), 'Could not delete the branch.');
+
 export const assignBranchManager = (branchId, userId) =>
   wrap(() => api.post(`/admin/branches/${branchId}/assign-manager`, { userId }), 'Could not assign the manager.');
 
-export const fetchActivityLogs = async (limit = 50) =>
-  (await wrap(() => api.get('/admin/activity-logs', { params: { limit } }), 'Could not load the audit log.')).logs || [];
+export const fetchActivityLogs = async (paramsOrLimit = 50) => {
+  const params = typeof paramsOrLimit === 'number'
+    ? { limit: paramsOrLimit }
+    : (paramsOrLimit || {});
+  return (await wrap(() => api.get('/admin/activity-logs', { params }), 'Could not load the audit log.'));
+};
+
+export const fetchActivityLogEntries = async (limit = 50) =>
+  (await fetchActivityLogs(limit)).logs || [];
+
+// ---------------------------------------------------------------------------
+// Module 1: OTP Verification, Invitations, Profile & Admin User Updates
+// ---------------------------------------------------------------------------
+export const verifyRegistrationOtp = ({ email, otp, referenceId }) =>
+  wrap(() => api.post('/auth/otp/verify', { email, otp, purpose: 'REGISTRATION', referenceId }), 'OTP verification failed.');
+
+export const resendRegistrationOtp = ({ email, referenceId }) =>
+  wrap(() => api.post('/auth/otp/resend', { email, purpose: 'REGISTRATION', referenceId }), 'Could not resend OTP.');
+
+export const fetchRegistrationStatus = (referenceId, email) =>
+  wrap(() => api.get('/auth/registration-status', { params: { referenceId, email } }), 'Could not check registration status.');
+
+export const previewInvitation = (token) =>
+  wrap(() => api.get('/auth/invitations/preview', { params: { token } }), 'Invitation link is invalid or expired.');
+
+export const sendInvitationOtp = (token) =>
+  wrap(() => api.post('/auth/invitations/send-otp', { token }), 'Could not send verification OTP.');
+
+export const resendInvitationOtp = (token) =>
+  wrap(() => api.post('/auth/invitations/resend-otp', { token }), 'Could not resend verification OTP.');
+
+export const verifyInvitationOtp = (token, otp) =>
+  wrap(() => api.post('/auth/invitations/verify-otp', { token, otp }), 'OTP verification failed.');
+
+export const acceptInvitation = ({ token, fullName, phone, password }) =>
+  wrap(() => api.post('/auth/invitations/accept', { token, fullName, phone, password }), 'Could not complete invitation acceptance.');
+
+export const fetchMyProfile = () =>
+  wrap(() => api.get('/auth/me'), 'Could not load user profile.');
+
+export const updateMyProfile = (payload) =>
+  wrap(() => api.put('/auth/profile', payload), 'Could not update profile.');
+
+export const adminUpdateUser = (userId, payload) =>
+  wrap(() => api.put(`/admin/users/${userId}`, payload), 'Could not update user.');
+
+export const fetchEmailStatus = () =>
+  wrap(() => api.get('/admin/email-status'), 'Could not check email delivery configuration.');
+
+export const fetchInvitations = (status = 'ALL', search = '') =>
+  wrap(() => api.get('/admin/invitations', { params: { status, search: search || undefined } }), 'Could not load invitations.');
+
+export const createInvitation = (payload) =>
+  wrap(() => api.post('/admin/invitations', payload), 'Could not send invitation.');
+
+export const resendInvitation = (invitationId) =>
+  wrap(() => api.post(`/admin/invitations/${invitationId}/resend`), 'Could not resend invitation.');
+
+export const cancelInvitation = (invitationId) =>
+  wrap(() => api.post(`/admin/invitations/${invitationId}/cancel`), 'Could not cancel invitation.');

@@ -158,10 +158,25 @@ export const Register = () => {
         location: formData.location.trim() || 'India',
         licenseType: formData.licenseType,
         authCode: formData.authCode.trim(),
-        password: formData.password
+        password: formData.password,
+        verifyWithOtp: true
       };
 
       const result = await registerUser(payload);
+      if (result.emailVerificationRequired) {
+        navigate('/verify-email', {
+          state: {
+            email: result.email || formData.email.trim().toLowerCase(),
+            referenceId: result.referenceId,
+            otpExpiresAt: result.otpExpiresAt,
+            resendCooldownSeconds: result.resendCooldownSeconds,
+            fullName: formData.fullName,
+            accountType,
+            branchName: formData.branchName || formData.orgName,
+          }
+        });
+        return;
+      }
       setSubmissionResult({
         ...result,
         fullName: formData.fullName,

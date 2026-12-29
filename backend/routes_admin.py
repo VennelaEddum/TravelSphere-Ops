@@ -5,7 +5,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, status, Query, Depends, Request
 from database.db_connection import get_connection
 from backend.schemas import (
-    ApproveRequest, RejectRequest, CreateStaffRequest,
+    ApproveRequest, RejectRequest, CreateStaffRequest, AdminUserUpdateRequest,
+    InvitationCreateRequest,
     FranchiseCreate, FranchiseUpdate, BranchCreate, BranchUpdate, AssignManagerRequest
 )
 from backend.auth_utils import hash_password
@@ -15,6 +16,12 @@ from backend.security import (
     can_access_branch, can_access_franchise, normalize_role
 )
 from backend.services.notification_service import NotificationService
+from backend.services.email_service import (
+    EmailConfigurationError, EmailDeliveryError, get_smtp_public_status
+)
+from backend.services.invitation_service import (
+    InvitationError, create_invitation, list_invitations, resend_invitation, cancel_invitation
+)
 
 router = APIRouter(prefix="/admin", tags=["Super Admin & User Management"])
 
@@ -46,7 +53,11 @@ def get_all_registrations(
         cursor.execute("""
             SELECT id, reference_id, full_name, email, phone, account_type,
                    org_name, branch_name, location, license_type, auth_code,
-                   status, rejection_reason, submitted_at, reviewed_at, reviewed_by
+                   status, rejection_reason, submitted_at, reviewed_at, reviewed_by,
+                   COALESCE(email_verified, 0) AS email_verified,
+                   email_verified_at,
+                   COALESCE(otp_required, 0) AS otp_required,
+                   invitation_id
             FROM registration_requests
             WHERE UPPER(status) = ?
             ORDER BY id DESC
@@ -55,7 +66,11 @@ def get_all_registrations(
         cursor.execute("""
             SELECT id, reference_id, full_name, email, phone, account_type,
                    org_name, branch_name, location, license_type, auth_code,
-                   status, rejection_reason, submitted_at, reviewed_at, reviewed_by
+                   status, rejection_reason, submitted_at, reviewed_at, reviewed_by,
+                   COALESCE(email_verified, 0) AS email_verified,
+                   email_verified_at,
+                   COALESCE(otp_required, 0) AS otp_required,
+                   invitation_id
             FROM registration_requests
             ORDER BY id DESC
         """)
@@ -65,6 +80,8 @@ def get_all_registrations(
     # Also compute summary statistics
     cursor.execute("SELECT status, COUNT(*) as cnt FROM registration_requests GROUP BY status")
     stats_counts = {row["status"]: row["cnt"] for row in cursor.fetchall()}
+    cursor.execute("SELECT COALESCE(email_verified, 0) AS ev, COUNT(*) as cnt FROM registration_requests GROUP BY ev")
+    ev_counts = {row["ev"]: row["cnt"] for row in cursor.fetchall()}
     total = sum(stats_counts.values())
 
     conn.close()
@@ -75,7 +92,9 @@ def get_all_registrations(
             "total": total,
             "pending": stats_counts.get("PENDING", 0),
             "approved": stats_counts.get("APPROVED", 0),
-            "rejected": stats_counts.get("REJECTED", 0)
+            "rejected": stats_counts.get("REJECTED", 0),
+            "emailVerified": ev_counts.get(1, 0),
+            "emailUnverified": ev_counts.get(0, 0),
         }
     }
 
@@ -115,6 +134,12 @@ def approve_registration(
                 "reference_id": ref_id,
                 "status": "APPROVED"
             }
+
+        if ("otp_required" in req.keys() and req["otp_required"]) and not req["email_verified"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Applicant email address has not been verified via OTP yet."
+            )
 
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -186,22 +211,26 @@ def approve_registration(
             cursor.execute("""
                 UPDATE users
                 SET role = ?, title = ?, branch_id = ?, branch_name = ?, franchise_id = ?,
-                    city = ?, password_hash = ?, is_active = 1, registration_ref = ?
+                    city = ?, password_hash = ?, is_active = 1, registration_ref = ?,
+                    email_verified = 1, email_verified_at = COALESCE(email_verified_at, ?)
                 WHERE id = ?
             """, (
                 assigned_role, default_title, branch_id, branch_name, franchise_id,
-                req["location"], req["password_hash"], ref_id, existing_user["id"]
+                req["location"], req["password_hash"], ref_id, now_str, existing_user["id"]
             ))
             user_id = existing_user["id"]
         else:
             cursor.execute("""
                 INSERT INTO users (
                     email, password_hash, full_name, phone, role,
-                    title, branch_id, branch_name, franchise_id, city, is_active, registration_ref
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    title, branch_id, branch_name, franchise_id, city, is_active,
+                    registration_ref, email_verified, email_verified_at, invitation_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)
             """, (
                 email_clean, req["password_hash"], req["full_name"], req["phone"], assigned_role,
-                default_title, branch_id, branch_name, franchise_id, req["location"], ref_id
+                default_title, branch_id, branch_name, franchise_id, req["location"], ref_id,
+                req["email_verified_at"] if "email_verified_at" in req.keys() and req["email_verified_at"] else now_str,
+                req["invitation_id"] if "invitation_id" in req.keys() else None,
             ))
             user_id = cursor.lastrowid
 
@@ -352,6 +381,8 @@ def reject_registration(
 @router.get("/users")
 def get_all_users(
     role_filter: Optional[str] = None,
+    search: Optional[str] = None,
+    status_filter: Optional[str] = None,
     current_user: dict = Depends(admin_or_owner)
 ):
     """
@@ -363,6 +394,8 @@ def get_all_users(
     query = """
         SELECT u.id, u.email, u.full_name, u.phone, u.role, u.title,
                u.branch_id, u.branch_name, u.franchise_id, u.city, u.is_active,
+               COALESCE(u.email_verified, 1) AS email_verified,
+               u.email_verified_at, u.invitation_id, u.registration_ref,
                u.created_at, f.franchise_name
         FROM users u
         LEFT JOIN franchises f ON u.franchise_id = f.franchise_id
@@ -371,6 +404,14 @@ def get_all_users(
     if role_filter and role_filter != "ALL":
         where.append("u.role = ?")
         params.append(normalize_role(role_filter))
+    if status_filter and status_filter.upper() == "ACTIVE":
+        where.append("u.is_active = 1")
+    elif status_filter and status_filter.upper() == "INACTIVE":
+        where.append("u.is_active = 0")
+    if search and search.strip():
+        q = f"%{search.strip().lower()}%"
+        where.append("(LOWER(u.full_name) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(COALESCE(u.branch_name, '')) LIKE ?)")
+        params.extend([q, q, q])
     if current_user["role"] == ROLE_FRANCHISE_OWNER:
         where.append("u.franchise_id = ?")
         params.append(current_user.get("franchiseId"))
@@ -382,6 +423,111 @@ def get_all_users(
     users = [dict(row) for row in cursor.fetchall()]
     conn.close()
     return {"users": users, "total": len(users)}
+
+
+@router.put("/users/{user_id}")
+def admin_update_user(
+    user_id: int,
+    req: AdminUserUpdateRequest,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    """
+    Super Admin updates a user's permitted profile fields, role, or franchise/branch assignment.
+    Takes effect on subsequent API requests via live database reload in security.py.
+    """
+    fields = req.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(status_code=400, detail="No fields supplied to update.")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        target = cursor.execute(
+            "SELECT id, email, full_name, role, franchise_id, branch_id, branch_name FROM users WHERE id = ?",
+            (user_id,)
+        ).fetchone()
+        if not target:
+            raise HTTPException(status_code=404, detail="User not found.")
+
+        new_role = normalize_role(fields["role"]) if fields.get("role") else normalize_role(target["role"])
+        allowed_roles = {ROLE_SUPER_ADMIN, ROLE_FRANCHISE_OWNER, ROLE_BRANCH_MANAGER, ROLE_STAFF}
+        if new_role not in allowed_roles:
+            raise HTTPException(status_code=400, detail="Invalid role specified.")
+
+        if user_id == current_user.get("userId") and new_role != normalize_role(target["role"]):
+            raise HTTPException(status_code=400, detail="You cannot change your own role.")
+
+        new_fid = fields["franchiseId"] if "franchiseId" in fields else target["franchise_id"]
+        new_bid = fields["branchId"] if "branchId" in fields else target["branch_id"]
+        new_branch_name = target["branch_name"]
+
+        if new_role == ROLE_SUPER_ADMIN:
+            new_fid = None
+            new_bid = None
+            new_branch_name = "All Branches"
+        elif new_role == ROLE_FRANCHISE_OWNER:
+            if not new_fid:
+                raise HTTPException(status_code=400, detail="Franchise Owner must be assigned to a franchise.")
+            f_row = cursor.execute(
+                "SELECT franchise_id, franchise_name FROM franchises WHERE franchise_id = ?", (new_fid,)
+            ).fetchone()
+            if not f_row:
+                raise HTTPException(status_code=404, detail="Selected franchise does not exist.")
+            new_bid = None
+            new_branch_name = f"{f_row['franchise_name']} (All Branches)"
+        else:
+            if not new_bid:
+                raise HTTPException(status_code=400, detail=f"{new_role} must be assigned to a branch.")
+            b_row = cursor.execute(
+                "SELECT branch_id, branch_name, franchise_id FROM branches WHERE branch_id = ?", (new_bid,)
+            ).fetchone()
+            if not b_row:
+                raise HTTPException(status_code=404, detail="Selected branch does not exist.")
+            if "franchiseId" in fields and fields["franchiseId"] is not None and b_row["franchise_id"] != fields["franchiseId"]:
+                raise HTTPException(status_code=400, detail="Selected branch does not belong to the selected franchise.")
+            new_fid = b_row["franchise_id"]
+            new_branch_name = b_row["branch_name"]
+
+        sets, params = [
+            "role = ?", "franchise_id = ?", "branch_id = ?", "branch_name = ?"
+        ], [new_role, new_fid, new_bid, new_branch_name]
+
+        for req_key, col in (("fullName", "full_name"), ("phone", "phone"), ("title", "title"), ("city", "city")):
+            if req_key in fields and fields[req_key] is not None:
+                sets.append(f"{col} = ?")
+                params.append(fields[req_key].strip())
+
+        params.append(user_id)
+        cursor.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", tuple(params))
+        conn.commit()
+        updated = dict(cursor.execute("""
+            SELECT u.id, u.email, u.full_name, u.phone, u.role, u.title,
+                   u.branch_id, u.branch_name, u.franchise_id, u.city, u.is_active,
+                   COALESCE(u.email_verified, 1) AS email_verified,
+                   u.created_at, f.franchise_name
+            FROM users u
+            LEFT JOIN franchises f ON u.franchise_id = f.franchise_id
+            WHERE u.id = ?
+        """, (user_id,)).fetchone())
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    role_changed = new_role != normalize_role(target["role"])
+    scope_changed = (new_fid != target["franchise_id"]) or (new_bid != target["branch_id"])
+    action_name = "USER_ROLE_CHANGED" if role_changed else ("USER_SCOPE_CHANGED" if scope_changed else "USER_UPDATED")
+    log_activity(
+        action_name,
+        user=current_user,
+        resource_type="USER",
+        resource_id=user_id,
+        details=f"role={new_role}, franchise={new_fid}, branch={new_bid}",
+        ip=client_ip(http_request),
+    )
+    return {"success": True, "user": updated, "message": f"Updated user {updated['full_name']}."}
 
 
 @router.post("/users/{user_id}/toggle-status")
@@ -695,6 +841,73 @@ def update_franchise(
     return {"success": True, "franchise": updated}
 
 
+def _safe_count(cursor, sql: str, params: tuple) -> int:
+    try:
+        row = cursor.execute(sql, params).fetchone()
+        return int(row[0]) if row else 0
+    except Exception:
+        return 0
+
+
+@router.delete("/franchises/{franchise_id}")
+def delete_franchise(
+    franchise_id: int,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    """
+    Safely delete a franchise ONLY if no dependent branches, users, bookings,
+    customers, or tasks reference it. Otherwise returns HTTP 409 recommending deactivation.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        row = _fetch_franchise(cursor, franchise_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Franchise not found.")
+
+        deps = {
+            "branches": _safe_count(cursor, "SELECT COUNT(*) FROM branches WHERE franchise_id = ?", (franchise_id,)),
+            "users": _safe_count(cursor, "SELECT COUNT(*) FROM users WHERE franchise_id = ?", (franchise_id,)),
+            "bookings": _safe_count(
+                cursor,
+                "SELECT COUNT(*) FROM bookings WHERE branch_id IN (SELECT branch_id FROM branches WHERE franchise_id = ?)",
+                (franchise_id,),
+            ),
+            "customers": _safe_count(
+                cursor,
+                "SELECT COUNT(*) FROM customers WHERE branch_id IN (SELECT branch_id FROM branches WHERE franchise_id = ?)",
+                (franchise_id,),
+            ),
+            "tasks": _safe_count(
+                cursor,
+                "SELECT COUNT(*) FROM tasks WHERE franchise_id = ? OR branch_id IN (SELECT branch_id FROM branches WHERE franchise_id = ?)",
+                (franchise_id, franchise_id),
+            ),
+        }
+        blocking = {k: v for k, v in deps.items() if v > 0}
+        if blocking:
+            summary = ", ".join(f"{v} {k}" for k, v in blocking.items())
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot delete franchise '{row['franchise_name']}': dependent records exist ({summary}). Deactivate it instead."
+            )
+
+        cursor.execute("DELETE FROM franchises WHERE franchise_id = ?", (franchise_id,))
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    log_activity(
+        "FRANCHISE_DELETED", user=current_user, resource_type="FRANCHISE",
+        resource_id=franchise_id, details=row["franchise_name"], ip=client_ip(http_request)
+    )
+    return {"success": True, "message": f"Franchise '{row['franchise_name']}' deleted."}
+
+
 # ==============================================================================
 # BRANCH MANAGEMENT
 # ==============================================================================
@@ -925,34 +1138,198 @@ def assign_branch_manager(
     }
 
 
+@router.delete("/branches/{branch_id}")
+def delete_branch(
+    branch_id: int,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_or_owner)
+):
+    """
+    Safely delete a branch within the caller's franchise scope ONLY if no dependent
+    users, bookings, customers, tasks, or financial records reference it.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        branch = _fetch_branch(cursor, branch_id)
+        if not branch:
+            raise HTTPException(status_code=404, detail="Branch not found.")
+        if not can_access_branch(current_user, branch["branch_id"], branch["franchise_id"]):
+            raise _Denied("this branch belongs to another franchise.", "BRANCH", branch_id)
+
+        deps = {
+            "users": _safe_count(cursor, "SELECT COUNT(*) FROM users WHERE branch_id = ?", (branch_id,)),
+            "bookings": _safe_count(cursor, "SELECT COUNT(*) FROM bookings WHERE branch_id = ?", (branch_id,)),
+            "customers": _safe_count(cursor, "SELECT COUNT(*) FROM customers WHERE branch_id = ?", (branch_id,)),
+            "tasks": _safe_count(cursor, "SELECT COUNT(*) FROM tasks WHERE branch_id = ?", (branch_id,)),
+            "expenses": _safe_count(cursor, "SELECT COUNT(*) FROM finance_expenses WHERE branch_id = ?", (branch_id,)),
+        }
+        blocking = {k: v for k, v in deps.items() if v > 0}
+        if blocking:
+            summary = ", ".join(f"{v} {k}" for k, v in blocking.items())
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot delete branch '{branch['branch_name']}': dependent records exist ({summary}). Deactivate the branch instead."
+            )
+
+        cursor.execute("DELETE FROM branches WHERE branch_id = ?", (branch_id,))
+        conn.commit()
+    except _Denied as d:
+        conn.rollback()
+        conn.close()
+        deny(current_user, d.detail, d.resource_type, d.resource_id)
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    log_activity("BRANCH_DELETED", user=current_user, resource_type="BRANCH",
+                 resource_id=branch_id, details=branch["branch_name"], ip=client_ip(http_request))
+    return {"success": True, "message": f"Branch '{branch['branch_name']}' deleted."}
+
+
+# ==============================================================================
+# EMAIL INVITATIONS & SMTP STATUS (Super Admin only)
+# ==============================================================================
+
+@router.get("/email-status")
+def get_email_status(current_user: dict = Depends(admin_only)):
+    """Safe SMTP configuration check (never exposes credentials)."""
+    return get_smtp_public_status()
+
+
+@router.get("/invitations")
+def get_invitations(
+    status_filter: Optional[str] = Query("ALL", alias="status"),
+    search: Optional[str] = None,
+    current_user: dict = Depends(admin_only)
+):
+    return list_invitations(status_filter=status_filter, search=search)
+
+
+@router.post("/invitations", status_code=status.HTTP_201_CREATED)
+def send_user_invitation(
+    req: InvitationCreateRequest,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    try:
+        invitation = create_invitation(
+            email=req.email,
+            intended_role=req.intendedRole,
+            franchise_id=req.franchiseId,
+            branch_id=req.branchId,
+            actor=current_user,
+            notes=req.notes,
+            expires_in_hours=req.expiresInHours,
+            ip_address=client_ip(http_request),
+        )
+        return {"success": True, "invitation": invitation, "message": f"Invitation sent to {req.email}."}
+    except InvitationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    except EmailConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/invitations/{invitation_id}/resend")
+def resend_user_invitation(
+    invitation_id: int,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    try:
+        invitation = resend_invitation(invitation_id, current_user, ip_address=client_ip(http_request))
+        return {"success": True, "invitation": invitation, "message": "Invitation resent successfully."}
+    except InvitationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    except EmailConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/invitations/{invitation_id}/cancel")
+@router.delete("/invitations/{invitation_id}")
+def cancel_user_invitation(
+    invitation_id: int,
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    try:
+        invitation = cancel_invitation(invitation_id, current_user, ip_address=client_ip(http_request))
+        return {"success": True, "invitation": invitation, "message": "Invitation cancelled."}
+    except InvitationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
 # ==============================================================================
 # AUDIT TRAIL (Super Admin only)
 # ==============================================================================
 
 @router.get("/activity-logs")
 def get_activity_logs(
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     action: Optional[str] = None,
     outcome: Optional[str] = None,
+    user_id: Optional[int] = Query(None, ge=1),
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     current_user: dict = Depends(admin_only)
 ):
-    """Recent security and administrative events (logins, approvals, permission denials...)."""
+    """Searchable, filterable UTC audit trail from `activity_logs`."""
     conn = get_connection()
     cursor = conn.cursor()
     where, params = [], []
-    if action:
+    if action and action.upper() != "ALL":
         where.append("action = ?")
-        params.append(action.upper())
-    if outcome:
+        params.append(action.strip().upper())
+    if outcome and outcome.upper() != "ALL":
         where.append("outcome = ?")
-        params.append(outcome.upper())
-    query = ("SELECT log_id, created_at, user_id, user_email, role, action, resource_type, resource_id, "
-             "outcome, details, ip_address FROM activity_logs")
-    if where:
-        query += " WHERE " + " AND ".join(where)
-    query += " ORDER BY log_id DESC LIMIT ?"
-    params.append(limit)
-    cursor.execute(query, tuple(params))
+        params.append(outcome.strip().upper())
+    if user_id is not None:
+        where.append("user_id = ?")
+        params.append(user_id)
+    if search and search.strip():
+        q = f"%{search.strip().lower()}%"
+        where.append(
+            "(LOWER(COALESCE(user_email, '')) LIKE ? OR LOWER(COALESCE(action, '')) LIKE ? "
+            "OR LOWER(COALESCE(details, '')) LIKE ? OR LOWER(COALESCE(resource_id, '')) LIKE ?)"
+        )
+        params.extend([q, q, q, q])
+    if date_from and re.match(r"^\d{4}-\d{2}-\d{2}$", date_from.strip()):
+        where.append("created_at >= ?")
+        params.append(f"{date_from.strip()} 00:00:00")
+    if date_to and re.match(r"^\d{4}-\d{2}-\d{2}$", date_to.strip()):
+        where.append("created_at <= ?")
+        params.append(f"{date_to.strip()} 23:59:59")
+
+    where_clause = (" WHERE " + " AND ".join(where)) if where else ""
+    total_matching = cursor.execute(
+        f"SELECT COUNT(*) FROM activity_logs{where_clause}", tuple(params)
+    ).fetchone()[0]
+
+    query = (
+        "SELECT log_id, created_at, user_id, user_email, role, action, resource_type, resource_id, "
+        f"outcome, details, ip_address FROM activity_logs{where_clause} "
+        "ORDER BY log_id DESC LIMIT ? OFFSET ?"
+    )
+    cursor.execute(query, tuple(params) + (limit, offset))
     logs = [dict(r) for r in cursor.fetchall()]
+
+    action_rows = cursor.execute("SELECT DISTINCT action FROM activity_logs ORDER BY action ASC").fetchall()
+    available_actions = [r[0] for r in action_rows if r[0]]
     conn.close()
-    return {"logs": logs, "total": len(logs)}
+    return {
+        "logs": logs,
+        "total": len(logs),
+        "total_matching": total_matching,
+        "available_actions": available_actions,
+    }

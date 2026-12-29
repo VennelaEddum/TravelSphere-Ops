@@ -38,6 +38,7 @@ const PAGE_TITLES = {
   '/franchise-intelligence': 'Franchise Intelligence',
   '/ai-assistant': 'TravelSphere AI Assistant',
   '/notifications': 'Alerts & Notifications',
+  '/audit-logs': 'Security & Platform Audit Logs',
   '/profile': 'User Profile',
   '/settings': 'System Settings',
 
@@ -119,7 +120,7 @@ export const Header = ({ onOpenMobileMenu, isCollapsed }) => {
 
   const handleLogout = () => {
     logout();
-    navigate('/login');
+    navigate('/login', { replace: true, state: null });
   };
 
   const currentTitle = PAGE_TITLES[location.pathname] || 'TravelSphere Ops';

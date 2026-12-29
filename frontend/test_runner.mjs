@@ -1,4 +1,4 @@
-import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute } from './src/utils/rolePermissions.js';
+import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute, normalizeRole, resolvePostLoginRoute } from './src/utils/rolePermissions.js';
 import {
   parseNotificationTimestamp,
   isNotificationWithinDateRange,
@@ -663,6 +663,18 @@ assert(adminNotifSteps.some((s) => s.description.includes('Evaluate Travel Remin
 assert(!ownerNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Franchise Owner Notifications tour excludes Super Admin reminder evaluation');
 assert(!managerNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Branch Manager Notifications tour excludes Super Admin reminder evaluation');
 assert(!staffNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Staff Notifications tour excludes Super Admin reminder evaluation');
+
+// TEST 9: Logout Redirect Isolation & Role Alias Normalization
+console.log('\n--- 9. Testing Logout Redirect Isolation & Role Alias Compatibility ---');
+assert(normalizeRole('Franchise Manager') === ROLES.BRANCH_MANAGER, 'Franchise Manager alias normalizes to Branch Manager');
+assert(canUserAccessRoute('Franchise Manager', '/workforce'), 'Franchise Manager alias grants Branch Manager workforce route access');
+assert(!canUserAccessRoute('Franchise Manager', '/franchise-management'), 'Franchise Manager alias blocks franchise-management route');
+for (const r of [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER, ROLES.STAFF]) {
+  assert(resolvePostLoginRoute(r, '/profile', true) === '/dashboard', `${r} defaults to /dashboard after explicit logout`);
+  assert(resolvePostLoginRoute(r, '/audit-logs', true) === '/dashboard', `${r} never inherits /audit-logs after explicit logout`);
+}
+assert(resolvePostLoginRoute(ROLES.FRANCHISE_OWNER, '/franchise-management', false) === '/franchise-management', 'Deep-link redirect works when not from logout and role is permitted');
+assert(resolvePostLoginRoute(ROLES.STAFF, '/audit-logs', false) === '/dashboard', 'Unauthorized deep-link falls back to /dashboard');
 
 console.log('\n====================================================');
 console.log(`TOTAL TESTS: ${passCount + failCount} | PASSED: ${passCount} | FAILED: ${failCount}`);
