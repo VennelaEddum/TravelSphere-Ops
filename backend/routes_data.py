@@ -958,11 +958,11 @@ def update_booking(booking_id: int, payload: BookingUpdate, authorization: Optio
 @router.post("/bookings/{booking_id}/refund", status_code=status.HTTP_201_CREATED)
 def refund_booking(booking_id: int, payload: RefundRequest, authorization: Optional[str] = Header(None)):
     """
-    Records an actual refund against a cancelled booking.
+    Records a refund in the internal ledger for a cancelled booking.
 
-    The booking's payment status only becomes 'Refunded' once this endpoint has
-    persisted a processed refund (amount, status, timestamp, reference). Repeat
-    calls for the same booking are rejected so a refund can never be duplicated.
+    This does not contact a payment gateway or move funds. The booking's payment
+    status becomes 'Refunded' once the internal refund record is persisted.
+    Repeat calls for the same booking are rejected to prevent duplicate records.
     """
     user = get_auth_user(authorization)
     role = user.get("role")
@@ -1038,6 +1038,14 @@ def refund_booking(booking_id: int, payload: RefundRequest, authorization: Optio
         ))
 
     cursor.execute("UPDATE bookings SET payment_status='Refunded', updated_at=? WHERE booking_id=?", (now, booking_id))
+    _sync_customer_spend(
+        cursor,
+        booking.get("customer_id"),
+        booking_id,
+        booking.get("status"),
+        "Refunded",
+        float(booking.get("amount") or 0),
+    )
     cursor.execute("""
         INSERT INTO booking_audit (booking_id, actor_id, actor_name, action, old_value, new_value, reason)
         VALUES (?, ?, ?, 'Refund Processed', ?, 'Refunded', ?)
@@ -1053,6 +1061,7 @@ def refund_booking(booking_id: int, payload: RefundRequest, authorization: Optio
         "refund_reference": reference,
         "refunded_at": now,
         "payment_status": "Refunded",
+        "message": "Refund recorded in the internal ledger; no payment gateway was contacted.",
     }
 
 

@@ -27,7 +27,7 @@ router = APIRouter(tags=["Module 3 - Packages, Partners & Itineraries"])
 
 
 def _ensure_mutation_role(user):
-    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager"):
+    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager", "Franchise Manager"):
         raise HTTPException(status_code=403, detail="You do not have permission to modify this resource.")
 
 
@@ -39,7 +39,7 @@ def _ensure_partner_scope(user, partner):
         if not partner.get("franchise_id") or partner.get("franchise_id") != user.get("franchiseId"):
             raise HTTPException(status_code=403, detail="This partner is outside your franchise.")
         return
-    if role == "Branch Manager":
+    if role in ("Branch Manager", "Franchise Manager"):
         if not partner.get("branch_id") or partner.get("branch_id") != user.get("branchId"):
             raise HTTPException(status_code=403, detail="This partner is outside your assigned branch.")
         return
@@ -55,7 +55,7 @@ def _ensure_partner_read_scope(user, partner):
             partner.get("franchise_id") is None and partner.get("branch_id") is None
         ):
             return
-    elif role == "Branch Manager":
+    elif role in ("Branch Manager", "Franchise Manager"):
         if partner.get("branch_id") in (None, user.get("branchId")) and partner.get("franchise_id") in (None, user.get("franchiseId")):
             return
     elif role == "Staff" and partner.get("branch_id") is None and partner.get("franchise_id") is None:
@@ -79,9 +79,8 @@ def _package_in_read_scope(user, package):
     A package with no tenant ownership (franchise_id and branch_id both NULL) is
     part of the shared global catalogue and is visible to every internal role.
     Franchise-scoped packages belong to one franchise; branch-scoped packages
-    belong to one branch. Staff also need the franchise to match, so a package
-    that has ``branch_id`` unset but ``franchise_id`` set is never treated as
-    globally shared for them.
+    belong to one branch. Staff can read their assigned branch, their own
+    franchise-wide packages, and the shared global catalogue.
     """
     role = user.get("role")
     if role == "Super Admin":
@@ -92,10 +91,18 @@ def _package_in_read_scope(user, package):
         return True
     if role == "Franchise Owner":
         return package.get("franchise_id") == user.get("franchiseId")
-    if role in ("Branch Manager", "Staff"):
+    if role in ("Branch Manager", "Franchise Manager"):
         return (
             package.get("branch_id") == user.get("branchId")
             and package.get("franchise_id") in (None, user.get("franchiseId"))
+        )
+    if role == "Staff":
+        return (
+            package.get("branch_id") == user.get("branchId")
+            and package.get("franchise_id") in (None, user.get("franchiseId"))
+        ) or (
+            package.get("branch_id") is None
+            and package.get("franchise_id") == user.get("franchiseId")
         )
     return False
 
@@ -472,7 +479,7 @@ def list_partners(search: Optional[str] = Query(None), category: Optional[str] =
     if user.get("role") == "Franchise Owner":
         where.append("(franchise_id=? OR (franchise_id IS NULL AND branch_id IS NULL))")
         params.append(user.get("franchiseId"))
-    elif user.get("role") == "Branch Manager":
+    elif user.get("role") in ("Branch Manager", "Franchise Manager"):
         where.append("(branch_id=? OR (franchise_id IS NULL AND branch_id IS NULL))")
         params.append(user.get("branchId"))
     elif user.get("role") == "Staff":
@@ -517,7 +524,7 @@ def partner_stats(authorization: Optional[str] = Header(None)):
     if user.get("role") == "Franchise Owner":
         where = " WHERE franchise_id=? OR (franchise_id IS NULL AND branch_id IS NULL)"
         params.append(user.get("franchiseId"))
-    elif user.get("role") == "Branch Manager":
+    elif user.get("role") in ("Branch Manager", "Franchise Manager"):
         where = " WHERE branch_id=? OR (franchise_id IS NULL AND branch_id IS NULL)"
         params.append(user.get("branchId"))
     elif user.get("role") == "Staff":
@@ -564,7 +571,7 @@ def create_partner(payload: PartnerCreate, authorization: Optional[str] = Header
         raise HTTPException(status_code=409, detail="A partner with this name already exists.")
     branch_id = payload.branchId or user.get("branchId")
     franchise_id = payload.franchiseId or user.get("franchiseId")
-    if user.get("role") == "Branch Manager" and branch_id != user.get("branchId"):
+    if user.get("role") in ("Branch Manager", "Franchise Manager") and branch_id != user.get("branchId"):
         conn.close()
         raise HTTPException(status_code=403, detail="Branch Managers can only register partners for their assigned branch.")
     if user.get("role") == "Franchise Owner" and franchise_id != user.get("franchiseId"):
@@ -727,7 +734,7 @@ def delete_partner(partner_id: int, authorization: Optional[str] = Header(None))
 @router.get("/itineraries")
 def list_itineraries(packageId: Optional[str] = Query(None), authorization: Optional[str] = Header(None)):
     user = get_auth_user(authorization)
-    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager", "Staff"):
+    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager", "Franchise Manager", "Staff"):
         raise HTTPException(status_code=403, detail="You do not have permission to view package itineraries.")
     conn = get_connection()
     cursor = conn.cursor()
@@ -761,7 +768,7 @@ def list_itineraries(packageId: Optional[str] = Query(None), authorization: Opti
 @router.get("/itineraries/{itinerary_id}")
 def get_itinerary(itinerary_id: int, authorization: Optional[str] = Header(None)):
     user = get_auth_user(authorization)
-    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager", "Staff"):
+    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager", "Franchise Manager", "Staff"):
         raise HTTPException(status_code=403, detail="You do not have permission to view package itineraries.")
     conn = get_connection()
     cursor = conn.cursor()
@@ -1076,7 +1083,7 @@ def publish_itinerary(itinerary_id: int, authorization: Optional[str] = Header(N
 @router.get("/itineraries/{itinerary_id}/history")
 def get_itinerary_history(itinerary_id: int, authorization: Optional[str] = Header(None)):
     user = get_auth_user(authorization)
-    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager"):
+    if user.get("role") not in ("Super Admin", "Franchise Owner", "Branch Manager", "Franchise Manager"):
         raise HTTPException(status_code=403, detail="You do not have permission to view itinerary history.")
     conn = get_connection()
     cursor = conn.cursor()

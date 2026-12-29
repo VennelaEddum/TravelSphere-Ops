@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Package, CalendarCheck, Handshake, ShieldAlert, Route, Play } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -59,10 +59,10 @@ export const BookingTravelResources = () => {
   );
   const [tourReplayKey, setTourReplayKey] = useState(0);
 
-  const handleTabChange = (tab) => {
+  const handleTabChange = useCallback((tab) => {
     setActiveTab(tab);
     setSearchParams({ tab });
-  };
+  }, [setSearchParams]);
 
   const startTour = () => setTourReplayKey((key) => key + 1);
 

@@ -1,5 +1,6 @@
 import unittest
 import uuid
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -9,7 +10,24 @@ from database.db_connection import get_connection
 from backend.services.itinerary_service import create_booking_itinerary_snapshot
 
 
-SUPER_ADMIN = {"Authorization": "Bearer demo_jwt_token_super_admin"}
+def _headers_for_seeded_user(email):
+    conn = get_connection()
+    try:
+        user = conn.execute(
+            "SELECT id, email FROM users WHERE LOWER(email)=LOWER(?) AND is_active=1",
+            (email,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if user is None:
+        raise AssertionError(f"Expected seeded active user {email!r}.")
+    token = create_access_token({"userId": user["id"], "sub": user["email"]})
+    return {"Authorization": f"Bearer {token}"}
+
+
+SUPER_ADMIN = _headers_for_seeded_user("admin@travelsphere.demo")
+BRANCH_MANAGER = _headers_for_seeded_user("manager@travelsphere.demo")
+STAFF = _headers_for_seeded_user("staff@travelsphere.demo")
 
 
 class TestModule3ItineraryWorkflow(unittest.TestCase):
@@ -118,12 +136,106 @@ class TestModule3ItineraryWorkflow(unittest.TestCase):
         conn.close()
 
     def test_customer_cannot_read_internal_itinerary_endpoint(self):
-        customer_token = create_access_token({"userId": 9999, "role": "Customer", "sub": "customer@example.test"})
-        response = self.client.get(
-            "/api/v1/itineraries",
-            headers={"Authorization": f"Bearer {customer_token}"},
-        )
-        self.assertEqual(response.status_code, 403)
+        conn = get_connection()
+        user = conn.execute(
+            "SELECT id, role FROM users WHERE LOWER(email)=LOWER(?)",
+            ("staff@travelsphere.demo",),
+        ).fetchone()
+        conn.execute("UPDATE users SET role='Customer' WHERE id=?", (user["id"],))
+        conn.commit()
+        conn.close()
+        try:
+            response = self.client.get("/api/v1/itineraries", headers=STAFF)
+            self.assertEqual(response.status_code, 403)
+        finally:
+            conn = get_connection()
+            conn.execute("UPDATE users SET role=? WHERE id=?", (user["role"], user["id"]))
+            conn.commit()
+            conn.close()
+
+    def test_franchise_manager_can_read_itinerary(self):
+        package = self.client.post("/api/v1/packages", headers=SUPER_ADMIN, json={
+            "name": f"Franchise manager scope {uuid.uuid4().hex[:8]}",
+            "destination": "Test Destination",
+            "category": "Testing",
+            "duration": "2 Days / 1 Night",
+            "price": 1000,
+            "totalSlots": 10,
+        })
+        self.assertEqual(package.status_code, 201, package.text)
+        package_id = package.json()["package_id"]
+        itinerary_id = None
+        try:
+            created = self.client.post("/api/v1/itineraries", headers=SUPER_ADMIN, json={
+                "packageId": package_id,
+                "title": "Franchise manager access test",
+                "numberOfDays": 2,
+            })
+            self.assertEqual(created.status_code, 201, created.text)
+            itinerary_id = created.json()["itinerary_id"]
+
+            with patch(
+                "backend.routes_module3.get_auth_user",
+                return_value={"role": "Franchise Manager", "franchiseId": 1, "branchId": 1},
+            ):
+                response = self.client.get(
+                    f"/api/v1/itineraries/{itinerary_id}",
+                    headers=BRANCH_MANAGER,
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+        finally:
+            conn = get_connection()
+            if itinerary_id is not None:
+                conn.execute("DELETE FROM itinerary_change_history WHERE itinerary_id=?", (itinerary_id,))
+                conn.execute("DELETE FROM itinerary_days WHERE itinerary_id=?", (itinerary_id,))
+                conn.execute("DELETE FROM itineraries WHERE itinerary_id=?", (itinerary_id,))
+            conn.execute("DELETE FROM tour_packages WHERE package_id=?", (package_id,))
+            conn.commit()
+            conn.close()
+
+    def test_staff_can_read_franchise_wide_package_but_not_another_franchise(self):
+        created_ids = []
+        try:
+            for franchise_id, branch_id in ((1, None), (2, None)):
+                suffix = uuid.uuid4().hex[:8]
+                package = self.client.post("/api/v1/packages", headers=SUPER_ADMIN, json={
+                    "name": f"Staff scope {suffix}",
+                    "destination": "Test Destination",
+                    "category": "Testing",
+                    "duration": "2 Days / 1 Night",
+                    "price": 1000,
+                    "totalSlots": 10,
+                })
+                self.assertEqual(package.status_code, 201, package.text)
+                package_id = package.json()["package_id"]
+                created_ids.append(package_id)
+
+                conn = get_connection()
+                conn.execute(
+                    "UPDATE tour_packages SET franchise_id=?, branch_id=? WHERE package_id=?",
+                    (franchise_id, branch_id, package_id),
+                )
+                conn.commit()
+                conn.close()
+
+            own_franchise = self.client.get(
+                "/api/v1/itineraries",
+                params={"packageId": created_ids[0]},
+                headers=STAFF,
+            )
+            self.assertEqual(own_franchise.status_code, 200, own_franchise.text)
+
+            other_franchise = self.client.get(
+                "/api/v1/itineraries",
+                params={"packageId": created_ids[1]},
+                headers=STAFF,
+            )
+            self.assertEqual(other_franchise.status_code, 403, other_franchise.text)
+        finally:
+            conn = get_connection()
+            conn.executemany("DELETE FROM tour_packages WHERE package_id=?", [(package_id,) for package_id in created_ids])
+            conn.commit()
+            conn.close()
 
     def test_pending_booking_does_not_receive_itinerary_snapshot(self):
         conn = get_connection()
@@ -314,6 +426,62 @@ class TestModule3ItineraryWorkflow(unittest.TestCase):
         conn.execute("DELETE FROM bookings WHERE booking_id=?", (booking_ids["confirmed"],))
         conn.commit()
         conn.close()
+
+    def test_refund_deducts_paid_booking_spend_only_once(self):
+        prefix = uuid.uuid4().hex[:8]
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO customers (full_name, email, total_spend, franchise_id, branch_id) VALUES (?, ?, ?, 1, 1)",
+            ("Refund Spend Test", f"refund-{prefix}@example.test", 725.0),
+        )
+        customer_id = cursor.lastrowid
+        cursor.execute("""
+            INSERT INTO bookings (
+                booking_reference, customer_name, package_name, branch_id, franchise_id,
+                travel_date, pax, amount, status, payment_status, customer_id, spend_counted
+            ) VALUES (?, ?, ?, 1, 1, '2027-04-01', 1, 725, 'Cancelled', 'Paid', ?, 725)
+        """, (f"TS-REFUND-{prefix}", "Refund Spend Test", "Test Package", customer_id))
+        booking_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+
+        try:
+            refunded = self.client.post(
+                f"/api/v1/bookings/{booking_id}/refund",
+                headers=SUPER_ADMIN,
+                json={},
+            )
+            self.assertEqual(refunded.status_code, 201, refunded.text)
+            self.assertIn("internal ledger", refunded.json()["message"])
+
+            repeated = self.client.post(
+                f"/api/v1/bookings/{booking_id}/refund",
+                headers=SUPER_ADMIN,
+                json={},
+            )
+            self.assertEqual(repeated.status_code, 409, repeated.text)
+
+            conn = get_connection()
+            customer = conn.execute(
+                "SELECT total_spend FROM customers WHERE customer_id=?",
+                (customer_id,),
+            ).fetchone()
+            booking = conn.execute(
+                "SELECT spend_counted FROM bookings WHERE booking_id=?",
+                (booking_id,),
+            ).fetchone()
+            conn.close()
+            self.assertEqual(customer["total_spend"], 0)
+            self.assertEqual(booking["spend_counted"], 0)
+        finally:
+            conn = get_connection()
+            conn.execute("DELETE FROM booking_audit WHERE booking_id=?", (booking_id,))
+            conn.execute("DELETE FROM booking_cancellations WHERE booking_id=?", (booking_id,))
+            conn.execute("DELETE FROM bookings WHERE booking_id=?", (booking_id,))
+            conn.execute("DELETE FROM customers WHERE customer_id=?", (customer_id,))
+            conn.commit()
+            conn.close()
 
 
 if __name__ == "__main__":

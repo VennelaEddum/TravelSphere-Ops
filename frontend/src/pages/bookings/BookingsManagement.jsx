@@ -1171,7 +1171,7 @@ export const BookingsManagement = () => {
                   <span className="font-semibold text-slate-900">{formatCurrency(selectedBooking.refundAmount || 0)}</span>
                 </div>
                 <div className="flex justify-between text-xs">
-                  <span className="text-slate-600">Status:</span>
+                  <span className="text-slate-600">Ledger Status:</span>
                   <span className="font-semibold text-slate-900">{selectedBooking.refundStatus || 'Refunded'}</span>
                 </div>
                 {selectedBooking.refundReference && (
@@ -1348,7 +1348,7 @@ export const BookingsManagement = () => {
         onClose={() => { if (!refunding) { setIsRefundConfirmOpen(false); setBookingToRefund(null); } }}
         onConfirm={handleConfirmRefund}
         title="Process Refund"
-        message={`Refund booking ${bookingToRefund?.id} for ${bookingToRefund?.customerName}? This records the refund and marks the payment as Refunded.`}
+        message={`Record a refund for booking ${bookingToRefund?.id} for ${bookingToRefund?.customerName}? This updates the internal ledger only; no payment gateway is contacted.`}
         confirmVariant="danger"
         confirmText="Process Refund"
         loading={refunding}

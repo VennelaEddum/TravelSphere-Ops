@@ -4,9 +4,26 @@ import uuid
 from fastapi.testclient import TestClient
 
 from backend.server import app
+from backend.auth_utils import create_access_token
+from database.db_connection import get_connection
 
 
-SUPER_ADMIN = {"Authorization": "Bearer demo_jwt_token_super_admin"}
+def _headers_for_seeded_user(email):
+    conn = get_connection()
+    try:
+        user = conn.execute(
+            "SELECT id, email FROM users WHERE LOWER(email)=LOWER(?) AND is_active=1",
+            (email,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if user is None:
+        raise AssertionError(f"Expected seeded active user {email!r}.")
+    token = create_access_token({"userId": user["id"], "sub": user["email"]})
+    return {"Authorization": f"Bearer {token}"}
+
+
+SUPER_ADMIN = _headers_for_seeded_user("admin@travelsphere.demo")
 
 
 class TestModule3Packages(unittest.TestCase):
