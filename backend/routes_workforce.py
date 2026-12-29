@@ -1036,13 +1036,24 @@ def list_tasks(
 ):
     role = _role_key(user.get("role"))
     scope_key = (scope or "").strip().lower()
-    if scope_key not in {"", "branch", "personal"}:
-        raise HTTPException(status_code=422, detail="scope must be 'branch' or 'personal'.")
-    if scope_key == "personal" and role != "staff":
-        raise HTTPException(status_code=400, detail="Personal task scope is only available to Staff.")
 
-    conn = get_connection()
+    if scope_key not in {"", "branch", "personal"}:
+        raise HTTPException(
+            status_code=422,
+            detail="scope must be 'branch' or 'personal'.",
+        )
+
+    if scope_key == "personal" and role != "staff":
+        raise HTTPException(
+            status_code=400,
+            detail="Personal task scope is only available to Staff.",
+        )
+
+    conn = None
+
     try:
+        conn = get_connection()
+
         sql = """
             SELECT
                 t.*,
@@ -1058,6 +1069,7 @@ def list_tasks(
             LEFT JOIN franchises f ON t.franchise_id = f.franchise_id
             WHERE 1=1
         """
+
         params: List[Any] = []
 
         if role == "super admin":
@@ -1067,32 +1079,89 @@ def list_tasks(
             elif requested_franchise_id is not None:
                 sql += " AND t.franchise_id = ?"
                 params.append(requested_franchise_id)
+
         elif role == "franchise owner":
-            if requested_franchise_id is not None and requested_franchise_id != user.get("franchiseId"):
-                deny(user, "Cannot access tasks outside your franchise", "franchise", requested_franchise_id)
+            if (
+                requested_franchise_id is not None
+                and requested_franchise_id != user.get("franchiseId")
+            ):
+                deny(
+                    user,
+                    "Cannot access tasks outside your franchise",
+                    "franchise",
+                    requested_franchise_id,
+                )
+
             sql += " AND t.franchise_id = ?"
             params.append(user.get("franchiseId"))
+
             if requested_branch_id is not None:
-                branch_franchise_id = _get_branch_franchise_id(conn, requested_branch_id)
-                if not can_access_branch(user, requested_branch_id, branch_franchise_id):
-                    deny(user, "Cannot access tasks outside your franchise", "branch", requested_branch_id)
+                branch_franchise_id = _get_branch_franchise_id(
+                    conn, requested_branch_id
+                )
+                if not can_access_branch(
+                    user, requested_branch_id, branch_franchise_id
+                ):
+                    deny(
+                        user,
+                        "Cannot access tasks outside your franchise",
+                        "branch",
+                        requested_branch_id,
+                    )
+
                 sql += " AND t.branch_id = ?"
                 params.append(requested_branch_id)
+
         elif role == "branch manager":
-            if requested_branch_id is not None and requested_branch_id != user.get("branchId"):
-                deny(user, "Cannot access tasks outside your branch", "branch", requested_branch_id)
-            if requested_franchise_id is not None and requested_franchise_id != user.get("franchiseId"):
-                deny(user, "Cannot access tasks outside your franchise", "franchise", requested_franchise_id)
+            if (
+                requested_branch_id is not None
+                and requested_branch_id != user.get("branchId")
+            ):
+                deny(
+                    user,
+                    "Cannot access tasks outside your branch",
+                    "branch",
+                    requested_branch_id,
+                )
+
+            if (
+                requested_franchise_id is not None
+                and requested_franchise_id != user.get("franchiseId")
+            ):
+                deny(
+                    user,
+                    "Cannot access tasks outside your franchise",
+                    "franchise",
+                    requested_franchise_id,
+                )
+
             sql += " AND t.branch_id = ?"
             params.append(user.get("branchId"))
+
         elif role == "staff" and scope_key == "branch":
             branch_id = user.get("branchId")
+
             if branch_id is None:
-                deny(user, "Your account is missing its branch scope", "branch")
-            if requested_branch_id is not None and requested_branch_id != branch_id:
-                deny(user, "Cannot access tasks outside your branch", "branch", requested_branch_id)
+                deny(
+                    user,
+                    "Your account is missing its branch scope",
+                    "branch",
+                )
+
+            if (
+                requested_branch_id is not None
+                and requested_branch_id != branch_id
+            ):
+                deny(
+                    user,
+                    "Cannot access tasks outside your branch",
+                    "branch",
+                    requested_branch_id,
+                )
+
             sql += " AND t.branch_id = ?"
             params.append(branch_id)
+
         else:
             sql += " AND t.assigned_to = ?"
             params.append(user.get("userId"))
@@ -1102,29 +1171,55 @@ def list_tasks(
             params.append(_normalize_status(status))
 
         sql += " ORDER BY t.task_id DESC"
-        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+        rows = [
+            dict(row)
+            for row in conn.execute(sql, params).fetchall()
+        ]
+
         for row in rows:
-            row["reassignment_requested"] = bool(row.get("reassignment_requested", 0))
+            row["reassignment_requested"] = bool(
+                row.get("reassignment_requested", 0)
+            )
             row["reassignment_reason"] = row.get("reassignment_reason")
             row["blocked_reason"] = row.get("blocked_reason")
+
         if role == "super admin":
             data_scope = "Global Network (Super Admin)"
         elif role == "franchise owner":
-            data_scope = f"Franchise Level (Franchise #{user.get('franchiseId')})"
+            data_scope = (
+                f"Franchise Level (Franchise #{user.get('franchiseId')})"
+            )
         elif role == "branch manager":
-            data_scope = f"Branch Level (Branch #{user.get('branchId')})"
+            data_scope = (
+                f"Branch Level (Branch #{user.get('branchId')})"
+            )
         elif role == "staff" and scope_key == "branch":
-            data_scope = f"Branch Task Pool (Branch #{user.get('branchId')})"
+            data_scope = (
+                f"Branch Task Pool (Branch #{user.get('branchId')})"
+            )
         else:
             data_scope = "Personal (Staff Level)"
+
         return {
             "tasks": rows,
             "count": len(rows),
             "data_scope": data_scope,
             "authorized_role": user.get("role"),
         }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="An unexpected error occurred while retrieving tasks.",
+        ) from exc
+
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def _validate_assignee_scope(conn, assignee_id: int, franchise_id: int | None, branch_id: int | None) -> None:

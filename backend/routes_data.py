@@ -1,4 +1,4 @@
-import logging
+﻿import logging
 import re
 import uuid
 from datetime import date, datetime, timezone
@@ -21,6 +21,7 @@ from backend.routes_workforce import (
 from backend.services.notification_service import NotificationService
 from backend.services.itinerary_service import create_booking_itinerary_snapshot
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Data & Operations Intelligence"])
 legacy_task_router = APIRouter(tags=["Legacy task compatibility"])
 
@@ -94,6 +95,21 @@ def update_task(
     return result["task"]
 
 # Helper function to query bookings with strict scoping
+def query_scoped_tasks(
+    user_claims: dict,
+    req_branch_id: Optional[int] = None,
+    req_franchise_id: Optional[int] = None,
+):
+    result = list_workforce_tasks(
+        scope=None,
+        status=None,
+        requested_branch_id=req_branch_id,
+        requested_franchise_id=req_franchise_id,
+        user=user_claims,
+    )
+    return result["tasks"], result["data_scope"]
+
+
 def query_scoped_bookings(user_claims: dict, req_branch_id: Optional[int] = None, req_franchise_id: Optional[int] = None):
     role = user_claims.get("role")
     user_id = user_claims.get("userId")
@@ -1079,6 +1095,55 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
             records_accessed=0,
             is_demo=False,
         )
+
+    # NEXUS operational intelligence.
+    # Finance questions and booking-reference lookups are handled above.
+    nexus_terms = (
+        "task", "overdue", "pending", "approval", "approvals",
+        "tour package", "tour packages", "feedback", "rating",
+        "compliance", "audit", "branch comparison", "compare branches",
+        "best branch", "worst branch", "operational health",
+        "performance", "recovery plan", "action plan", "workforce",
+        "summary", "overview", "weakest branch", "customer review",
+        "complaint", "shift", "duty"
+    )
+
+    if any(term in query for term in nexus_terms):
+        from backend.services import nexus
+
+        try:
+            if nexus.too_fast(user):
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many assistant questions. Please wait a minute."
+                )
+
+            reply, source, count = nexus.chat(
+                user,
+                req.message,
+                branch_id=selected_branch_id
+            )
+
+            ai_source = (
+                "AI_GENERATED"
+                if source.startswith("Gemini Live")
+                else "RULE_BASED_FALLBACK"
+            )
+
+            return ChatResponse(
+                reply=reply,
+                data_scope=f"NEXUS ({source})",
+                authorized_role=role,
+                records_accessed=count,
+                is_demo=False,
+                agent_source=ai_source
+            )
+
+        except nexus.Denied as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc)
+            )
 
     conn = get_connection()
     cursor = conn.cursor()
