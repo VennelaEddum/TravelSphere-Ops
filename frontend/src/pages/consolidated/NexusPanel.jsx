@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import api from '../../api/client';
 import { Eye, Search, X } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 
 const URLS = { insights: '/nexus/overview', queue: '/nexus/approvals', logs: '/nexus/logs', security: '/nexus/eval' };
 const SPECIALIST_AGENTS = ['Finance', 'Booking', 'Workforce', 'Customer Engagement', 'Audit & Compliance'];
@@ -97,6 +98,7 @@ const logDecision = (log) => {
 };
 
 export const NexusPanel = ({ view }) => {
+  const { selectedBranch } = useAuth();
   const [data, setData] = useState(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -157,6 +159,9 @@ export const NexusPanel = ({ view }) => {
   };
 
   useEffect(() => { load(); }, [view]);
+  useEffect(() => {
+    setBranchFilter(selectedBranch === 'All Branches' ? 'All' : (selectedBranch || 'All'));
+  }, [selectedBranch]);
 
   const act = async (url, body, ok) => {
     setBusy(true);
@@ -452,8 +457,9 @@ export const NexusPanel = ({ view }) => {
                     .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; }
                     .kpi span { display: block; color: #64748b; font-size: 11px; }
                     .kpi strong { display: block; margin-top: 5px; font-size: 16px; }
-                    table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10px; }
-                    th, td { border: 1px solid #cbd5e1; padding: 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+                    table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10.5px; }
+                    tr { page-break-inside: avoid; break-inside: avoid; }
+                    th, td { border: 1px solid #cbd5e1; padding: 5px 6px; font-size: 10.5px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
                     th { background: #f1f5f9; }
                     @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
                   </style></head><body>
@@ -463,7 +469,10 @@ export const NexusPanel = ({ view }) => {
                       <div class="kpi"><span>Allowed</span><strong>${allowedCount}</strong></div>
                       <div class="kpi"><span>Denied</span><strong>${deniedCount}</strong></div>
                     </div>
-                    <table><thead><tr><th>Timestamp</th><th>Role</th><th>Branch</th><th>Agent</th><th>Action</th><th>Decision</th><th>Details</th></tr></thead><tbody>${logRows}</tbody></table>
+                    <table>
+                      <colgroup><col style="width:14%"><col style="width:11%"><col style="width:10%"><col style="width:12%"><col style="width:13%"><col style="width:8%"><col style="width:32%"></colgroup>
+                      <thead><tr><th>Timestamp</th><th>Role</th><th>Branch</th><th>Agent</th><th>Action</th><th>Decision</th><th>Details</th></tr></thead><tbody>${logRows}</tbody>
+                    </table>
                   </body></html>`, setNote);
               }}
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -558,8 +567,9 @@ export const NexusPanel = ({ view }) => {
               .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; }
               .kpi span { display: block; color: #64748b; font-size: 11px; }
               .kpi strong { display: block; margin-top: 5px; font-size: 16px; }
-              table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
-              th, td { border: 1px solid #cbd5e1; padding: 7px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+              table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10.5px; }
+              tr { page-break-inside: avoid; break-inside: avoid; }
+              th, td { border: 1px solid #cbd5e1; padding: 5px 6px; font-size: 10.5px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
               th { background: #f1f5f9; }
               @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
             </style></head><body>
@@ -570,7 +580,10 @@ export const NexusPanel = ({ view }) => {
                 <div class="kpi"><span>RBAC Status</span><strong>${escapeHtml(rbacStatus)}</strong></div>
                 <div class="kpi"><span>Filtered Checks</span><strong>${filteredChecks.length}</strong></div>
               </div>
-              <table><thead><tr><th>Check Name</th><th>Category</th><th>Status</th><th>Verified At</th><th>Verification Details</th></tr></thead><tbody>${checkRows}</tbody></table>
+              <table>
+                <colgroup><col style="width:17%"><col style="width:11%"><col style="width:7%"><col style="width:14%"><col style="width:51%"></colgroup>
+                <thead><tr><th>Check Name</th><th>Category</th><th>Status</th><th>Verified At</th><th>Verification Details</th></tr></thead><tbody>${checkRows}</tbody>
+              </table>
             </body></html>`, setNote);
         };
         return (

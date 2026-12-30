@@ -22,7 +22,8 @@ import {
   UserPlus,
   GitBranch,
   Send,
-  Pencil
+  Pencil,
+  Play
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -286,6 +287,7 @@ export const FranchiseUserManagement = () => {
         actions={
           <div className="flex items-center gap-2">
             <Button variant="secondary" size="sm" onClick={() => setTourReplayKey((k) => k + 1)}>
+              <Play className="h-3.5 w-3.5" />
               Start Tour
             </Button>
             {activeTab === 'users' ? (

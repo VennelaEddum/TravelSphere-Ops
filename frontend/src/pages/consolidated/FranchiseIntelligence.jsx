@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Play } from 'lucide-react';
 import { GuidedTour } from '../../components/common/GuidedTour';
 import { NexusPanel } from './NexusPanel';
 import { AuditCompliance } from '../audit/AuditCompliance';
@@ -106,8 +107,9 @@ export const FranchiseIntelligence = () => {
         <button
           type="button"
           onClick={() => setTourReplayKey((key) => key + 1)}
-          className="shrink-0 rounded-lg border border-teal-200 px-3 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-teal-200 px-3 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-50"
         >
+          <Play className="h-3.5 w-3.5" />
           Start Tour
         </button>
       </div>
