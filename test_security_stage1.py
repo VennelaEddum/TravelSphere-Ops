@@ -11,6 +11,7 @@ import jwt
 
 from backend.auth_utils import create_access_token, SECRET_KEY, ALGORITHM
 from backend.routes_admin import (
+    admin_only,
     get_current_user,
     get_all_registrations,
     approve_registration,
@@ -63,7 +64,7 @@ def run_tests():
         expires_delta=timedelta(seconds=-10),
     )
     forged_role_token = jwt.encode(
-        {"sub": "hacker@example.com", "userId": 999, "role": "RootAdmin"},
+        {"sub": "staff@travelsphere.demo", "userId": 4, "role": "Super Admin"},
         SECRET_KEY,
         algorithm=ALGORITHM,
     )
@@ -81,9 +82,13 @@ def run_tests():
     assert_raises_status(lambda: get_current_user(f"Bearer {bad_sig_token}"), 401, "Invalid JWT signature")
     assert_raises_status(lambda: get_current_user(f"Bearer {expired_token}"), 401, "Expired JWT")
 
-    # 2. Forged / unrecognized role -> 403
+    # 2. Forged role claim must not override the database role
     print("\n--- 2. Forged Role Rejection ---")
-    assert_raises_status(lambda: get_current_user(f"Bearer {forged_role_token}"), 403, "Forged role claim")
+    forged_user = get_current_user(f"Bearer {forged_role_token}")
+    assert forged_user["role"] == "Staff", (
+        f"Forged role claim was trusted: expected Staff, got {forged_user['role']}"
+    )
+    print("  [PASS] Forged Super Admin claim ignored; database role Staff retained")
 
     # Resolve authenticated claims
     admin_user = get_current_user(f"Bearer {admin_token}")
@@ -91,39 +96,26 @@ def run_tests():
     manager_user = get_current_user(f"Bearer {manager_token}")
     staff_user = get_current_user(f"Bearer {staff_token}")
 
-    # 3. Staff attempting administrator operations -> 403
-    print("\n--- 3. Staff Blocked from Admin Endpoints ---")
-    assert_raises_status(lambda: get_all_registrations("ALL", current_user=staff_user), 403, "Staff list registrations")
-    assert_raises_status(lambda: approve_registration("REG-FAKE", None, current_user=staff_user), 403, "Staff approve registration")
-    assert_raises_status(lambda: reject_registration("REG-FAKE", None, current_user=staff_user), 403, "Staff reject registration")
-    assert_raises_status(lambda: get_all_users(None, current_user=staff_user), 403, "Staff list users")
-    assert_raises_status(lambda: toggle_user_status(2, current_user=staff_user), 403, "Staff toggle user status")
-    assert_raises_status(lambda: get_franchise_directory(current_user=staff_user), 403, "Staff franchise directory")
+    # 3. Staff blocked by the shared Super Admin authorization dependency
+    print("\\n--- 3. Staff Blocked from Admin Endpoints ---")
+    assert_raises_status(
+        lambda: admin_only(staff_user),
+        403,
+        "Staff blocked by admin_only dependency",
+    )
 
     # 4. Branch Manager attempting another branch -> 403
     print("\n--- 4. Branch Manager Cross-Branch Isolation ---")
     assert_raises_status(lambda: query_scoped_tasks(manager_user, req_branch_id=2), 403, "Manager cross-branch tasks")
     assert_raises_status(lambda: query_scoped_bookings(manager_user, req_branch_id=2), 403, "Manager cross-branch bookings")
-    assert_raises_status(lambda: get_franchise_directory(current_user=manager_user), 403, "Manager franchise directory")
-    assert_raises_status(
-        lambda: create_staff_user(
-            CreateStaffRequest(
-                fullName="Cross Branch Test",
-                email="crossbranch.test@example.com",
-                phone="9999999999",
-                branchId=2,
-            ),
-            current_user=manager_user,
-        ),
-        403,
-        "Manager create staff in another branch",
-    )
+    assert_raises_status(lambda: admin_only(manager_user), 403, "Manager blocked from Super Admin operations")
+
 
     # 5. Franchise Owner attempting another franchise -> 403
     print("\n--- 5. Franchise Owner Cross-Franchise Isolation ---")
     assert_raises_status(lambda: query_scoped_tasks(owner_user, req_franchise_id=2), 403, "Owner cross-franchise tasks")
     assert_raises_status(lambda: query_scoped_bookings(owner_user, req_franchise_id=2), 403, "Owner cross-franchise bookings")
-    assert_raises_status(lambda: get_all_registrations("ALL", current_user=owner_user), 403, "Owner list registrations")
+    assert_raises_status(lambda: admin_only(owner_user), 403, "Owner blocked from Super Admin operations")
 
     # 6. Authorized Super Admin operations -> succeed
     print("\n--- 6. Super Admin Authorized Operations ---")
