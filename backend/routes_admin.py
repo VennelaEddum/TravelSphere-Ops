@@ -17,7 +17,7 @@ from backend.security import (
 )
 from backend.services.notification_service import NotificationService
 from backend.services.email_service import (
-    EmailConfigurationError, EmailDeliveryError, get_smtp_public_status
+    EmailConfigurationError, EmailDeliveryError, get_smtp_public_status, test_smtp_connection
 )
 from backend.services.invitation_service import (
     InvitationError, create_invitation, list_invitations, resend_invitation, cancel_invitation
@@ -381,6 +381,7 @@ def reject_registration(
 @router.get("/users")
 def get_all_users(
     role_filter: Optional[str] = None,
+    title_filter: Optional[str] = None,
     search: Optional[str] = None,
     status_filter: Optional[str] = None,
     current_user: dict = Depends(admin_or_owner)
@@ -404,14 +405,23 @@ def get_all_users(
     if role_filter and role_filter != "ALL":
         where.append("u.role = ?")
         params.append(normalize_role(role_filter))
+    if title_filter and title_filter != "ALL":
+        if title_filter == "__EMPTY__":
+            where.append("TRIM(COALESCE(u.title, '')) = ''")
+        else:
+            where.append("TRIM(COALESCE(u.title, '')) = ?")
+            params.append(title_filter.strip())
     if status_filter and status_filter.upper() == "ACTIVE":
         where.append("u.is_active = 1")
     elif status_filter and status_filter.upper() == "INACTIVE":
         where.append("u.is_active = 0")
     if search and search.strip():
         q = f"%{search.strip().lower()}%"
-        where.append("(LOWER(u.full_name) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(COALESCE(u.branch_name, '')) LIKE ?)")
-        params.extend([q, q, q])
+        where.append(
+            "(LOWER(u.full_name) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(COALESCE(u.branch_name, '')) LIKE ? "
+            "OR LOWER(COALESCE(u.role, '')) LIKE ? OR LOWER(COALESCE(u.title, '')) LIKE ?)"
+        )
+        params.extend([q, q, q, q, q])
     if current_user["role"] == ROLE_FRANCHISE_OWNER:
         where.append("u.franchise_id = ?")
         params.append(current_user.get("franchiseId"))
@@ -421,8 +431,24 @@ def get_all_users(
 
     cursor.execute(query, tuple(params))
     users = [dict(row) for row in cursor.fetchall()]
+
+    # Compute dynamic distinct job titles strictly within caller's RBAC scope
+    scope_sql = " WHERE franchise_id = ?" if current_user["role"] == ROLE_FRANCHISE_OWNER else ""
+    scope_params = (current_user.get("franchiseId"),) if current_user["role"] == ROLE_FRANCHISE_OWNER else ()
+    title_rows = cursor.execute(
+        f"SELECT DISTINCT TRIM(title) AS title FROM users{scope_sql}",
+        scope_params,
+    ).fetchall()
+    available_titles = sorted({r["title"] for r in title_rows if r["title"]})
+    has_empty_title = any(not r["title"] for r in title_rows)
+
     conn.close()
-    return {"users": users, "total": len(users)}
+    return {
+        "users": users,
+        "total": len(users),
+        "available_titles": available_titles,
+        "has_empty_title": has_empty_title,
+    }
 
 
 @router.put("/users/{user_id}")
@@ -1200,6 +1226,25 @@ def delete_branch(
 def get_email_status(current_user: dict = Depends(admin_only)):
     """Safe SMTP configuration check (never exposes credentials)."""
     return get_smtp_public_status()
+
+
+@router.post("/email-test-connection")
+def run_email_connection_test(
+    http_request: Request = None,
+    current_user: dict = Depends(admin_only)
+):
+    """Super Admin-only live SMTP connectivity check (does not send any email or expose secrets)."""
+    result = test_smtp_connection()
+    log_activity(
+        "SMTP_CONNECTION_TEST",
+        user=current_user,
+        resource_type="EMAIL_SMTP",
+        resource_id=result.get("host") or "unconfigured",
+        outcome="SUCCESS" if result.get("connected") else "DENIED",
+        details=f"status={result.get('status')}",
+        ip=client_ip(http_request),
+    )
+    return result
 
 
 @router.get("/invitations")

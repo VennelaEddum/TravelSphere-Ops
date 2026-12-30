@@ -10,11 +10,17 @@ import {
   ShieldCheck,
   UserCheck,
   UserX,
-  Search
+  Search,
+  BookOpen,
+  Compass,
+  Server,
+  Wifi
 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
 import { Modal } from '../../components/common/Modal';
+import { GuidedTour } from '../../components/common/GuidedTour';
+import { useAuth } from '../../context/AuthContext';
 import {
   fetchRegistrationRequests,
   approveRegistrationRequest,
@@ -22,12 +28,18 @@ import {
   fetchFranchisesLive,
   fetchBranchesLive,
   fetchEmailStatus,
+  testEmailConnection,
   fetchInvitations,
   createInvitation,
   resendInvitation,
   cancelInvitation
 } from '../../api/authApi';
 import { ROLES } from '../../utils/rolePermissions';
+import {
+  EMAIL_INVITATIONS_TOUR_STEPS,
+  INVITATIONS_TAB_LABELS,
+  resolveSmtpBannerState
+} from '../../utils/module1TourSteps';
 
 const inputCls = 'w-full px-3 py-2 bg-[#F5F7FA] border border-slate-200 rounded-xl text-xs sm:text-sm text-[#142B4A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F9D9A]';
 
@@ -346,15 +358,21 @@ export const RegistrationApprovalsPanel = ({ onMessage }) => {
 };
 
 export const InvitationsPanel = ({ onMessage }) => {
+  const { user } = useAuth();
   const [invitations, setInvitations] = useState([]);
   const [summary, setSummary] = useState({ total: 0, pending: 0, accepted: 0, expired: 0, cancelled: 0 });
   const [emailStatus, setEmailStatus] = useState(null);
+  const [connectionTestResult, setConnectionTestResult] = useState(null);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [smtpActionError, setSmtpActionError] = useState('');
+  const [isSmtpGuideOpen, setIsSmtpGuideOpen] = useState(false);
   const [franchises, setFranchises] = useState([]);
   const [branches, setBranches] = useState([]);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [loading, setLoading] = useState(false);
 
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+  const [modalError, setModalError] = useState('');
   const [inviteForm, setInviteForm] = useState({
     email: '',
     intendedRole: ROLES.BRANCH_MANAGER,
@@ -364,8 +382,11 @@ export const InvitationsPanel = ({ onMessage }) => {
     expiresInHours: 72,
   });
   const [sending, setSending] = useState(false);
+  const [tourReplayKey, setTourReplayKey] = useState(0);
+  const [isTourOpen, setIsTourOpen] = useState(false);
 
   const notify = (type, text) => onMessage && onMessage({ type, text });
+  const isSmtpErrorMessage = (msg = '') => /smtp|email delivery/i.test(String(msg));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -382,7 +403,9 @@ export const InvitationsPanel = ({ onMessage }) => {
       setFranchises(fList || []);
       setBranches(bList || []);
     } catch (err) {
-      notify('error', err.message || 'Could not load invitations.');
+      if (!isSmtpErrorMessage(err?.message)) {
+        notify('error', err.message || 'Could not load invitations.');
+      }
     } finally {
       setLoading(false);
     }
@@ -392,9 +415,46 @@ export const InvitationsPanel = ({ onMessage }) => {
     load();
   }, [load]);
 
+  const handleTestSmtpConnection = async () => {
+    setTestingConnection(true);
+    setSmtpActionError('');
+    try {
+      const result = await testEmailConnection();
+      setConnectionTestResult(result);
+      setEmailStatus((prev) => ({
+        ...(prev || {}),
+        configured: result.configured,
+        status: result.status,
+        host: result.host ?? prev?.host,
+        port: result.port ?? prev?.port,
+        fromEmail: result.fromEmail ?? prev?.fromEmail,
+        authConfigured: result.authConfigured ?? prev?.authConfigured,
+        missingVariables: result.missingVariables ?? prev?.missingVariables,
+        optionalAuthVariables: result.optionalAuthVariables ?? prev?.optionalAuthVariables,
+        restartNotice: result.restartNotice ?? prev?.restartNotice,
+        message: result.message ?? prev?.message,
+      }));
+    } catch (err) {
+      setConnectionTestResult({
+        connected: false,
+        status: 'connection_failed',
+        errorCategory: 'CONNECTION_ERROR',
+        message: err.message || 'Unable to reach the backend SMTP test endpoint.',
+        troubleshooting: [
+          'Verify you are signed in as Super Admin and the FastAPI backend is running.',
+          'Restart the FastAPI backend after updating .env or environment variables.'
+        ]
+      });
+    } finally {
+      setTestingConnection(false);
+    }
+  };
+
   const handleSendInvite = async (e) => {
     e.preventDefault();
     setSending(true);
+    setModalError('');
+    setSmtpActionError('');
     try {
       const payload = {
         email: inviteForm.email.trim(),
@@ -410,19 +470,43 @@ export const InvitationsPanel = ({ onMessage }) => {
       setInviteForm({ email: '', intendedRole: ROLES.BRANCH_MANAGER, franchiseId: '', branchId: '', notes: '', expiresInHours: 72 });
       await load();
     } catch (err) {
-      notify('error', err.message || 'Failed to send invitation.');
+      const msg = err.message || 'Failed to send invitation.';
+      if (isSmtpErrorMessage(msg)) {
+        setModalError(msg);
+        setSmtpActionError(msg);
+        try {
+          const latestStatus = await fetchEmailStatus();
+          setEmailStatus(latestStatus);
+        } catch {
+          // Keep existing status state.
+        }
+      } else {
+        setModalError(msg);
+      }
     } finally {
       setSending(false);
     }
   };
 
   const handleResend = async (inv) => {
+    setSmtpActionError('');
     try {
       const res = await resendInvitation(inv.id);
       notify('success', res.message || `Invitation resent to ${inv.email}.`);
       await load();
     } catch (err) {
-      notify('error', err.message || 'Could not resend invitation.');
+      const msg = err.message || 'Could not resend invitation.';
+      if (isSmtpErrorMessage(msg)) {
+        setSmtpActionError(msg);
+        try {
+          const latestStatus = await fetchEmailStatus();
+          setEmailStatus(latestStatus);
+        } catch {
+          // Keep existing status state.
+        }
+      } else {
+        notify('error', msg);
+      }
     }
   };
 
@@ -436,21 +520,151 @@ export const InvitationsPanel = ({ onMessage }) => {
     }
   };
 
+  const smtpBanner = resolveSmtpBannerState(emailStatus, connectionTestResult);
+  const smtpPalette =
+    smtpBanner.state === 'configured_verified'
+      ? {
+          wrap: 'bg-emerald-50/90 border-emerald-200 text-emerald-900',
+          iconWrap: 'bg-emerald-100 text-emerald-700',
+          badge: 'success',
+          badgeText: 'Connected',
+          Icon: CheckCircle2
+        }
+      : smtpBanner.state === 'configured'
+      ? {
+          wrap: 'bg-[#EAF4FA] border-sky-200 text-[#142B4A]',
+          iconWrap: 'bg-sky-100 text-[#0F9D9A]',
+          badge: 'primary',
+          badgeText: 'Configured',
+          Icon: Server
+        }
+      : smtpBanner.state === 'connection_failed'
+      ? {
+          wrap: 'bg-rose-50 border-rose-200 text-rose-900',
+          iconWrap: 'bg-rose-100 text-rose-700',
+          badge: 'danger',
+          badgeText: 'Connection Failed',
+          Icon: AlertTriangle
+        }
+      : {
+          wrap: 'bg-amber-50 border-amber-200 text-amber-900',
+          iconWrap: 'bg-amber-100 text-amber-700',
+          badge: 'warning',
+          badgeText: 'Not Configured',
+          Icon: AlertTriangle
+        };
+  const SmtpIcon = smtpPalette.Icon;
+
   return (
     <div className="space-y-5">
-      {emailStatus && !emailStatus.configured && (
-        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2.5">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+      <div
+        data-tour-id="invitations-overview"
+        className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#EAF4FA] text-[#142B4A] flex items-center justify-center shrink-0">
+            <Mail className="w-5 h-5 text-[#0F9D9A]" />
+          </div>
           <div>
-            <p className="font-bold">SMTP Email Delivery Not Configured</p>
-            <p className="mt-0.5">
-              Set <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, and <code>SMTP_FROM_EMAIL</code> environment variables to send real invitation and OTP verification emails.
+            <h2 className="text-sm sm:text-base font-bold text-[#142B4A]">Partner &amp; Employee Email Invitations</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Issue role-locked invitations with 6-digit OTP email verification so new franchise owners, branch managers, and staff onboard securely.
             </p>
           </div>
         </div>
-      )}
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          icon={Compass}
+          onClick={() => setTourReplayKey((prev) => prev + 1)}
+          className="shrink-0"
+        >
+          Start Guided Tour
+        </Button>
+      </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      {/* Single Primary SMTP Status Card (never shows duplicate page-level warnings) */}
+      <div
+        data-tour-id="invitations-smtp-status"
+        className={`p-4 rounded-2xl border text-xs transition-colors ${smtpPalette.wrap}`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${smtpPalette.iconWrap}`}>
+              <SmtpIcon className="w-4 h-4" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-bold text-sm">{smtpBanner.title}</p>
+                <Badge variant={smtpPalette.badge} size="sm">{smtpPalette.badgeText}</Badge>
+                {emailStatus?.host && (
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-white/70 border border-slate-200/70">
+                    {emailStatus.host}:{emailStatus.port || 587}
+                  </span>
+                )}
+                {emailStatus?.fromEmail && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-md bg-white/70 border border-slate-200/70">
+                    From: {emailStatus.fromEmail}
+                  </span>
+                )}
+              </div>
+              <p className="leading-relaxed opacity-90">{smtpBanner.description}</p>
+              {smtpActionError && smtpBanner.state !== 'connection_failed' && (
+                <p className="text-[11px] font-semibold text-rose-700">
+                  Last delivery attempt: {smtpActionError}
+                </p>
+              )}
+              {smtpBanner.missingVariables.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="font-semibold text-[11px]">Missing required variables:</span>
+                  {smtpBanner.missingVariables.map((varName) => (
+                    <code key={varName} className="px-1.5 py-0.5 rounded bg-white/80 border border-amber-300/70 font-mono text-[11px]">
+                      {varName}
+                    </code>
+                  ))}
+                  {smtpBanner.optionalAuthVariables?.length > 0 && (
+                    <span className="text-[11px] opacity-80">
+                      (Plus {smtpBanner.optionalAuthVariables.join(', ')} for authenticated SMTP)
+                    </span>
+                  )}
+                </div>
+              )}
+              {smtpBanner.troubleshooting.length > 0 && (
+                <ul className="list-disc list-inside space-y-0.5 text-[11px] opacity-90 pt-0.5">
+                  {smtpBanner.troubleshooting.map((tip, idx) => (
+                    <li key={idx}>{tip}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={BookOpen}
+              onClick={() => setIsSmtpGuideOpen(true)}
+            >
+              SMTP Setup Guide
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={Wifi}
+              onClick={handleTestSmtpConnection}
+              disabled={testingConnection}
+            >
+              {testingConnection ? 'Testing...' : 'Test SMTP Connection'}
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <div data-tour-id="invitations-stats" className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white p-3.5 rounded-2xl border border-slate-200">
           <span className="text-[11px] text-slate-500">Total Invitations</span>
           <p className="text-xl font-bold text-[#142B4A]">{summary.total}</p>
@@ -473,6 +687,8 @@ export const InvitationsPanel = ({ onMessage }) => {
         <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <select
+              data-tour-id="invitations-status-filter"
+              aria-label="Filter invitations by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               className="px-3 py-2 text-xs bg-[#F5F7FA] border border-slate-200 rounded-xl"
@@ -484,16 +700,32 @@ export const InvitationsPanel = ({ onMessage }) => {
               <option value="EXPIRED">Expired</option>
               <option value="CANCELLED">Cancelled</option>
             </select>
-            <Button variant="secondary" size="sm" icon={RefreshCw} onClick={load} disabled={loading}>
+            <Button
+              data-tour-id="invitations-refresh-btn"
+              variant="secondary"
+              size="sm"
+              icon={RefreshCw}
+              onClick={load}
+              disabled={loading}
+            >
               Refresh
             </Button>
           </div>
-          <Button variant="primary" size="md" icon={Send} onClick={() => setIsInviteModalOpen(true)}>
+          <Button
+            data-tour-id="invitations-send-btn"
+            variant="primary"
+            size="md"
+            icon={Send}
+            onClick={() => {
+              setModalError('');
+              setIsInviteModalOpen(true);
+            }}
+          >
             Send Email Invitation
           </Button>
         </div>
 
-        <div className="overflow-x-auto">
+        <div data-tour-id="invitations-table" className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] border-b border-slate-200">
               <tr>
@@ -581,6 +813,12 @@ export const InvitationsPanel = ({ onMessage }) => {
         }
       >
         <form onSubmit={handleSendInvite} className="space-y-3 text-xs">
+          {modalError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <span>{modalError}</span>
+            </div>
+          )}
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Recipient Email *</label>
             <input
@@ -667,6 +905,83 @@ export const InvitationsPanel = ({ onMessage }) => {
           </div>
         </form>
       </Modal>
+
+      {/* SMTP Setup Guide Modal (placeholders only, zero credentials exposed) */}
+      <Modal
+        isOpen={isSmtpGuideOpen}
+        onClose={() => setIsSmtpGuideOpen(false)}
+        title="SMTP Configuration Guide"
+        subtitle="Configure transactional email delivery using environment variables only."
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setIsSmtpGuideOpen(false)}>Close</Button>
+            <Button variant="primary" icon={Wifi} onClick={handleTestSmtpConnection} disabled={testingConnection}>
+              {testingConnection ? 'Testing...' : 'Test SMTP Connection'}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs text-slate-700">
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-medium">
+            Restart required: Save changes in your server <code>.env</code> file, then restart the FastAPI backend so the updated SMTP variables take effect.
+          </div>
+
+          <div className="space-y-2">
+            <p className="font-bold text-[#142B4A]">Required &amp; Authentication Environment Variables</p>
+            <ul className="space-y-1.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <li><code>SMTP_HOST</code> — Outbound mail server hostname (e.g. <code>smtp.provider.example</code> or <code>127.0.0.1</code> for local dev).</li>
+              <li><code>SMTP_PORT</code> — Mail port: <code>587</code> (STARTTLS), <code>465</code> (SSL), or <code>1025</code> (local dev server).</li>
+              <li><code>SMTP_USERNAME</code> — SMTP account username or API key identifier (stored on server only).</li>
+              <li><code>SMTP_PASSWORD</code> — SMTP password or app password (never hardcoded or sent to the browser).</li>
+              <li><code>SMTP_FROM_EMAIL</code> — Verified sender email address shown on invitation &amp; OTP emails.</li>
+            </ul>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="font-bold text-[#142B4A]">Safe <code>.env</code> Placeholder Template</p>
+            <pre className="p-3 rounded-xl bg-[#142B4A] text-slate-100 font-mono text-[11px] overflow-x-auto">{`SMTP_HOST=smtp.provider.example
+SMTP_PORT=587
+SMTP_USERNAME=your-smtp-username
+SMTP_PASSWORD=replace-with-provider-app-password
+SMTP_FROM_EMAIL=noreply@yourdomain.com
+SMTP_FROM_NAME=TravelSphere Ops
+SMTP_USE_TLS=true`}</pre>
+          </div>
+
+          <p className="text-[11px] text-slate-500">
+            Keep <code>.env.example</code> limited to blank or safe placeholders, never commit <code>.env</code> to Git, and use <strong>Test SMTP Connection</strong> above to confirm live connectivity without sending an email.
+          </p>
+        </div>
+      </Modal>
+
+      {/* Fixed Bottom-Right Tour Launcher (positioned cleanly above TRAVIA bot, non-draggable) */}
+      {!isTourOpen && (
+        <button
+          type="button"
+          data-tour-id="invitations-tour-btn"
+          aria-label="Take Email Invitations Tour"
+          onClick={() => setTourReplayKey((prev) => prev + 1)}
+          className="fixed bottom-28 right-4 sm:right-6 z-[55] flex items-center gap-2 rounded-full bg-[#142B4A] px-4 py-2.5 text-xs font-semibold text-white shadow-lg border border-teal-400/40 hover:bg-[#0F9D9A] transition-colors cursor-pointer select-none"
+        >
+          <Compass className="w-4 h-4 text-teal-300" />
+          <span>Take a Tour</span>
+        </button>
+      )}
+
+      <GuidedTour
+        steps={EMAIL_INVITATIONS_TOUR_STEPS}
+        role={user?.role}
+        userId={user?.id}
+        moduleKey="email_invitations"
+        tabLabels={INVITATIONS_TAB_LABELS}
+        replayKey={tourReplayKey}
+        autoStart={false}
+        prevLabel="Previous"
+        endLabel="End Tour"
+        finishLabel="End Tour"
+        panelClassName="bottom-28 right-4 sm:right-6"
+        onStepChange={(_step, open) => setIsTourOpen(Boolean(open))}
+      />
     </div>
   );
 };

@@ -35,6 +35,7 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
 import {
   fetchAllUsers,
+  fetchUsersDirectory,
   toggleUserActive,
   createStaffAccount,
   adminUpdateUser,
@@ -43,6 +44,11 @@ import {
 } from '../../api/authApi';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
+import {
+  EMPTY_JOB_TITLE_FILTER,
+  deriveJobTitleOptions,
+  filterUserRecords
+} from '../../utils/module1TourSteps';
 import { NetworkSetupPanel } from './NetworkSetupPanel';
 import { RegistrationApprovalsPanel, InvitationsPanel } from './InvitationsAndApprovalsPanel';
 
@@ -57,7 +63,15 @@ export const FranchiseUserManagement = () => {
   const [activeTab, setActiveTab] = useState(validTabs.includes(initialTab) ? initialTab : 'directory');
 
   // Sync tab with URL
+  useEffect(() => {
+    const requested = searchParams.get('tab');
+    if (requested && validTabs.includes(requested) && requested !== activeTab) {
+      setActiveTab(requested);
+    }
+  }, [searchParams, activeTab, validTabs]);
+
   const handleTabChange = (tab) => {
+    setUserActionMsg(null);
     setActiveTab(tab);
     setSearchParams({ tab });
   };
@@ -94,9 +108,12 @@ export const FranchiseUserManagement = () => {
   // USER MANAGEMENT STATE
   // ==========================================
   const [usersList, setUsersList] = useState([]);
+  const [availableJobTitles, setAvailableJobTitles] = useState([]);
+  const [hasEmptyJobTitle, setHasEmptyJobTitle] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('ALL');
+  const [userJobTitleFilter, setUserJobTitleFilter] = useState('ALL');
   const [userStatusFilter, setUserStatusFilter] = useState('ALL');
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
   const [editUserModal, setEditUserModal] = useState(null);
@@ -141,10 +158,17 @@ export const FranchiseUserManagement = () => {
   const loadUsers = async () => {
     setUsersLoading(true);
     try {
-      const data = await fetchAllUsers(userRoleFilter);
-      setUsersList(data);
+      const data = await fetchUsersDirectory({ roleFilter: userRoleFilter });
+      setUsersList(data?.users || []);
+      setAvailableJobTitles(Array.isArray(data?.available_titles) ? data.available_titles : []);
+      setHasEmptyJobTitle(Boolean(data?.has_empty_title));
     } catch (err) {
-      console.error('Failed to load users:', err);
+      try {
+        const fallbackUsers = await fetchAllUsers(userRoleFilter);
+        setUsersList(fallbackUsers || []);
+      } catch (innerErr) {
+        console.error('Failed to load users:', innerErr || err);
+      }
     } finally {
       setUsersLoading(false);
     }
@@ -226,19 +250,13 @@ export const FranchiseUserManagement = () => {
     return matchesSearch && matchesStatus;
   });
 
-  const filteredUsers = usersList.filter((u) => {
-    const q = userSearch.toLowerCase().trim();
-    const matchesSearch = !q ||
-      u.full_name?.toLowerCase().includes(q) ||
-      u.email?.toLowerCase().includes(q) ||
-      u.branch_name?.toLowerCase().includes(q) ||
-      u.role?.toLowerCase().includes(q);
-    const matchesRole = userRoleFilter === 'ALL' || u.role === userRoleFilter;
-    const matchesStatus =
-      userStatusFilter === 'ALL' ||
-      (userStatusFilter === 'ACTIVE' && Boolean(u.is_active)) ||
-      (userStatusFilter === 'INACTIVE' && !u.is_active);
-    return matchesSearch && matchesRole && matchesStatus;
+  const jobTitleOptions = deriveJobTitleOptions(usersList, availableJobTitles, hasEmptyJobTitle);
+
+  const filteredUsers = filterUserRecords(usersList, {
+    search: userSearch,
+    roleFilter: userRoleFilter,
+    titleFilter: userJobTitleFilter,
+    statusFilter: userStatusFilter
   });
 
   const totalBranches = franchises.length;
@@ -523,9 +541,10 @@ export const FranchiseUserManagement = () => {
                 />
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Filter className="w-4 h-4 text-slate-400" />
                 <select
+                  aria-label="Filter by Role"
                   value={userRoleFilter}
                   onChange={(e) => setUserRoleFilter(e.target.value)}
                   className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
@@ -537,6 +556,22 @@ export const FranchiseUserManagement = () => {
                   <option value="Staff">Staff</option>
                 </select>
                 <select
+                  aria-label="Filter by Job Title"
+                  data-tour-id="users-job-title-filter"
+                  value={userJobTitleFilter}
+                  onChange={(e) => setUserJobTitleFilter(e.target.value)}
+                  className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
+                >
+                  <option value="ALL">All Job Titles</option>
+                  {jobTitleOptions.titles.map((title) => (
+                    <option key={title} value={title}>{title}</option>
+                  ))}
+                  {jobTitleOptions.hasEmptyTitle && (
+                    <option value={EMPTY_JOB_TITLE_FILTER}>Unassigned Job Title</option>
+                  )}
+                </select>
+                <select
+                  aria-label="Filter by Account Status"
                   value={userStatusFilter}
                   onChange={(e) => setUserStatusFilter(e.target.value)}
                   className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
@@ -626,6 +661,13 @@ export const FranchiseUserManagement = () => {
                       </td>
                     </tr>
                   ))}
+                  {filteredUsers.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        No users match the selected search and filter criteria.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

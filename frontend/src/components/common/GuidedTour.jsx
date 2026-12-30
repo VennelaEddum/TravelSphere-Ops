@@ -47,7 +47,12 @@ export const GuidedTour = ({
   tabLabels = {},
   onNavigate,
   onStepChange,
-  replayKey = 0
+  replayKey = 0,
+  autoStart = true,
+  prevLabel = 'Back',
+  endLabel = 'Skip Tour',
+  finishLabel = 'Finish',
+  panelClassName = 'bottom-6 right-6'
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
@@ -92,14 +97,14 @@ export const GuidedTour = ({
   }, []);
 
   useEffect(() => {
-    if (!storageKey || !visibleSteps.length) return;
+    if (!autoStart || !storageKey || !visibleSteps.length) return;
     try {
       if (localStorage.getItem(storageKey) === 'true') return;
     } catch {
       // Start the tour when storage is unavailable.
     }
     start();
-  }, [start, storageKey, visibleSteps.length]);
+  }, [autoStart, start, storageKey, visibleSteps.length]);
 
   useEffect(() => {
     if (replayKey > 0) start();
@@ -187,7 +192,7 @@ export const GuidedTour = ({
       aria-modal="false"
       aria-labelledby="guided-tour-title"
       data-tour-id="guided-tour-panel"
-      className="fixed bottom-6 right-6 z-[70] w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-teal-300 border-l-4 border-l-teal-600 bg-white shadow-2xl"
+      className={`fixed ${panelClassName} z-[70] w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-teal-300 border-l-4 border-l-teal-600 bg-white shadow-2xl`}
     >
       <div className="h-1.5 bg-teal-100">
         <div
@@ -214,7 +219,7 @@ export const GuidedTour = ({
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
           <Button type="button" variant="ghost" size="sm" onClick={() => close()}>
-            Skip Tour
+            {endLabel}
           </Button>
           <div className="flex items-center gap-2">
             <Button
@@ -224,10 +229,10 @@ export const GuidedTour = ({
               disabled={stepIndex === 0}
               onClick={() => setStepIndex((index) => Math.max(0, index - 1))}
             >
-              <ChevronLeft className="mr-1 h-4 w-4" />Back
+              <ChevronLeft className="mr-1 h-4 w-4" />{prevLabel}
             </Button>
             {stepIndex === visibleSteps.length - 1 ? (
-              <Button type="button" size="sm" onClick={() => close()}>Finish</Button>
+              <Button type="button" size="sm" onClick={() => close()}>{finishLabel}</Button>
             ) : (
               <Button
                 type="button"

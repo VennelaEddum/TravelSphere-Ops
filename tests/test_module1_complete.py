@@ -13,8 +13,10 @@ Comprehensive Module 1 Tests:
 import email as email_pkg
 import os
 import re
+import socket
 import sqlite3
 import tempfile
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from email import policy
@@ -483,3 +485,206 @@ def test_sqlite_backup_and_restore_verified_on_temp_dbs():
         Path(b_info["checksum_file"]).write_text("0" * 64 + "  backup.db\n", encoding="utf-8")
         with pytest.raises(RuntimeError):
             restore_backup(bak_db, restored_db, create_pre_snapshot=False)
+
+
+# ------------------------------------------------------------------ SMTP Status & Connection Testing
+def _run_mock_smtp_server(auth_fail=False):
+    """Lightweight single-session local TCP SMTP server for testing handshake without sending emails."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+    received_cmds = []
+    stop_event = threading.Event()
+
+    def _serve():
+        srv.settimeout(0.5)
+        while not stop_event.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.sendall(b"220 mock-smtp.local ESMTP ready\r\n")
+                buf = b""
+                while True:
+                    chunk = conn.recv(1024)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\r\n" in buf:
+                        line, buf = buf.split(b"\r\n", 1)
+                        cmd = line.decode("utf-8", errors="ignore")
+                        received_cmds.append(cmd)
+                        upper = cmd.upper()
+                        if upper.startswith("EHLO") or upper.startswith("HELO"):
+                            conn.sendall(b"250-mock-smtp.local\r\n250 AUTH PLAIN LOGIN\r\n")
+                        elif upper.startswith("AUTH "):
+                            if auth_fail:
+                                conn.sendall(b"535 5.7.8 Authentication credentials invalid\r\n")
+                            else:
+                                conn.sendall(b"235 2.7.0 Authentication successful\r\n")
+                        elif upper.startswith("NOOP"):
+                            conn.sendall(b"250 OK\r\n")
+                        elif upper.startswith("QUIT"):
+                            conn.sendall(b"221 Bye\r\n")
+                            break
+                        else:
+                            conn.sendall(b"250 OK\r\n")
+
+    t = threading.Thread(target=_serve, daemon=True)
+    t.start()
+    return srv, port, received_cmds, stop_event, t
+
+
+def test_smtp_status_and_connection_test_rbac_and_states(client, tokens, monkeypatch):
+    # 1. Non-Super Admin roles are blocked from email status & connection test
+    for role in ("Franchise Owner", "Branch Manager", "Staff"):
+        assert client.get(API + "/admin/email-status", headers=auth(tokens[role])).status_code == 403
+        assert client.post(API + "/admin/email-test-connection", headers=auth(tokens[role])).status_code == 403
+
+    sa = auth(tokens["Super Admin"])
+
+    # 2. Not configured state reports missing variables honestly
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    monkeypatch.delenv("SMTP_FROM_EMAIL", raising=False)
+    status_res = client.get(API + "/admin/email-status", headers=sa)
+    assert status_res.status_code == 200
+    status_body = status_res.json()
+    assert status_body["configured"] is False
+    assert status_body["status"] == "not_configured"
+    assert "SMTP_HOST" in status_body["missingVariables"]
+    assert "SMTP_FROM_EMAIL" in status_body["missingVariables"]
+    assert "restart" in status_body["restartNotice"].lower()
+
+    not_cfg_test = client.post(API + "/admin/email-test-connection", headers=sa)
+    assert not_cfg_test.status_code == 200
+    assert not_cfg_test.json()["connected"] is False
+    assert not_cfg_test.json()["status"] == "not_configured"
+
+    # 3. Live handshake test against mock TCP SMTP server without sending any email or leaking password
+    srv, port, cmds, stop_ev, thread = _run_mock_smtp_server(auth_fail=False)
+    try:
+        secret_pw = "super-secret-smtp-pass-999"
+        monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+        monkeypatch.setenv("SMTP_PORT", str(port))
+        monkeypatch.setenv("SMTP_FROM_EMAIL", "noreply@travelsphere.test")
+        monkeypatch.setenv("SMTP_USERNAME", "smtp-user")
+        monkeypatch.setenv("SMTP_PASSWORD", secret_pw)
+        monkeypatch.setenv("SMTP_USE_TLS", "false")
+
+        cfg_res = client.get(API + "/admin/email-status", headers=sa)
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["configured"] is True
+        assert cfg_res.json()["status"] == "configured"
+        assert secret_pw not in cfg_res.text
+
+        live_res = client.post(API + "/admin/email-test-connection", headers=sa)
+        assert live_res.status_code == 200
+        live_body = live_res.json()
+        assert live_body["connected"] is True
+        assert live_body["status"] == "configured"
+        assert secret_pw not in live_res.text
+        assert not any(c.upper().startswith(("MAIL FROM", "RCPT TO", "DATA")) for c in cmds)
+    finally:
+        stop_ev.set()
+        srv.close()
+        thread.join(timeout=2)
+
+    # 4. Failed SMTP authentication returns connection_failed without exposing password
+    srv2, port2, _cmds2, stop_ev2, thread2 = _run_mock_smtp_server(auth_fail=True)
+    try:
+        secret_bad_pw = "wrong-secret-pw-123"
+        monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+        monkeypatch.setenv("SMTP_PORT", str(port2))
+        monkeypatch.setenv("SMTP_FROM_EMAIL", "noreply@travelsphere.test")
+        monkeypatch.setenv("SMTP_USERNAME", "smtp-user")
+        monkeypatch.setenv("SMTP_PASSWORD", secret_bad_pw)
+        monkeypatch.setenv("SMTP_USE_TLS", "false")
+
+        fail_auth_res = client.post(API + "/admin/email-test-connection", headers=sa)
+        assert fail_auth_res.status_code == 200
+        fail_body = fail_auth_res.json()
+        assert fail_body["connected"] is False
+        assert fail_body["status"] == "connection_failed"
+        assert fail_body["errorCategory"] == "AUTH_FAILED"
+        assert secret_bad_pw not in fail_auth_res.text
+        assert len(fail_body["troubleshooting"]) > 0
+    finally:
+        stop_ev2.set()
+        srv2.close()
+        thread2.join(timeout=2)
+
+    # 5. Closed port returns connection_failed
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    dead_port = sock.getsockname()[1]
+    sock.close()
+    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+    monkeypatch.setenv("SMTP_PORT", str(dead_port))
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "noreply@travelsphere.test")
+    monkeypatch.delenv("SMTP_USERNAME", raising=False)
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    conn_fail = client.post(API + "/admin/email-test-connection", headers=sa)
+    assert conn_fail.status_code == 200
+    assert conn_fail.json()["connected"] is False
+    assert conn_fail.json()["status"] == "connection_failed"
+    assert conn_fail.json()["errorCategory"] == "CONNECTION_ERROR"
+
+
+# ------------------------------------------------------------------ Dynamic User Job Title Filter
+def test_dynamic_job_title_filter_and_combined_rbac(client, tokens):
+    sa = auth(tokens["Super Admin"])
+    owner = auth(tokens["Franchise Owner"])
+
+    # Baseline dynamic job titles come from real DB rows
+    base_res = client.get(API + "/admin/users", headers=sa)
+    assert base_res.status_code == 200
+    base_data = base_res.json()
+    assert len(base_data["available_titles"]) >= 1
+
+    # Provision a new user with a unique custom title
+    new_title = f"Visa Concierge {_uniq('jt')}"
+    create_res = client.post(
+        API + "/admin/users/create-staff",
+        headers=sa,
+        json={
+            "fullName": "Custom Title Staff",
+            "email": f"{_uniq('staffjt')}@travelsphere.test",
+            "phone": "+91 98200 11223",
+            "branchId": 1,
+            "title": new_title,
+        },
+    )
+    assert create_res.status_code in (200, 201), create_res.text
+
+    # Dynamically reflects the newly added job title
+    refreshed = client.get(API + "/admin/users", headers=sa)
+    assert refreshed.status_code == 200
+    ref_data = refreshed.json()
+    assert new_title in ref_data["available_titles"]
+
+    # Combined filters: role_filter + title_filter + status_filter + search
+    combined = client.get(
+        API + "/admin/users",
+        params={
+            "role_filter": "Staff",
+            "title_filter": new_title,
+            "status_filter": "ACTIVE",
+            "search": "Custom Title",
+        },
+        headers=sa,
+    )
+    assert combined.status_code == 200
+    c_data = combined.json()
+    assert len(c_data["users"]) == 1
+    assert c_data["users"][0]["title"] == new_title
+    assert new_title in c_data["available_titles"]
+
+    # Franchise Owner receives only their franchise-scoped users & titles
+    owner_res = client.get(API + "/admin/users", headers=owner)
+    assert owner_res.status_code == 200
+    owner_users = owner_res.json()["users"]
+    assert all(u["role"] != "Super Admin" for u in owner_users)

@@ -664,6 +664,26 @@ export const fetchAllUsers = async (roleFilter = 'ALL') => {
 };
 
 /**
+ * Fetch users directory with dynamic job title metadata and multi-filter support
+ */
+export const fetchUsersDirectory = async ({
+  roleFilter = 'ALL',
+  titleFilter = 'ALL',
+  statusFilter = 'ALL',
+  search = ''
+} = {}) => {
+  const params = {
+    role_filter: roleFilter || 'ALL',
+    title_filter: titleFilter || 'ALL',
+    status_filter: statusFilter || 'ALL'
+  };
+  if (search && search.trim()) {
+    params.search = search.trim();
+  }
+  return wrap(() => api.get('/admin/users', { params }), 'Unable to reach the users service.');
+};
+
+/**
  * Toggle user account status (activate/deactivate)
  */
 export const toggleUserActive = async (userId) => {
@@ -810,6 +830,9 @@ export const adminUpdateUser = (userId, payload) =>
 
 export const fetchEmailStatus = () =>
   wrap(() => api.get('/admin/email-status'), 'Could not check email delivery configuration.');
+
+export const testEmailConnection = () =>
+  wrap(() => api.post('/admin/email-test-connection'), 'Could not test SMTP connection.');
 
 export const fetchInvitations = (status = 'ALL', search = '') =>
   wrap(() => api.get('/admin/invitations', { params: { status, search: search || undefined } }), 'Could not load invitations.');

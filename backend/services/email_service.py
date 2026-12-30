@@ -59,14 +59,119 @@ def is_smtp_configured() -> bool:
 def get_smtp_public_status() -> dict:
     """Safe, non-secret summary of email delivery configuration."""
     cfg = get_smtp_config()
+    raw_port = (os.getenv("SMTP_PORT") or "").strip()
+    missing_required = []
+    if not cfg["host"]:
+        missing_required.append("SMTP_HOST")
+    if not raw_port and not cfg["host"]:
+        missing_required.append("SMTP_PORT")
+    if not cfg["from_email"]:
+        missing_required.append("SMTP_FROM_EMAIL")
+
+    missing_auth = []
+    if not cfg["username"]:
+        missing_auth.append("SMTP_USERNAME")
+    if not cfg["password"]:
+        missing_auth.append("SMTP_PASSWORD")
+
     configured = bool(cfg["host"] and cfg["from_email"])
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env_file_present = os.path.isfile(os.path.join(base_dir, ".env"))
+
     return {
         "configured": configured,
+        "status": "configured" if configured else "not_configured",
         "host": cfg["host"] or None,
         "port": cfg["port"] if configured else None,
         "fromEmail": cfg["from_email"] or None,
         "fromName": cfg["from_name"],
         "tlsEnabled": cfg["use_tls"],
+        "sslEnabled": cfg["use_ssl"],
+        "authConfigured": bool(cfg["username"] and cfg["password"]),
+        "missingVariables": missing_required,
+        "optionalAuthVariables": missing_auth,
+        "envFilePresent": env_file_present,
+        "message": (
+            "SMTP environment variables are configured. Run 'Test SMTP Connection' to verify live mail server reachability."
+            if configured
+            else "Email delivery service is not configured. Actual invitation and OTP emails cannot be delivered until required SMTP variables are set."
+        ),
+        "restartNotice": "Restart the FastAPI backend after updating .env or environment variables.",
+    }
+
+
+def test_smtp_connection() -> dict:
+    """
+    Verify live connectivity (and authentication if credentials are set) against the
+    configured SMTP server WITHOUT sending any email. Never exposes secrets.
+    """
+    cfg = get_smtp_config()
+    public = get_smtp_public_status()
+    if not public["configured"]:
+        return {
+            **public,
+            "connected": False,
+            "status": "not_configured",
+            "troubleshooting": [
+                "Create or update the .env file in the project root using .env.example as a template.",
+                f"Set required variables: {', '.join(public['missingVariables'] or ['SMTP_HOST', 'SMTP_PORT', 'SMTP_FROM_EMAIL'])}.",
+                "For external providers (port 587/465), also set SMTP_USERNAME and SMTP_PASSWORD.",
+                public["restartNotice"],
+            ],
+        }
+
+    try:
+        if cfg["use_ssl"]:
+            with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=cfg["timeout"]) as server:
+                server.ehlo()
+                if cfg["username"] and cfg["password"]:
+                    server.login(cfg["username"], cfg["password"])
+                code, _ = server.noop()
+        else:
+            with smtplib.SMTP(cfg["host"], cfg["port"], timeout=cfg["timeout"]) as server:
+                server.ehlo()
+                if cfg["use_tls"] and server.has_extn("STARTTLS"):
+                    server.starttls()
+                    server.ehlo()
+                if cfg["username"] and cfg["password"]:
+                    server.login(cfg["username"], cfg["password"])
+                code, _ = server.noop()
+        if int(code) >= 400:
+            raise EmailDeliveryError("SMTP server rejected health check.")
+    except smtplib.SMTPAuthenticationError:
+        return {
+            **public,
+            "connected": False,
+            "status": "connection_failed",
+            "errorCategory": "AUTH_FAILED",
+            "message": "SMTP connection reached the server, but authentication failed. Verify SMTP_USERNAME and SMTP_PASSWORD.",
+            "troubleshooting": [
+                "Verify SMTP_USERNAME and SMTP_PASSWORD (or provider app password / API key).",
+                "Ensure the sender account permits SMTP AUTH and matches SMTP_FROM_EMAIL.",
+                public["restartNotice"],
+            ],
+        }
+    except (smtplib.SMTPException, OSError, TimeoutError):
+        return {
+            **public,
+            "connected": False,
+            "status": "connection_failed",
+            "errorCategory": "CONNECTION_ERROR",
+            "message": f"Failed to establish an SMTP connection to {cfg['host']}:{cfg['port']}.",
+            "troubleshooting": [
+                "Confirm SMTP_HOST and SMTP_PORT are reachable from this server (e.g. 587 STARTTLS, 465 SSL, or 1025 local dev).",
+                "Check firewall / outbound port rules and verify SMTP_USE_TLS matches the server port.",
+                "If testing locally, ensure python scripts/dev_smtp_server.py is running.",
+                public["restartNotice"],
+            ],
+        }
+
+    return {
+        **public,
+        "connected": True,
+        "status": "configured",
+        "message": f"SMTP connection verified with {cfg['host']}:{cfg['port']} (no test email was sent).",
+        "troubleshooting": [],
     }
 
 
