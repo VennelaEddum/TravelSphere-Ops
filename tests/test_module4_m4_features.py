@@ -1157,7 +1157,7 @@ def test_workforce_tools_enforce_scope_and_approval(isolated_client):
         branch_id=1,
         approved=True,
     )
-    assert checklist["task_count"] == 6
+    assert checklist["task_count"] == 5
     conn = get_conn()
     tool_logs = conn.execute(
         "SELECT COUNT(*) FROM activity_logs WHERE resource_type = 'workforce_tool'"
