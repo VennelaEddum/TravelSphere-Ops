@@ -54,18 +54,30 @@ const AssistantMarkdown = ({ text }) => {
   return <div className="max-w-prose break-words leading-relaxed [overflow-wrap:anywhere]">{blocks}</div>;
 };
 
+const formatChatTimestamp = (value) => {
+  if (!value) return '';
+  const normalized = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime())
+    ? value
+    : parsed.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+};
+
 export const AIAssistant = () => {
   const { user, role, selectedBranch } = useAuth();
-  const [messages, setMessages] = useState([
-    {
-      id: 'welcome',
-      sender: 'assistant',
-      text: `Hello ${user?.name || 'there'}! I am your **TRAVIA AI Operations Assistant**.\n\nI am scoped to your **${role || 'Staff'}** role and live SQLite operational records. How can I assist you with your operations today?`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    }
-  ]);
+  const createWelcomeMessage = (id = 'welcome') => ({
+    id,
+    sender: 'assistant',
+    text: `Hello ${user?.name || 'there'}! I am your **TRAVIA AI Operations Assistant**.\n\nI am scoped to your **${role || 'Staff'}** role and live SQLite operational records. How can I assist you with your operations today?`,
+    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  });
+  const [messages, setMessages] = useState(() => [createWelcomeMessage()]);
 
   const [inputQuery, setInputQuery] = useState('');
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [historyDate, setHistoryDate] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
   const [loading, setLoading] = useState(false);
   const [approvalStatus, setApprovalStatus] = useState({});
   const [approvalErrors, setApprovalErrors] = useState({});
@@ -80,6 +92,47 @@ export const AIAssistant = () => {
   useEffect(() => {
     scrollToBottom();
   }, [messages, loading]);
+
+  useEffect(() => {
+    let active = true;
+    const timeout = window.setTimeout(async () => {
+      setHistoryLoading(true);
+      try {
+        const { data } = await api.get('/nexus/history', {
+          params: {
+            date: historyDate || undefined,
+            q: historyQuery.trim() || undefined
+          }
+        });
+        if (!active) return;
+        if (!Array.isArray(data)) throw new Error('Unexpected chat history response.');
+        const storedMessages = data.map((message, index) => ({
+          id: message.id ?? `${message.created_at}-${index}`,
+          sender: message.sender,
+          text: message.text,
+          dataScope: message.source || null,
+          timestamp: formatChatTimestamp(message.created_at)
+        }));
+        setMessages(
+          storedMessages.length
+            ? storedMessages
+            : historyDate || historyQuery.trim()
+              ? []
+              : [createWelcomeMessage()]
+        );
+        setHistoryError('');
+      } catch {
+        if (active) setHistoryError('Could not load saved chat history.');
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    }, historyQuery ? 250 : 0);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [historyDate, historyQuery, role, user?.name]);
 
   // Role-specific sample prompts
   const getRoleSuggestions = () => {
@@ -244,8 +297,46 @@ export const AIAssistant = () => {
           </div>
         </div>
 
+        {/* Saved history filters */}
+        <div className="px-4 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={historyQuery}
+            onChange={(e) => setHistoryQuery(e.target.value)}
+            placeholder="Search chat history..."
+            aria-label="Search chat history"
+            className="min-w-[12rem] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F9D9A]"
+          />
+          <input
+            type="date"
+            value={historyDate}
+            onChange={(e) => setHistoryDate(e.target.value)}
+            aria-label="Filter chat history by date"
+            className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0F9D9A]"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryQuery('');
+              setHistoryDate('');
+            }}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+          >
+            Clear
+          </button>
+        </div>
+
         {/* Message List */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-[#F5F7FA]">
+          {historyError && (
+            <p role="alert" className="text-center text-xs text-rose-600">{historyError}</p>
+          )}
+          {historyLoading && (
+            <p className="text-center text-xs text-slate-400">Loading saved history...</p>
+          )}
+          {!historyLoading && !historyError && messages.length === 0 && (
+            <p className="text-center text-xs text-slate-400">No matching saved messages.</p>
+          )}
           {messages.map((m) => (
             <div
               key={m.id}

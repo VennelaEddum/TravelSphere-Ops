@@ -77,8 +77,12 @@ def evaluate(authorization: Optional[str] = Header(None)):
     return run(authorization, nexus.security_eval)
 
 @router.get("/history")
-def history(authorization: Optional[str] = Header(None)):
-    return run(authorization, nexus.history)
+def history(
+    date: Optional[str] = None,
+    q: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+):
+    return run(authorization, nexus.history, date, q)
 
 @router.delete("/history")
 def clear(authorization: Optional[str] = Header(None)):

@@ -2119,20 +2119,26 @@ def chat(
     return result if include_metadata else result[:3]
 
 
-def history(u):
+def history(u, date=None, q=None):
+    conditions = ["user_id=?"]
+    params = [u.get("userId")]
+
+    if date:
+        conditions.append("DATE(created_at) = ?")
+        params.append(date)
+    if q:
+        conditions.append("LOWER(text) LIKE ? ESCAPE '!'")
+        escaped_query = q.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        params.append(f"%{escaped_query}%")
+
     return _q(
-        """
-        SELECT sender,text,source
-        FROM (
-            SELECT *
-            FROM ai_chats
-            WHERE user_id=?
-            ORDER BY id DESC
-            LIMIT 50
-        )
-        ORDER BY id
+        f"""
+        SELECT id,sender,text,source,created_at
+        FROM ai_chats
+        WHERE {" AND ".join(conditions)}
+        ORDER BY created_at,id
         """,
-        (u.get("userId"),),
+        tuple(params),
     )
 
 

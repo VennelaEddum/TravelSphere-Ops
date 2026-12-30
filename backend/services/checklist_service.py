@@ -18,15 +18,14 @@ CHECKLIST_TEMPLATES: Dict[str, Dict[str, Any]] = {
             "Confirm shift schedule, attendance, and leave procedures",
         ],
     },
-    "monthly_branch_audit": {
-        "name": "Monthly Branch Compliance Audit (Internal SOP Check)",
+    "weekly_shift_handover": {
+        "name": "Weekly Desk & Shift Handover",
         "tasks": [
-            "Review booking documentation completeness",
-            "Check customer communication and follow-up records",
-            "Review supplier confirmation and invoice records",
-            "Check attendance and shift coverage records",
-            "Review task completion and escalation records",
-            "Record corrective actions for internal SOP gaps",
+            "Review unresolved bookings, payment follow-ups, and customer commitments",
+            "Confirm pending supplier, transport, and accommodation bookings",
+            "Handover customer arrivals, special requests, and active incidents",
+            "Review open tasks, owners, due times, and escalations for the next shift",
+            "Share desk coverage changes and urgent contacts with the incoming team",
         ],
     },
     "peak_season_readiness": {
@@ -61,6 +60,7 @@ def launch_checklist(
     franchise_id: int,
     created_by: int,
     assignee_id: Optional[int] = None,
+    custom_tasks: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     template = CHECKLIST_TEMPLATES.get(template_key)
     if not template:
@@ -79,6 +79,21 @@ def launch_checklist(
         ):
             raise HTTPException(status_code=403, detail="Checklist assignee must be active staff in this branch.")
 
+    active_run = conn.execute(
+        """
+        SELECT 1 FROM checklist_runs
+        WHERE branch_id = ? AND template_key = ? AND status = 'In Progress'
+        LIMIT 1
+        """,
+        (branch_id, template_key),
+    ).fetchone()
+    if active_run:
+        raise HTTPException(
+            status_code=409,
+            detail="An active run of this checklist already exists for this branch.",
+        )
+
+    tasks = template["tasks"] if custom_tasks is None else custom_tasks
     cursor = conn.execute(
         """
         INSERT INTO checklist_runs
@@ -90,7 +105,7 @@ def launch_checklist(
     run_id = int(cursor.lastrowid)
     due_date = (date.today() + timedelta(days=14)).isoformat()
     task_ids = []
-    for index, title in enumerate(template["tasks"], start=1):
+    for index, title in enumerate(tasks, start=1):
         task_ids.append(
             insert_task_record(
                 conn,

@@ -359,6 +359,7 @@ export const WorkforceTasks = () => {
   const [checklistTemplates, setChecklistTemplates] = useState([]);
   const [checklistRuns, setChecklistRuns] = useState([]);
   const [checklistTemplateKey, setChecklistTemplateKey] = useState('new_staff_onboarding');
+  const [checklistTaskTitles, setChecklistTaskTitles] = useState([]);
   const [checklistBranchId, setChecklistBranchId] = useState(
     isBranchManager && user?.branchId != null ? String(user.branchId) : ''
   );
@@ -726,6 +727,13 @@ export const WorkforceTasks = () => {
   useEffect(() => {
     if (activeTab === 'checklists' && !isStaff) loadChecklistData();
   }, [activeTab, isStaff, loadChecklistData]);
+
+  useEffect(() => {
+    const selectedTemplate = checklistTemplates.find(
+      (template) => template.template_key === checklistTemplateKey
+    );
+    setChecklistTaskTitles(selectedTemplate ? [...selectedTemplate.tasks] : []);
+  }, [checklistTemplateKey, checklistTemplates]);
 
   useEffect(() => {
     if (activeTab === 'attendance') {
@@ -1687,11 +1695,17 @@ export const WorkforceTasks = () => {
       setChecklistError('Choose an authorized branch for this checklist.');
       return;
     }
+    const customTasks = checklistTaskTitles.map((title) => title.trim()).filter(Boolean);
+    if (!customTasks.length) {
+      setChecklistError('Add at least one checklist task before launching.');
+      return;
+    }
     setChecklistLoading(true);
     try {
       await api.post('/workforce/checklists/launch', {
         template_key: checklistTemplateKey,
-        branch_id: Number(branchId)
+        branch_id: Number(branchId),
+        custom_tasks: customTasks
       });
       setChecklistNotice('Checklist launched as tracked tasks on the Task Board.');
       await Promise.all([loadChecklistData(), loadTasks()]);
@@ -3083,7 +3097,7 @@ export const WorkforceTasks = () => {
             <div>
               <h2 className="text-lg font-bold text-slate-900">Checklists</h2>
               <p className="mt-1 text-xs text-slate-500">
-                Launch tracked branch tasks. Monthly audit is an internal SOP check, not a legal certification.
+                Customize operational workforce tasks before launching a tracked branch checklist.
               </p>
             </div>
             <Badge variant="primary" size="sm">Live checklist runs</Badge>
@@ -3130,8 +3144,39 @@ export const WorkforceTasks = () => {
                 </select>
               </label>
             )}
+            <fieldset className="space-y-2 sm:col-span-3">
+              <legend className="text-[11px] font-semibold text-slate-600">Checklist tasks</legend>
+              {checklistTaskTitles.map((title, index) => (
+                <div key={index} className="flex gap-2">
+                  <input
+                    aria-label={`Checklist task ${index + 1}`}
+                    value={title}
+                    onChange={(event) => setChecklistTaskTitles((tasks) => tasks.map(
+                      (task, taskIndex) => taskIndex === index ? event.target.value : task
+                    ))}
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setChecklistTaskTitles((tasks) => tasks.filter((_, taskIndex) => taskIndex !== index))}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ))}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setChecklistTaskTitles((tasks) => [...tasks, ''])}
+              >
+                Add Task
+              </Button>
+            </fieldset>
             <div className="flex items-end">
-              <Button type="submit" size="sm" loading={checklistLoading} disabled={!checklistTemplates.length}>
+              <Button type="submit" size="sm" loading={checklistLoading} disabled={!checklistTemplates.length || !checklistTaskTitles.some((title) => title.trim())}>
                 Launch Checklist
               </Button>
             </div>

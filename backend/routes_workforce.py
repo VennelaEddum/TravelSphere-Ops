@@ -337,6 +337,7 @@ class ChecklistLaunchRequest(BaseModel):
     template_key: str = Field(min_length=1, max_length=80)
     branch_id: int = Field(ge=1)
     assignee_id: Optional[int] = Field(default=None, ge=1)
+    custom_tasks: Optional[List[str]] = None
     approved: bool = True
 
 
@@ -2046,6 +2047,7 @@ def launch_workforce_checklist(
             franchise_id=branch["franchise_id"],
             created_by=user.get("userId"),
             assignee_id=payload.assignee_id,
+            custom_tasks=payload.custom_tasks,
         )
         conn.commit()
         notify_checklist_assignee(run)

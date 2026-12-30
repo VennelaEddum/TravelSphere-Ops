@@ -69,6 +69,7 @@ export const AuditCompliance = () => {
 
   // Detail and edit modal state
   const [selectedAudit, setSelectedAudit] = useState(null);
+  const [reviewNote, setReviewNote] = useState('');
   const [detailType, setDetailType] = useState('audit');
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -85,6 +86,8 @@ export const AuditCompliance = () => {
     score: 95,
     severity: 'Low',
     findings: '',
+    criteria: '',
+    evidenceNotes: '',
     correctiveAction: 'Regular monitoring standard.'
   });
 
@@ -178,8 +181,32 @@ export const AuditCompliance = () => {
 
   const handleOpenDetail = (item, type) => {
     setSelectedAudit(item);
+    setReviewNote('');
     setDetailType(type);
     setIsDetailModalOpen(true);
+  };
+
+  const handleAddReviewNote = (event) => {
+    event.preventDefault();
+    const note = reviewNote.trim();
+    if (!selectedAudit || !note) return;
+    const existingHistory = selectedAudit.reviewHistory || selectedAudit.review_history;
+    const updatedAudit = {
+      ...selectedAudit,
+      reviewHistory: [
+        ...(Array.isArray(existingHistory)
+          ? existingHistory
+          : existingHistory
+          ? [existingHistory]
+          : []),
+        { timestamp: new Date().toLocaleString(), note }
+      ]
+    };
+    setAudits((items) => items.map((audit) => (
+      audit.id === updatedAudit.id ? updatedAudit : audit
+    )));
+    setSelectedAudit(updatedAudit);
+    setReviewNote('');
   };
 
   const handleEditSop = (item) => {
@@ -213,9 +240,13 @@ export const AuditCompliance = () => {
       auditDate: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
       category: newAudit.category,
       score: Number(newAudit.score),
-      status: Number(newAudit.score) >= 80 ? 'Compliant' : 'Non-Compliant',
+      status: newAudit.severity === 'Critical' || Number(newAudit.score) < 80
+        ? 'Non-Compliant'
+        : 'Compliant',
       severity: newAudit.severity,
       findings: newAudit.findings || 'Standard audit inspection conducted with satisfactory baseline adherence.',
+      criteria: newAudit.criteria,
+      evidenceNotes: newAudit.evidenceNotes,
       correctiveAction: newAudit.correctiveAction
     };
 
@@ -228,6 +259,8 @@ export const AuditCompliance = () => {
       score: 95,
       severity: 'Low',
       findings: '',
+      criteria: '',
+      evidenceNotes: '',
       correctiveAction: 'Regular monitoring standard.'
     });
   };
@@ -757,6 +790,18 @@ export const AuditCompliance = () => {
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 leading-relaxed text-xs">
                 {formatReviewHistory(selectedAudit.reviewHistory || selectedAudit.review_history)}
               </div>
+              <form onSubmit={handleAddReviewNote} className="flex gap-2">
+                <input
+                  value={reviewNote}
+                  onChange={(event) => setReviewNote(event.target.value)}
+                  aria-label="Add review note"
+                  placeholder="Add a review note..."
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+                <Button type="submit" size="sm" disabled={!reviewNote.trim()}>
+                  Add Review Note
+                </Button>
+              </form>
             </div>
 
             {/* Corrective Action Required */}
@@ -887,6 +932,29 @@ export const AuditCompliance = () => {
                 <option value="Critical">Critical</option>
               </select>
             </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Critical severity automatically marks the audit Non-Compliant regardless of score.
+          </p>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Compliance Criteria</label>
+            <textarea
+              rows={3}
+              value={newAudit.criteria}
+              onChange={(e) => setNewAudit({ ...newAudit, criteria: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Evidence Notes</label>
+            <textarea
+              rows={3}
+              value={newAudit.evidenceNotes}
+              onChange={(e) => setNewAudit({ ...newAudit, evidenceNotes: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
           </div>
 
           <div>
