@@ -60,7 +60,7 @@ export const AIAssistant = () => {
     {
       id: 'welcome',
       sender: 'assistant',
-      text: `Hello ${user?.name || 'there'}! I am your **TravelSphere AI Operations Assistant**.\n\nI am scoped to your **${role || 'Staff'}** role and live SQLite operational records. How can I assist you with your operations today?`,
+      text: `Hello ${user?.name || 'there'}! I am your **TRAVIA AI Operations Assistant**.\n\nI am scoped to your **${role || 'Staff'}** role and live SQLite operational records. How can I assist you with your operations today?`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -230,7 +230,7 @@ export const AIAssistant = () => {
             </div>
             <div>
               <h2 className="text-sm font-bold text-[#142B4A] flex items-center gap-2">
-                TravelSphere AI Assistant
+                TRAVIA
                 <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
               </h2>
               <p className="text-[11px] text-slate-500">
@@ -356,7 +356,7 @@ export const AIAssistant = () => {
               type="text"
               value={inputQuery}
               onChange={(e) => setInputQuery(e.target.value)}
-              placeholder={`Ask TravelSphere Assistant as ${role}...`}
+              placeholder={`Ask TRAVIA as ${role}...`}
               className="flex-1 text-xs border border-slate-300 rounded-xl px-4 py-2.5 bg-[#F5F7FA] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F9D9A] text-slate-800 transition-all"
             />
             <button
