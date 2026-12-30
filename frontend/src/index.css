@@ -192,7 +192,7 @@
   margin-bottom: 8px;
 }
 @media print {
-  body * {
+  body:has(#itinerary-print) * {
     visibility: hidden !important;
   }
 
