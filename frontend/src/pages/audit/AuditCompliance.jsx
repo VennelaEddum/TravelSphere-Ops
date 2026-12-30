@@ -14,7 +14,8 @@ import {
   AlertOctagon,
   Award,
   Building2,
-  ClipboardList
+  ClipboardList,
+  Printer
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -27,6 +28,7 @@ import {
   COMPLIANCE_CHECKLIST,
   INITIAL_AUDITS
 } from '../../mock/auditData';
+import { printPdfReport } from '../../utils/pdfReport';
 
 const formatReviewHistory = (history) => {
   if (!history) return 'No review history recorded.';
@@ -118,6 +120,62 @@ export const AuditCompliance = () => {
     return matchesSearch && matchesStatus && matchesBranch;
   });
 
+  const handlePrintReport = () => {
+    const isAuditView = activeTab === 'audits';
+    const rows = isAuditView ? filteredAudits : filteredSops;
+    const reportFilters = `Scope: ${userBranch} · Status: ${statusFilter} · Branch: ${branchFilter} · Search: ${searchQuery.trim() || 'None'}${isAuditView ? ` · Severity: ${severityFilter}` : ''}`;
+    const statusCounts = [...new Set(rows.map((row) => row.status).filter(Boolean))].map((status) => ({
+      label: status,
+      value: rows.filter((row) => row.status === status).length
+    }));
+
+    printPdfReport({
+      title: isAuditView ? 'Branch Inspection Logs' : 'Standard Operating Procedures (SOP Checklist)',
+      subtitle: reportFilters,
+      kpis: [
+        { label: isAuditView ? 'Audits Shown' : 'SOP Items Shown', value: rows.length },
+        { label: 'Scope / Filters', value: reportFilters },
+        ...statusCounts,
+        ...(isAuditView
+          ? [{ label: 'Critical Findings', value: filteredAudits.filter((audit) => audit.severity === 'Critical').length }]
+          : [{ label: 'Mandatory Items', value: filteredSops.filter((item) => item.mandatory).length }])
+      ],
+      columns: isAuditView
+        ? [
+            { label: 'Audit ID', key: 'id', width: '10%' },
+            { label: 'Branch', key: 'branch', width: '12%' },
+            {
+              label: 'Auditor & Date',
+              width: '14%',
+              render: (row) => [row.auditor, row.auditDate].filter(Boolean).join(' · ')
+            },
+            { label: 'Category', key: 'category', width: '12%' },
+            {
+              label: 'Score / Status',
+              width: '10%',
+              render: (row) => `${row.score} / 100 · ${row.status} · ${row.severity}`
+            },
+            {
+              label: 'Findings / Notes',
+              width: '42%',
+              render: (row) => [row.findings, row.correctiveAction, row.evidenceNotes].filter(Boolean).join(' · ')
+            }
+          ]
+        : [
+            { label: 'SOP ID', key: 'id', width: '12%' },
+            { label: 'Directive', key: 'title', width: '20%' },
+            { label: 'Branch', key: 'branch', width: '12%' },
+            { label: 'Status', key: 'status', width: '14%' },
+            { label: 'Compliance Criteria', key: 'requirement', width: '42%' }
+          ],
+      rows,
+      landscape: true,
+      emptyMessage: isAuditView
+        ? 'No audit records match the selected filters.'
+        : 'No SOP items match the selected filters.'
+    });
+  };
+
   const handleOpenDetail = (item, type) => {
     setSelectedAudit(item);
     setDetailType(type);
@@ -203,14 +261,19 @@ export const AuditCompliance = () => {
           )
         }
         actions={
-          <Button
-            variant="primary"
-            size="md"
-            icon={Plus}
-            onClick={() => setIsAddModalOpen(true)}
-          >
-            Log New Audit
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="md" icon={Printer} onClick={handlePrintReport}>
+              Print / Save PDF
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              icon={Plus}
+              onClick={() => setIsAddModalOpen(true)}
+            >
+              Log New Audit
+            </Button>
+          </div>
         }
       />
 

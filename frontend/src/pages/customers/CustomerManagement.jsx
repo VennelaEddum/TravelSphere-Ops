@@ -28,7 +28,8 @@ import {
   MessageSquare,
   Bell,
   Clock,
-  ArrowRight
+  ArrowRight,
+  Printer
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -40,6 +41,7 @@ import { EmptyState } from '../../components/common/EmptyState';
 import { INITIAL_CUSTOMERS } from '../../mock/customerData';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
 import { customerApi, customerMarketingAgentApi, notificationsApi } from '../../api/customerMarketingApi';
+import { printPdfReport } from '../../utils/pdfReport';
 
 export const CustomerManagement = ({ tourFocusStep = null }) => {
   const { user, role, selectedBranch } = useAuth();
@@ -183,6 +185,58 @@ export const CustomerManagement = ({ tourFocusStep = null }) => {
   const repeatCount = branchScopedCustomers.filter((c) => c.totalTrips > 1).length;
   const newCount = totalCount - repeatCount;
   const avgLtv = branchScopedCustomers.reduce((acc, c) => acc + (c.lifetimeValue || 0), 0) / (totalCount || 1);
+
+  const handlePrintReport = () => {
+    const repeatCustomers = filteredCustomers.filter((customer) => customer.totalTrips > 1).length;
+    const firstTimeCustomers = filteredCustomers.length - repeatCustomers;
+    const filteredAverageLtv = filteredCustomers.reduce(
+      (total, customer) => total + (customer.lifetimeValue || 0),
+      0
+    ) / (filteredCustomers.length || 1);
+
+    printPdfReport({
+      title: 'Customer Relationship Management (CRM)',
+      subtitle: `Customer records · Scope: ${branchScope} · Tier: ${tierFilter} · Search: ${searchQuery.trim() || 'None'}`,
+      kpis: [
+        { label: 'Total Travelers', value: filteredCustomers.length },
+        { label: 'Repeat Holidaymakers', value: repeatCustomers },
+        { label: 'First-Time Customers', value: firstTimeCustomers },
+        { label: 'Average LTV', value: formatCurrency(filteredAverageLtv) }
+      ],
+      columns: [
+        {
+          label: 'Customer',
+          key: 'name',
+          width: '19%',
+          render: (row) => `${row.name} · Joined ${row.joinedDate}`
+        },
+        {
+          label: 'Contact',
+          width: '23%',
+          render: (row) => [row.phone, row.email].filter(Boolean).join(' · ')
+        },
+        {
+          label: 'Branch',
+          width: '12%',
+          render: (row) => [row.city, row.assignedBranch].filter(Boolean).join(' · ')
+        },
+        { label: 'Loyalty / Tier', key: 'tier', width: '12%' },
+        {
+          label: 'Trips & Spend',
+          width: '16%',
+          render: (row) => `${row.totalTrips} trips · ${formatCurrency(row.lifetimeValue)}`
+        },
+        {
+          label: 'Status / Consent',
+          width: '18%',
+          render: (row) => `${row.status} · ${row.communicationConsent ? 'Opted In' : 'Opted Out'}`
+        }
+      ],
+      rows: filteredCustomers,
+      landscape: true,
+      emptyMessage: 'No customer records match the selected filters.'
+    });
+  };
 
   // Handlers
   const handleOpenAdd = () => {
@@ -422,6 +476,9 @@ export const CustomerManagement = ({ tourFocusStep = null }) => {
           <div className="flex items-center gap-2" data-tour="cm-customer-actions">
             <Button variant="secondary" size="md" icon={RefreshCw} onClick={loadData}>
               Sync Data
+            </Button>
+            <Button variant="secondary" size="md" icon={Printer} onClick={handlePrintReport}>
+              Print / Save PDF
             </Button>
             <Button variant="primary" size="md" icon={UserPlus} onClick={handleOpenAdd}>
               Add Customer Profile

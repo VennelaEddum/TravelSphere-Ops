@@ -54,6 +54,7 @@ import { Modal } from '../../components/common/Modal';
 import { PageHeader } from '../../components/common/PageHeader';
 import { GuidedTour } from '../../components/common/GuidedTour';
 import { ConfirmActionModal } from '../../components/common/ConfirmActionModal';
+import { printPdfReport } from '../../utils/pdfReport';
 
 const normalizeTaskStatus = (status) =>
   String(status || 'Pending').trim().toLowerCase().replace(/[_\s-]+/g, ' ');
@@ -1813,16 +1814,185 @@ export const WorkforceTasks = () => {
     ? `Manage your branch workforce and monitor team tasks for ${scopeLabel}.`
     : `Review your own assigned tasks and shift information for ${scopeLabel}.`;
 
+  const handlePrintReport = () => {
+    if (activeTab === 'directory' && !isStaff) {
+      const directoryEmployees = employees.filter((employee) => (
+        (!isSuperAdmin || !selectedBranch || selectedBranch === 'All Branches' || employee.branch_name === selectedBranch)
+        && (!isFranchiseOwner || String(employee.franchise_id) === String(user?.franchiseId))
+        && (!isBranchManager || String(employee.branch_id) === String(user?.branchId))
+      ));
+      const activeEmployeeCount = directoryEmployees.filter(isRecordActive).length;
+      printPdfReport({
+        title: 'Staff Directory',
+        subtitle: `Staff in ${scopeLabel}`,
+        kpis: [
+          { label: 'Staff Shown', value: directoryEmployees.length },
+          { label: 'Active Staff', value: activeEmployeeCount },
+          { label: 'Inactive Staff', value: directoryEmployees.length - activeEmployeeCount },
+          { label: 'Branches', value: new Set(directoryEmployees.map((employee) => employee.branch_name).filter(Boolean)).size }
+        ],
+        columns: [
+          { label: 'Employee', key: 'full_name', width: '22%', bold: true },
+          {
+            label: 'Role',
+            width: '16%',
+            render: (row) => displayRole(row.role || row.user_role || row.staff_role)
+          },
+          { label: 'Branch', key: 'branch_name', width: '16%' },
+          { label: 'Email', key: 'email', width: '22%' },
+          { label: 'Status', width: '12%', render: (row) => isRecordActive(row) ? 'Active' : 'Inactive' },
+          { label: 'Employee ID', key: 'id', width: '12%' }
+        ],
+        rows: directoryEmployees,
+        landscape: true,
+        emptyMessage: 'No staff records are available in this scope.'
+      });
+      return;
+    }
+
+    if (activeTab === 'checklists' && canManageTasks) {
+      const checklistItems = checklistRuns.flatMap((run) => (run.tasks || []).map((item) => ({
+        ...item,
+        run_id: run.id,
+        template_name: run.template_name,
+        branch_name: run.branch_name,
+        run_status: run.status,
+        evidence_note: evidenceDrafts[item.task_id] ?? item.evidence_note
+      })));
+      const averageCompletion = checklistRuns.length
+        ? Math.round(checklistRuns.reduce((total, run) => total + Number(run.completion_percent || 0), 0) / checklistRuns.length)
+        : 0;
+      printPdfReport({
+        title: 'Workforce Checklists',
+        subtitle: `Checklist runs in ${scopeLabel}`,
+        kpis: [
+          { label: 'Checklist Runs', value: checklistRuns.length },
+          { label: 'Checklist Items', value: checklistItems.length },
+          { label: 'Average Completion', value: `${averageCompletion}%` },
+          { label: 'Overdue Items', value: checklistRuns.reduce((total, run) => total + Number(run.overdue_items || 0), 0) }
+        ],
+        columns: [
+          { label: 'Run', width: '10%', render: (row) => `${row.run_id} · ${row.template_name}` },
+          {
+            label: 'Checklist Item / Notes',
+            width: '36%',
+            render: (row) => [row.title, row.description, row.evidence_note].filter(Boolean).join('\n') || '—'
+          },
+          { label: 'Branch', key: 'branch_name', width: '12%' },
+          { label: 'Due Date', key: 'due_date', width: '10%' },
+          { label: 'Item Status', key: 'status', width: '12%' },
+          { label: 'Run Status', key: 'run_status', width: '10%' },
+          { label: 'Task ID', key: 'task_id', width: '10%' }
+        ],
+        rows: checklistItems,
+        landscape: true,
+        emptyMessage: 'No checklist items are available in this scope.'
+      });
+      return;
+    }
+
+    if (activeTab === 'attendance') {
+      const attendanceSummary = `Period: ${ATTENDANCE_RANGES.find((range) => range.value === attendanceRangeMode)?.title || 'Today'} · Status: ${attendanceStatusFilter} · Role: ${attendanceRoleFilter} · Search: ${attendanceSearch.trim() || 'None'}`;
+      printPdfReport({
+        title: 'Attendance & Shifts',
+        subtitle: `${scopeLabel} · ${attendanceSummary}`,
+        kpis: [
+          { label: 'Records Shown', value: visibleAttendanceRecords.length },
+          { label: 'Present', value: visibleAttendanceRecords.filter((record) => getAttendanceFilterStatus(record) === 'present').length },
+          { label: 'Late', value: visibleAttendanceRecords.filter((record) => getAttendanceFilterStatus(record) === 'late').length },
+          { label: 'Absent', value: visibleAttendanceRecords.filter((record) => getAttendanceFilterStatus(record) === 'absent').length }
+        ],
+        columns: [
+          { label: 'Date', key: 'work_date', width: '10%' },
+          { label: 'Employee', key: 'staff_name', width: '17%' },
+          {
+            label: 'Role',
+            width: '13%',
+            render: (row) => displayRole(row.role || row.user_role || row.staff_role)
+          },
+          { label: 'Branch', key: 'branch_name', width: '13%' },
+          { label: 'Shift', key: 'shift_timing', width: '14%' },
+          { label: 'Punch In', key: 'punch_in', width: '10%' },
+          { label: 'Punch Out', key: 'punch_out', width: '10%' },
+          { label: 'Status', key: 'status', width: '13%' }
+        ],
+        rows: visibleAttendanceRecords,
+        landscape: true,
+        emptyMessage: 'No attendance records match the selected filters.'
+      });
+      return;
+    }
+
+    const isProductivity = activeTab === 'productivity' || activeTab === 'staff_productivity';
+    const reportTasks = isProductivity ? analyticsTasks : displayedTasks;
+    const completedCount = reportTasks.filter((task) => normalizeTaskStatus(task.status) === 'completed').length;
+    const taskColumns = [
+      { label: 'Task ID', key: 'task_id', width: '8%' },
+      {
+        label: 'Task / Description / Blocker',
+        width: '36%',
+        render: (row) => [
+          row.title,
+          row.description,
+          row.blocked_reason && `Blocker: ${row.blocked_reason}`
+        ].filter(Boolean).join('\n') || '—'
+      },
+      { label: 'Assignee', width: '14%', render: (row) => row.assignee_name || 'Unassigned' },
+      { label: 'Branch', key: 'branch_name', width: '12%' },
+      { label: 'Priority', key: 'priority', width: '9%' },
+      { label: 'Due Date', key: 'due_date', width: '10%' },
+      { label: 'Status', width: '11%', render: (row) => displayTaskStatus(row.status) }
+    ];
+
+    printPdfReport({
+      title: isProductivity
+        ? (isStaff ? 'My Employee Productivity' : 'Employee Productivity')
+        : (isStaff ? 'My Personal Tasks' : 'Task Board & Assignments'),
+      subtitle: isProductivity
+        ? `${scopeLabel} · Range: ${analyticsRange} · Priority: ${analyticsPriorityFilter}`
+        : `${scopeLabel} · Status: ${statusFilter} · Priority: ${priorityFilter} · Search: ${taskSearch.trim() || 'None'}`,
+      kpis: isProductivity
+        ? [
+            { label: 'Tasks Shown', value: reportTasks.length },
+            { label: 'Completion Rate', value: `${reportTasks.length ? Math.round((completedCount / reportTasks.length) * 100) : 0}%` },
+            { label: 'Overdue Tasks', value: reportTasks.filter(isTaskOverdue).length },
+            {
+              label: isStaff ? 'Attendance Days' : 'Pending Leave Requests',
+              value: isStaff
+                ? personalAttendanceDays
+                : analyticsLeaves.filter((leave) => normalizeLeaveStatus(leave.status) === 'pending').length
+            }
+          ]
+        : [
+            { label: 'Tasks Shown', value: reportTasks.length },
+            { label: 'Pending', value: reportTasks.filter((task) => normalizeTaskStatus(task.status) === 'pending').length },
+            { label: 'In Progress', value: reportTasks.filter((task) => normalizeTaskStatus(task.status) === 'in progress').length },
+            { label: 'Completed', value: completedCount },
+            { label: 'Blocked', value: reportTasks.filter((task) => normalizeTaskStatus(task.status) === 'blocked').length },
+            { label: 'Overdue', value: reportTasks.filter(isTaskOverdue).length }
+          ],
+      columns: taskColumns,
+      rows: reportTasks,
+      landscape: true,
+      emptyMessage: 'No tasks match the selected filters.'
+    });
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Workforce overview"
         subtitle={pageSubtitle}
         actions={
-          <Button type="button" variant="secondary" size="sm" onClick={startTour}>
-            <Play className="mr-1.5 h-4 w-4" />
-            Start Tour
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="secondary" size="sm" icon={FileText} onClick={handlePrintReport}>
+              Print / Save PDF
+            </Button>
+            <Button type="button" variant="secondary" size="sm" onClick={startTour}>
+              <Play className="mr-1.5 h-4 w-4" />
+              Start Tour
+            </Button>
+          </div>
         }
         badge={
           <div className="flex flex-wrap items-center gap-2">

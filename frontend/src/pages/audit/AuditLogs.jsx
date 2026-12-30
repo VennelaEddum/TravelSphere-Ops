@@ -7,12 +7,14 @@ import {
   CheckCircle2,
   XCircle,
   Calendar,
-  RotateCcw
+  RotateCcw,
+  Printer
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { fetchActivityLogs } from '../../api/authApi';
+import { printPdfReport } from '../../utils/pdfReport';
 
 export const AuditLogs = () => {
   const [logs, setLogs] = useState([]);
@@ -70,6 +72,53 @@ export const AuditLogs = () => {
     setLimit(100);
   };
 
+  const handlePrintReport = () => {
+    const actionCounts = logs.reduce((counts, log) => {
+      const action = log.action || 'Unknown';
+      counts[action] = (counts[action] || 0) + 1;
+      return counts;
+    }, {});
+    const filterSummary = [
+      `Action: ${actionFilter}`,
+      `Outcome: ${outcomeFilter}`,
+      `Search: ${search.trim() || 'None'}`,
+      `From: ${dateFrom || 'Any'}`,
+      `To: ${dateTo || 'Any'}`
+    ].join(' · ');
+
+    printPdfReport({
+      title: 'Security & Platform Audit Logs',
+      subtitle: `Filtered security audit events · ${filterSummary}`,
+      kpis: [
+        { label: 'Total Logs Shown', value: logs.length },
+        { label: 'Scope / Filters', value: filterSummary },
+        { label: 'Success', value: logs.filter((log) => log.outcome === 'SUCCESS').length },
+        { label: 'Denied', value: logs.filter((log) => log.outcome === 'DENIED').length },
+        ...Object.entries(actionCounts).map(([action, count]) => ({ label: `Action: ${action}`, value: count }))
+      ],
+      columns: [
+        { label: 'Timestamp', key: 'created_at', width: '15%' },
+        {
+          label: 'Actor / Role',
+          width: '16%',
+          render: (row) => [row.user_email || 'Anonymous / System', row.role].filter(Boolean).join(' · ')
+        },
+        { label: 'Action', key: 'action', width: '18%' },
+        {
+          label: 'Target / Entity',
+          width: '15%',
+          render: (row) => row.resource_type
+            ? `${row.resource_type}${row.resource_id ? ` #${row.resource_id}` : ''}`
+            : '—'
+        },
+        { label: 'Details', key: 'details', width: '36%' }
+      ],
+      rows: logs,
+      landscape: true,
+      emptyMessage: 'No audit log entries match the selected filters.'
+    });
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -85,9 +134,14 @@ export const AuditLogs = () => {
           </Badge>
         }
         actions={
-          <Button variant="secondary" size="md" icon={RefreshCw} onClick={loadLogs} disabled={loading}>
-            {loading ? 'Refreshing...' : 'Refresh'}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="md" icon={Printer} onClick={handlePrintReport}>
+              Print / Save PDF
+            </Button>
+            <Button variant="secondary" size="md" icon={RefreshCw} onClick={loadLogs} disabled={loading}>
+              {loading ? 'Refreshing...' : 'Refresh'}
+            </Button>
+          </div>
         }
       />
 

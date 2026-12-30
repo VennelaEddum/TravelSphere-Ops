@@ -24,7 +24,8 @@ import {
   Bell,
   Loader2,
   MessageSquare,
-  RotateCcw
+  RotateCcw,
+  Printer
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -42,6 +43,7 @@ import {
   offersApi,
   customerMarketingAgentApi
 } from '../../api/customerMarketingApi';
+import { printPdfReport } from '../../utils/pdfReport';
 
 const getDefaultTravelDate = () => {
   const date = new Date();
@@ -536,6 +538,40 @@ export const BookingsManagement = () => {
     URL.revokeObjectURL(url);
   };
 
+  const handlePrintReport = () => {
+    printPdfReport({
+      title: 'Bookings Management',
+      subtitle: `Filtered reservations · Status: ${statusFilter} · Payment: ${paymentFilter} · Search: ${searchQuery.trim() || 'None'}`,
+      kpis: [
+        { label: 'Total Bookings', value: filteredBookings.length },
+        { label: 'Confirmed', value: filteredBookings.filter((booking) => booking.bookingStatus === 'Confirmed').length },
+        { label: 'Pending Verification', value: filteredBookings.filter((booking) => booking.bookingStatus === 'Pending').length },
+        { label: 'Cancelled', value: filteredBookings.filter((booking) => booking.bookingStatus === 'Cancelled').length }
+      ],
+      columns: [
+        { label: 'Booking ID', key: 'id', width: '13%', bold: true },
+        {
+          label: 'Customer',
+          key: 'customerName',
+          width: '18%',
+          render: (row) => [row.customerName, row.customerPhone].filter(Boolean).join(' · ')
+        },
+        { label: 'Tour Package', key: 'packageName', width: '24%' },
+        { label: 'Branch', key: 'branchName', width: '11%' },
+        { label: 'Travel Date', key: 'travelDate', width: '10%' },
+        { label: 'Amount', key: 'totalAmount', width: '11%', render: (row) => formatCurrency(row.totalAmount) },
+        {
+          label: 'Status & Payment',
+          width: '13%',
+          render: (row) => `${row.bookingStatus} · ${row.paymentStatus}`
+        }
+      ],
+      rows: filteredBookings,
+      landscape: true,
+      emptyMessage: 'No bookings match the selected filters.'
+    });
+  };
+
   const handleGenerateThankYou = async () => {
     if (!selectedBooking) return;
     setDraftLoading(true);
@@ -590,6 +626,9 @@ export const BookingsManagement = () => {
           <div className="flex gap-2">
             <Button variant="secondary" size="md" icon={Download} onClick={handleExport} disabled={filteredBookings.length === 0}>
               Export CSV
+            </Button>
+            <Button variant="secondary" size="md" icon={Printer} onClick={handlePrintReport}>
+              Print / Save PDF
             </Button>
             <Button variant="primary" size="md" icon={Plus} onClick={handleOpenAdd} disabled={checkingSeatAvailability}>
               {checkingSeatAvailability ? 'Checking seats...' : 'Create New Booking'}
