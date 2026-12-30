@@ -152,15 +152,15 @@ export const NexusPanel = ({ view }) => {
             ))}
           </div>
 
-          <Card data-tour-id="nexus-specialist-status" className="flex flex-wrap gap-2">
-            {SPECIALIST_AGENTS.map((agent) => (
+          <div data-tour-id="nexus-specialist-status">
+            <Card className="flex flex-wrap gap-2">            {SPECIALIST_AGENTS.map((agent) => (
               <span key={agent} className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
                 {agent}<span className="font-normal text-emerald-700">Monitoring</span>
               </span>
             ))}
-          </Card>
-
+            </Card>
+          </div>
           <div data-tour-id="nexus-insights-filters" className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <label className="relative md:col-span-2">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -191,8 +191,8 @@ export const NexusPanel = ({ view }) => {
               (severityFilter === 'All' || asText(findingSeverity(finding)) === asText(severityFilter))
             ));
             return (
-              <Card key={branch.branch_id} className="space-y-4" data-tour-id="nexus-branch-health">
-                <div className="flex flex-wrap items-start justify-between gap-3">
+              <div key={branch.branch_id} data-tour-id="nexus-branch-health">
+                <Card className="space-y-4">                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="font-bold text-slate-900">{branch.branch}</h2>
                     <p className="mt-1 text-xs text-slate-500">Revenue Rs {Number(branch.revenue || 0).toLocaleString('en-IN')} · Target achieved {textValue(branch.achievement, 'N/A')}% · Bookings {textValue(branch.bookings, 'N/A')}</p>
@@ -223,6 +223,7 @@ export const NexusPanel = ({ view }) => {
                   {findings.length === 0 && <p className="text-xs text-slate-500">No active findings for these filters.</p>}
                 </div>
               </Card>
+              </div>
             );
           })}
         </>
@@ -251,9 +252,9 @@ export const NexusPanel = ({ view }) => {
               <div className="mb-3 rounded-full bg-teal-50 p-3 text-teal-700"><Search className="h-5 w-5" /></div>
               <h3 className="font-semibold text-slate-900">No approvals to display</h3>
               <p className="mt-1 text-sm text-slate-500">Try a different search or filter to find approval requests.</p>
-            </Card>
+                </Card>
           ) : filteredApprovals.map((approval) => (
-            <Card key={approval.id}>
+<Card key={approval.id}>
               <div className="flex flex-col justify-between gap-3 sm:flex-row">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
