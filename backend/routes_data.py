@@ -1091,6 +1091,7 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
     Retrieves information strictly bounded by the user's role and data scope.
     """
     user = get_auth_user(authorization)
+    from backend.services import nexus
     from backend.finance_agent import answer_finance_question
 
     role = user.get("role")
@@ -1099,17 +1100,16 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
         r"\b(revenue|finance|financial|profit|target|sales|expense|expenses|income|earnings|amount|branch performance)\b",
         query,
     ):
-        from backend.services import nexus
         nexus.log(user, "DENIED", "Staff financial question")
         return ChatResponse(
             reply="Finance data is not available for the Staff role.",
-            data_scope="Personal (Staff Level)",
+            data_scope=nexus.scope_label(user),
             authorized_role=role,
             records_accessed=0,
             is_demo=False,
             agent_source="RULE_BASED_FALLBACK",
             tools_used=["access-control"],
-            mode="Rule-Based Fallback",
+            mode="Policy Guard",
         )
 
     # Optional UI context: the branch selected in the app header plus any
@@ -1159,27 +1159,26 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
                         f"The selected branch \"{branch_name}\" does not match any active branch. "
                         "Please choose a valid branch from the branch selector and try again."
                     ),
-                    data_scope="Assistant (Invalid Branch)",
+                    data_scope=nexus.scope_label(user),
                     authorized_role=user.get("role"),
                     records_accessed=0,
                     is_demo=False,
                     agent_source="RULE_BASED_FALLBACK",
                     tools_used=["access-control"],
-                    mode="Rule-Based Fallback",
+                    mode="Policy Guard",
                 )
             selected_branch_id = row["branch_id"]
 
-    from backend.services import nexus
     if nexus.branch_access_denied(user, req.message, selected_branch_id):
         return ChatResponse(
             reply="That branch is outside your access.",
-            data_scope="NEXUS (access-control)",
+            data_scope=nexus.scope_label(user),
             authorized_role=user.get("role"),
             records_accessed=0,
             is_demo=False,
             agent_source="RULE_BASED_FALLBACK",
             tools_used=["access-control"],
-            mode="Rule-Based Fallback",
+            mode="Policy Guard",
         )
 
     try:
@@ -1196,18 +1195,23 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
                 "**[TravelSphere Ops AI - Finance Scope]**\n\n"
                 f"{exc.detail}"
             ),
-            data_scope="Finance (Scope Restricted)",
+            data_scope=nexus.scope_label(user, selected_branch_id),
             authorized_role=user.get("role"),
             records_accessed=0,
             is_demo=False,
             agent_source="RULE_BASED_FALLBACK",
-            tools_used=["Finance Agent"],
-            mode="Rule-Based Fallback",
+            tools_used=["access-control"],
+            mode="Policy Guard",
         )
     if finance_answer is not None:
         finance_answer["tools_used"] = ["Finance Agent"]
-        finance_answer["mode"] = "Rule-Based Fallback"
-        finance_answer.setdefault("agent_source", "RULE_BASED_FALLBACK")
+        source = finance_answer.get("agent_source")
+        if source == "AI_GENERATED":
+            finance_answer["mode"] = "Gemini Live"
+        elif source == "RULE_BASED_FALLBACK":
+            finance_answer["mode"] = "Rule-Based Fallback"
+        elif finance_answer.get("mode") not in ("Gemini Live", "Rule-Based Fallback"):
+            finance_answer["mode"] = None
         return ChatResponse(**finance_answer)
     user_id = user.get("userId")
     branch_id = user.get("branchId")
@@ -1336,16 +1340,21 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
 
             mode, separator, tool = source.partition(" | ")
             is_gemini = mode == "Gemini Live"
+            is_policy_guard = mode == "Policy Guard"
 
             return ChatResponse(
                 reply=reply,
-                data_scope=f"NEXUS ({source})",
+                data_scope=nexus.scope_label(user, selected_branch_id),
                 authorized_role=role,
                 records_accessed=count,
                 is_demo=False,
                 agent_source="AI_GENERATED" if is_gemini else "RULE_BASED_FALLBACK",
                 tools_used=[tool] if separator and tool else [],
-                mode="Gemini Live" if is_gemini else "Rule-Based Fallback",
+                mode=(
+                    "Gemini Live" if is_gemini
+                    else "Policy Guard" if is_policy_guard
+                    else "Rule-Based Fallback"
+                ),
                 proposed_action=proposed_action,
             )
 

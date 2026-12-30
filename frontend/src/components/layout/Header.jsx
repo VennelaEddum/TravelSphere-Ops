@@ -36,7 +36,7 @@ const PAGE_TITLES = {
   '/workforce': 'Workforce & Tasks',
   '/customer-marketing': 'Customer & Marketing',
   '/franchise-intelligence': 'Franchise Intelligence',
-  '/ai-assistant': 'TravelSphere AI Assistant',
+  '/ai-assistant': 'TRAVIA',
   '/notifications': 'Alerts & Notifications',
   '/profile': 'User Profile',
   '/settings': 'System Settings',

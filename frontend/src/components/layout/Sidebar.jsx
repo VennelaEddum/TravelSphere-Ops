@@ -39,7 +39,7 @@ const NAVIGATION_GROUPS = [
     title: 'AI INTELLIGENCE & SYSTEM',
     items: [
       { name: 'Franchise Intelligence', path: '/franchise-intelligence', icon: Sparkles },
-      { name: 'TravelSphere AI Assistant', path: '/ai-assistant', icon: Bot },
+      { name: 'TRAVIA', path: '/ai-assistant', icon: Bot },
       { name: 'Notifications', path: '/notifications', icon: Bell }
     ]
   }
