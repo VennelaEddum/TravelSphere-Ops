@@ -14,23 +14,41 @@ import {
   AlertOctagon,
   Award,
   Building2,
-  Calendar,
-  CheckSquare,
-  ClipboardList,
-  Sparkles
+  ClipboardList
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
-import { Drawer } from '../../components/common/Drawer';
 import { EmptyState } from '../../components/common/EmptyState';
 import {
   AUDIT_SUMMARY,
   COMPLIANCE_CHECKLIST,
   INITIAL_AUDITS
 } from '../../mock/auditData';
+
+const formatReviewHistory = (history) => {
+  if (!history) return 'No review history recorded.';
+  const entries = Array.isArray(history) ? history : [history];
+  return entries.map((entry, index) => (
+    <p key={index}>
+      {typeof entry === 'string'
+        ? entry
+        : Object.entries(entry || {}).map(([key, value]) => `${key}: ${value}`).join(' · ')}
+    </p>
+  ));
+};
+
+const formatDetailValue = (value, fallback) => {
+  if (value == null || value === '') return fallback;
+  const formatEntry = (entry) => typeof entry === 'object' && entry !== null
+    ? Object.entries(entry).map(([key, detail]) => `${key}: ${detail}`).join(' · ')
+    : entry;
+  if (Array.isArray(value)) return value.map(formatEntry).join('\n');
+  if (typeof value === 'object') return formatEntry(value);
+  return value;
+};
 
 export const AuditCompliance = () => {
   const { user, role, selectedBranch } = useAuth();
@@ -45,11 +63,17 @@ export const AuditCompliance = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [severityFilter, setSeverityFilter] = useState('All');
+  const [branchFilter, setBranchFilter] = useState('All');
 
-  // Drawer & Modal state
+  // Detail and edit modal state
   const [selectedAudit, setSelectedAudit] = useState(null);
-  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [detailType, setDetailType] = useState('audit');
+  const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isEditSopModalOpen, setIsEditSopModalOpen] = useState(false);
+  const [editingSop, setEditingSop] = useState(null);
+  const [sopForm, setSopForm] = useState({ title: '', requirement: '', notes: '' });
+  const canEditSop = role === ROLES.SUPER_ADMIN || role === ROLES.FRANCHISE_OWNER;
 
   // New Audit Form
   const [newAudit, setNewAudit] = useState({
@@ -69,21 +93,57 @@ export const AuditCompliance = () => {
 
   const filteredAudits = branchScopedAudits.filter((a) => {
     const matchesSearch =
-      a.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.branch.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.auditor.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.findings.toLowerCase().includes(searchQuery.toLowerCase());
+      [a.id, a.branch, a.auditor, a.category, a.findings, a.criteria, a.evidenceNotes, a.correctiveAction].some((value) =>
+        String(value || '').toLowerCase().includes(searchQuery.toLowerCase())
+      );
 
     const matchesStatus = statusFilter === 'All' || a.status === statusFilter;
     const matchesSeverity = severityFilter === 'All' || a.severity === severityFilter;
+    const matchesBranch = branchFilter === 'All' || a.branch === branchFilter;
 
-    return matchesSearch && matchesStatus && matchesSeverity;
+    return matchesSearch && matchesStatus && matchesSeverity && matchesBranch;
   });
 
-  const handleOpenDrawer = (audit) => {
-    setSelectedAudit(audit);
-    setIsDrawerOpen(true);
+  const branchOptions = [...new Set([
+    ...audits.map((audit) => audit.branch),
+    ...sopList.map((item) => item.branch)
+  ].filter(Boolean))];
+
+  const filteredSops = sopList.filter((item) => {
+    const matchesSearch = [
+      item.id, item.title, item.requirement, item.notes, item.evidenceNotes, item.reviewHistory, item.branch
+    ].some((value) => String(value || '').toLowerCase().includes(searchQuery.toLowerCase()));
+    const matchesStatus = statusFilter === 'All' || item.status === statusFilter;
+    const matchesBranch = branchFilter === 'All' || !item.branch || item.branch === branchFilter;
+    return matchesSearch && matchesStatus && matchesBranch;
+  });
+
+  const handleOpenDetail = (item, type) => {
+    setSelectedAudit(item);
+    setDetailType(type);
+    setIsDetailModalOpen(true);
+  };
+
+  const handleEditSop = (item) => {
+    setEditingSop(item);
+    setSopForm({
+      title: item.title || '',
+      requirement: item.requirement || '',
+      notes: item.notes || item.evidenceNotes || ''
+    });
+    setIsEditSopModalOpen(true);
+  };
+
+  const handleSaveSop = (event) => {
+    event.preventDefault();
+    if (!editingSop) return;
+    setSopList((items) => items.map((item) => (
+      item.id === editingSop.id
+        ? { ...item, title: sopForm.title, requirement: sopForm.requirement, notes: sopForm.notes }
+        : item
+    )));
+    setIsEditSopModalOpen(false);
+    setEditingSop(null);
   };
 
   const handleCreateAudit = (e) => {
@@ -226,7 +286,7 @@ export const AuditCompliance = () => {
               variant="outline"
               size="sm"
               icon={Eye}
-              onClick={() => handleOpenDrawer(audits.find((a) => a.id === 'AUD-2026-08') || audits[0])}
+              onClick={() => handleOpenDetail(audits.find((a) => a.id === 'AUD-2026-08') || audits[0], 'audit')}
             >
               Inspect Audit Log
             </Button>
@@ -305,6 +365,19 @@ export const AuditCompliance = () => {
                   <option value="Low">Low</option>
                 </select>
               </div>
+
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs text-slate-600">
+                <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                <span>Branch:</span>
+                <select
+                  value={branchFilter}
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  className="bg-transparent font-medium text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="All">All</option>
+                  {branchOptions.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
+                </select>
+              </div>
             </div>
           </div>
 
@@ -317,6 +390,7 @@ export const AuditCompliance = () => {
                 setSearchQuery('');
                 setStatusFilter('All');
                 setSeverityFilter('All');
+                setBranchFilter('All');
               }}
             />
           ) : (
@@ -391,7 +465,7 @@ export const AuditCompliance = () => {
                           variant="ghost"
                           size="sm"
                           icon={Eye}
-                          onClick={() => handleOpenDrawer(a)}
+                          onClick={() => handleOpenDetail(a, 'audit')}
                           className="text-xs text-teal-600 hover:text-teal-700"
                         >
                           Inspect
@@ -415,8 +489,51 @@ export const AuditCompliance = () => {
             <Badge variant="primary" size="sm">5 Core Directives</Badge>
           </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="relative md:col-span-2">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search SOPs, criteria, notes..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+            </div>
+            <select
+              aria-label="Filter SOPs by status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs sm:text-sm"
+            >
+              <option value="All">All Statuses</option>
+              <option value="Compliant">Compliant</option>
+              <option value="Review Needed">Review Needed</option>
+              <option value="Non-Compliant">Non-Compliant</option>
+            </select>
+            <select
+              aria-label="Filter SOPs by branch"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs sm:text-sm"
+            >
+              <option value="All">All Branches</option>
+              {branchOptions.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
+            </select>
+          </div>
+
           <div className="space-y-3">
-            {sopList.map((item) => (
+            {filteredSops.length === 0 ? (
+              <EmptyState
+                title="No SOPs match your filters"
+                description="Try adjusting your search query, status or branch."
+                onReset={() => {
+                  setSearchQuery('');
+                  setStatusFilter('All');
+                  setBranchFilter('All');
+                }}
+              />
+            ) : filteredSops.map((item) => (
               <div
                 key={item.id}
                 className="p-4 rounded-xl border border-slate-200/70 bg-slate-50/50 hover:bg-slate-50 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -445,6 +562,17 @@ export const AuditCompliance = () => {
                   </Badge>
 
                   <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={Eye}
+                    aria-label={`View details for ${item.title}`}
+                    onClick={() => handleOpenDetail(item, 'sop')}
+                    className="text-xs text-teal-600 hover:text-teal-700"
+                  >
+                    Details
+                  </Button>
+
+                  <Button
                     variant="outline"
                     size="sm"
                     onClick={() => toggleSopStatus(item.id)}
@@ -452,6 +580,11 @@ export const AuditCompliance = () => {
                   >
                     {item.status === 'Compliant' ? 'Flag for Review' : 'Mark Verified'}
                   </Button>
+                  {canEditSop && (
+                    <Button variant="secondary" size="sm" onClick={() => handleEditSop(item)} className="text-xs">
+                      Edit
+                    </Button>
+                  )}
                 </div>
               </div>
             ))}
@@ -459,23 +592,42 @@ export const AuditCompliance = () => {
         </div>
       )}
 
-      {/* Audit Record Details Drawer */}
-      <Drawer
-        isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
-        title={selectedAudit ? `Audit Inspection: ${selectedAudit.id}` : 'Audit Record'}
-        subtitle={selectedAudit ? `${selectedAudit.branch} Outlet &bull; ${selectedAudit.auditDate}` : ''}
-        footer={
-          <div className="flex justify-between items-center w-full">
-            <span className="text-xs text-slate-500">Auditor: {selectedAudit?.auditor}</span>
-            <Button variant="secondary" size="sm" onClick={() => setIsDrawerOpen(false)}>
-              Close
-            </Button>
-          </div>
-        }
+      <Modal
+        isOpen={isDetailModalOpen}
+        onClose={() => setIsDetailModalOpen(false)}
+        title={selectedAudit ? (detailType === 'audit' ? `Audit Inspection: ${selectedAudit.id}` : `SOP Details: ${selectedAudit.title}`) : 'Compliance Details'}
+        subtitle={selectedAudit ? `${selectedAudit.branch || userBranch} · ${selectedAudit.auditDate || selectedAudit.id}` : ''}
+        footer={<Button variant="secondary" size="sm" onClick={() => setIsDetailModalOpen(false)}>Close</Button>}
       >
         {selectedAudit && (
           <div className="space-y-6 text-xs sm:text-sm">
+            {detailType === 'sop' ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={selectedAudit.status === 'Compliant' ? 'success' : 'warning'} size="sm">{selectedAudit.status}</Badge>
+                  {selectedAudit.mandatory && <Badge variant="danger" size="sm">Mandatory</Badge>}
+                </div>
+                <section className="space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Full Compliance Criteria</h4>
+                  <div className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3.5 leading-relaxed text-slate-800">
+                    {formatDetailValue(selectedAudit.requirement, 'No criteria provided.')}
+                  </div>
+                </section>
+                <section className="space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Evidence Notes</h4>
+                  <div className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-white p-3.5 leading-relaxed text-slate-700">
+                    {formatDetailValue(selectedAudit.notes || selectedAudit.evidenceNotes, 'No evidence notes recorded.')}
+                  </div>
+                </section>
+                <section className="space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Review History</h4>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 leading-relaxed text-slate-700">
+                    {formatReviewHistory(selectedAudit.reviewHistory || selectedAudit.review_history)}
+                  </div>
+                </section>
+              </>
+            ) : (
+              <>
             {/* Status pill & score */}
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between">
               <div>
@@ -515,11 +667,32 @@ export const AuditCompliance = () => {
               </div>
             </div>
 
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Full Compliance Criteria</h4>
+              <div className="whitespace-pre-wrap p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 leading-relaxed text-xs">
+                {formatDetailValue(selectedAudit.criteria || selectedAudit.complianceCriteria, 'No criteria recorded.')}
+              </div>
+            </div>
+
             {/* Detailed Findings */}
             <div className="space-y-2">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Auditor Findings & Observations</h4>
               <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 text-slate-800 leading-relaxed text-xs">
                 {selectedAudit.findings}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Evidence Notes</h4>
+              <div className="whitespace-pre-wrap p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 leading-relaxed text-xs">
+                {formatDetailValue(selectedAudit.evidenceNotes || selectedAudit.evidence_notes || selectedAudit.notes, 'No evidence notes recorded.')}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Review History</h4>
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 leading-relaxed text-xs">
+                {formatReviewHistory(selectedAudit.reviewHistory || selectedAudit.review_history)}
               </div>
             </div>
 
@@ -530,9 +703,39 @@ export const AuditCompliance = () => {
                 {selectedAudit.correctiveAction}
               </div>
             </div>
+              </>
+            )}
           </div>
         )}
-      </Drawer>
+      </Modal>
+
+      <Modal
+        isOpen={isEditSopModalOpen}
+        onClose={() => setIsEditSopModalOpen(false)}
+        title="Edit Standard Operating Procedure"
+        subtitle={editingSop ? `Update ${editingSop.id}` : ''}
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setIsEditSopModalOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" onClick={handleSaveSop}>Save SOP</Button>
+          </>
+        }
+      >
+        <form onSubmit={handleSaveSop} className="space-y-4 text-xs sm:text-sm">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">SOP Title</label>
+            <input required value={sopForm.title} onChange={(e) => setSopForm({ ...sopForm, title: e.target.value })} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Compliance Criteria</label>
+            <textarea required rows={4} value={sopForm.requirement} onChange={(e) => setSopForm({ ...sopForm, requirement: e.target.value })} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Evidence / Review Notes</label>
+            <textarea rows={3} value={sopForm.notes} onChange={(e) => setSopForm({ ...sopForm, notes: e.target.value })} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+        </form>
+      </Modal>
 
       {/* Log New Audit Modal */}
       <Modal
