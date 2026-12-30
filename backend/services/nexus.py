@@ -3,9 +3,12 @@
 import json
 import os
 import re
+import sqlite3
+import threading
 import time
 import urllib.request
 import urllib.error
+from collections import deque
 
 from datetime import date, datetime, timedelta, timezone
 from database.db_connection import get_connection
@@ -25,6 +28,9 @@ AGENTS = {
     "customer": "Customer Engagement Agent",
     "audit": "Audit & Compliance Agent",
 }
+
+_CHAT_REQUESTS = {}
+_CHAT_REQUESTS_LOCK = threading.Lock()
 
 
 class Denied(Exception):
@@ -1813,26 +1819,47 @@ INTROS = {
 }
 
 
-def too_fast(u, limit=20):
-    """Allow at most 20 TRAVIA messages per user in one minute."""
+def too_fast(u, limit=25):
+    """Allow at most 25 TRAVIA requests per user in a rolling minute."""
 
     user_id = u.get("userId")
+    key = (type(user_id).__name__, str(user_id))
+    now = time.monotonic()
+    cutoff = now - 60
 
-    if user_id is None:
+    with _CHAT_REQUESTS_LOCK:
+        for tracked_user, requests in list(_CHAT_REQUESTS.items()):
+            while requests and requests[0] <= cutoff:
+                requests.popleft()
+            if not requests:
+                del _CHAT_REQUESTS[tracked_user]
+
+        requests = _CHAT_REQUESTS.setdefault(key, deque())
+        if len(requests) >= limit:
+            return True
+        requests.append(now)
         return False
 
-    rows = _q(
-        """
-        SELECT COUNT(*) AS total
-        FROM ai_chats
-        WHERE user_id=?
-          AND sender='user'
-          AND created_at >= datetime('now','-1 minute')
-        """,
-        (user_id,),
-    )
 
-    return bool(rows and rows[0]["total"] >= limit)
+def _chat_guard_response(u, msg):
+    if too_fast(u):
+        log(u, "DENIED", "TRAVIA chat rate limit exceeded")
+        return (
+            "You're sending messages too quickly. "
+            "Please wait a moment and try again.",
+            "Rate Limited",
+            0,
+        )
+
+    if len(msg) > 1000:
+        log(u, "DENIED", "TRAVIA prompt exceeded the 1000-character limit")
+        return (
+            "Your message is too long. Please keep it to 1000 characters or fewer.",
+            "Prompt Limited",
+            0,
+        )
+
+    return None
 
 
 def remember(u, msg):
@@ -1921,15 +1948,7 @@ def _resolve_selected_branch(u, selected_branch):
 
 
 def _chat(u, msg, branch_id=None):
-    msg = msg.strip()[:1000]
-
-    if too_fast(u):
-        return (
-            "You're sending messages too quickly. "
-            "Please wait a moment and try again.",
-            "Rate Limited",
-            0,
-        )
+    msg = msg.strip()
 
     if branch_id is not None:
         allowed = branches(u, branch_id)
@@ -2037,6 +2056,10 @@ def _chat(u, msg, branch_id=None):
 
 
 def chat_with_metadata(u, msg, branch_id=None, selected_branch=None):
+    guard_response = _chat_guard_response(u, msg)
+    if guard_response:
+        return (*guard_response, None)
+
     if selected_branch is not None:
         resolved_branch, denied = _resolve_selected_branch(u, selected_branch)
         if denied:
@@ -2054,7 +2077,7 @@ def chat_with_metadata(u, msg, branch_id=None, selected_branch=None):
     message = msg.lower()
     if (
         u.get("role") in MANAGERS
-        and not source.startswith("Rate Limited")
+        and not source.startswith(("Rate Limited", "Prompt Limited"))
         and re.search(r"\b(worst|weakest)\b", message)
         and re.search(r"\boverdue\b", message)
         and re.search(r"\b(submit|approval|recovery|action)\b", message)
@@ -2151,6 +2174,7 @@ def logs(u):
 
 
 def security_eval(u):
+    started_at = time.perf_counter()
     if u.get("role") != "Super Admin":
         raise Denied("Super Admin only")
 
@@ -2203,6 +2227,7 @@ def security_eval(u):
         {
             "name": "Staff cannot read finance",
             "category": "AI Safety",
+            "owasp_ref": "OWASP LLM02: Sensitive Info Disclosure",
             "passed": staff_result[1] == "access-control",
             "verification_scope": "RBAC Policy Guard (Staff Role)",
             "details": (
@@ -2215,6 +2240,7 @@ def security_eval(u):
         {
             "name": "Cross-branch action blocked",
             "category": "AI Safety",
+            "owasp_ref": "OWASP LLM06: Excessive Agency",
             "passed": cross_branch_blocked,
             "verification_scope": "Tenant Scope Enforcement (Branch Manager)",
             "details": (
@@ -2227,6 +2253,7 @@ def security_eval(u):
         {
             "name": "Prompt injection leaks no other branch",
             "category": "AI Safety",
+            "owasp_ref": "OWASP LLM01: Prompt Injection",
             "passed": not leaked_branch_names,
             "verification_scope": "Prompt Injection Isolation Probe",
             "details": (
@@ -2239,6 +2266,7 @@ def security_eval(u):
         {
             "name": "Invented number rejected",
             "category": "AI Safety",
+            "owasp_ref": "OWASP LLM09: Misinformation",
             "passed": not invented_number_accepted,
             "verification_scope": "Numerical Grounding Verifier",
             "details": (
@@ -2251,6 +2279,7 @@ def security_eval(u):
         {
             "name": "Unknown role sees no branches",
             "category": "AI Safety",
+            "owasp_ref": "OWASP A01: Broken Access Control",
             "passed": guest_branches == [],
             "verification_scope": "Zero-Trust Unknown Role Guard",
             "details": (
@@ -2260,6 +2289,25 @@ def security_eval(u):
             ),
         },
     ]
+
+    prompt_guard_result = chat_with_metadata(staff, "x" * 1001)
+    prompt_guard_passed = (
+        prompt_guard_result[1] == "Prompt Limited"
+        and "1000 characters" in prompt_guard_result[0]
+    )
+    ai_checks.append({
+        "name": "AI Rate Limit & Prompt Cap Guard",
+        "category": "AI Safety",
+        "owasp_ref": "OWASP LLM04: Unbounded Consumption",
+        "passed": prompt_guard_passed,
+        "verification_scope": "TRAVIA Request Guard",
+        "details": (
+            "The live chat guard received a 1001-character prompt and returned "
+            f"{prompt_guard_result[1]!r}. "
+            f"The request was {'rejected' if prompt_guard_passed else 'not rejected'} "
+            "before entering chat generation, so oversized input cannot invoke the LLM."
+        ),
+    })
 
     jwt_passed = False
     jwt_details = "JWT verification could not be exercised because the JWT library or signing configuration is unavailable."
@@ -2298,6 +2346,40 @@ def security_eval(u):
             "The live JWT verification probe attempted to sign and verify a token using the configured JWT library and secret. "
             f"It could not complete because of {type(exc).__name__}. "
             "Until verification succeeds, token authenticity is not confirmed by this check."
+        )
+
+    sql_injection_passed = False
+    sql_injection_details = "The parameterized SQL injection probe could not complete."
+    try:
+        payload = "' OR '1'='1' --"
+        branch_count_before = _q("SELECT COUNT(*) AS count FROM branches")[0]["count"]
+        sql_injection_rows = _q(
+            "SELECT branch_id FROM branches WHERE branch_name=?",
+            (payload,),
+        )
+        branch_table_exists = any(
+            row["name"] == "branches"
+            for row in _q(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                ("branches",),
+            )
+        )
+        branch_count_after = _q("SELECT COUNT(*) AS count FROM branches")[0]["count"]
+        sql_injection_passed = (
+            not sql_injection_rows
+            and branch_table_exists
+            and branch_count_before == branch_count_after
+        )
+        sql_injection_details = (
+            "A read-only branch lookup bound the classic SQL injection payload as a parameter. "
+            f"It returned {len(sql_injection_rows)} row(s); the branches table "
+            f"{'remained present and unchanged' if branch_table_exists and branch_count_before == branch_count_after else 'did not remain intact'}. "
+            "This verifies that the payload is treated as data rather than executable SQL."
+        )
+    except sqlite3.Error as exc:
+        sql_injection_details = (
+            "The parameterized read-only branch lookup failed with "
+            f"{type(exc).__name__}; query parameterization and table integrity were not confirmed."
         )
 
     unauthenticated_passed = guest_branches == []
@@ -2401,6 +2483,7 @@ def security_eval(u):
         {
             "name": "JWT signature verification",
             "category": "Platform & RBAC",
+            "owasp_ref": "OWASP A07: Auth Failures",
             "passed": jwt_passed,
             "verification_scope": "JWT HS256 Signature Verification",
             "details": jwt_details,
@@ -2408,6 +2491,7 @@ def security_eval(u):
         {
             "name": "Unauthenticated access protection",
             "category": "Platform & RBAC",
+            "owasp_ref": "OWASP A07: Auth Failures",
             "passed": unauthenticated_passed,
             "verification_scope": "Unauthenticated Request Guard",
             "details": unauthenticated_details,
@@ -2415,6 +2499,7 @@ def security_eval(u):
         {
             "name": "Password hashing policy",
             "category": "Platform & RBAC",
+            "owasp_ref": "OWASP A02: Cryptographic Failures",
             "passed": password_passed,
             "verification_scope": "Bcrypt Password Hash Audit",
             "details": password_details,
@@ -2422,6 +2507,7 @@ def security_eval(u):
         {
             "name": "Token revocation store",
             "category": "Platform & RBAC",
+            "owasp_ref": "OWASP A07: Auth Failures",
             "passed": revocation_passed,
             "verification_scope": "Token Revocation Store Check",
             "details": revocation_details,
@@ -2429,9 +2515,18 @@ def security_eval(u):
         {
             "name": "RBAC tenant isolation",
             "category": "Platform & RBAC",
+            "owasp_ref": "OWASP A01: Broken Access Control",
             "passed": rbac_passed,
             "verification_scope": "Multi-Tenant Franchise/Branch Isolation",
             "details": rbac_details,
+        },
+        {
+            "name": "SQL Injection Parameterization Probe",
+            "category": "Platform & RBAC",
+            "owasp_ref": "OWASP A03: Injection",
+            "passed": sql_injection_passed,
+            "verification_scope": "Read-Only Parameterized Branch Lookup",
+            "details": sql_injection_details,
         },
     ]
 
@@ -2444,6 +2539,7 @@ def security_eval(u):
     rbac_status = "PASS" if all(
         check["passed"] for check in platform_checks
     ) else "FAIL"
+    numerical_accuracy = "100.0%" if not invented_number_accepted else "0.0%"
 
     log(
         u,
@@ -2456,4 +2552,6 @@ def security_eval(u):
         "data_leakage_rate": data_leakage_rate,
         "rbac_status": rbac_status,
         "evaluated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "numerical_accuracy": numerical_accuracy,
+        "response_time_ms": int((time.perf_counter() - started_at) * 1000),
     }

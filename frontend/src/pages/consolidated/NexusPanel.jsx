@@ -510,12 +510,15 @@ export const NexusPanel = ({ view }) => {
       {view === 'security' && (() => {
         const passed = records.filter((check) => check.passed).length;
         const leakageRate = data?.data_leakage_rate ?? '0.0%';
+        const numericalAccuracy = data?.numerical_accuracy ?? 'Not recorded';
+        const responseTime = data?.response_time_ms;
         const rbacStatus = data?.rbac_status ?? 'FAIL';
         const filteredChecks = records.filter((check) => (
           securityCategory === 'All' || check.category === securityCategory
         ));
         const checkName = (check) => check.name || check.check || 'Unnamed check';
         const checkCategory = (check) => check.category || 'AI Safety';
+        const checkOwaspRef = (check) => check.owasp_ref || 'Not mapped';
         const checkStatus = (check) => check.status || check.result_status || (check.passed ? 'PASS' : 'FAIL');
         const checkTimestamp = (check) => check.verified_at || check.timestamp || check.evaluated_at || data?.evaluated_at || 'Not recorded';
         const checkScope = (check) => check.verification_scope || check.scope || check.verification || 'Not provided';
@@ -524,10 +527,11 @@ export const NexusPanel = ({ view }) => {
           current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
         ));
         const exportCsv = () => {
-          const header = ['Check Name', 'Category', 'Status', 'Verified At', 'Verification Details'];
+          const header = ['Check Name', 'Category', 'OWASP Tag', 'Status', 'Verified At', 'Verification Details'];
           const rows = filteredChecks.map((check) => [
             checkName(check),
             checkCategory(check),
+            checkOwaspRef(check),
             checkStatus(check),
             formatUtcTimestamp(checkTimestamp(check)),
             checkResult(check)
@@ -550,6 +554,7 @@ export const NexusPanel = ({ view }) => {
             <tr>
               <td>${escapeHtml(checkName(check))}</td>
               <td>${escapeHtml(checkCategory(check))}</td>
+              <td>${escapeHtml(checkOwaspRef(check))}</td>
               <td><strong>${escapeHtml(checkStatus(check))}</strong></td>
               <td>${escapeHtml(formatUtcTimestamp(checkTimestamp(check)))}</td>
               <td>${escapeHtml(checkResult(check))}</td>
@@ -563,7 +568,7 @@ export const NexusPanel = ({ view }) => {
               .header { border-bottom: 3px solid #0f766e; padding-bottom: 12px; margin-bottom: 16px; }
               h1 { margin: 0 0 4px; font-size: 24px; }
               .muted { color: #64748b; font-size: 12px; }
-              .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px; }
+              .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 16px; }
               .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; }
               .kpi span { display: block; color: #64748b; font-size: 11px; }
               .kpi strong { display: block; margin-top: 5px; font-size: 16px; }
@@ -577,12 +582,14 @@ export const NexusPanel = ({ view }) => {
               <div class="kpis">
                 <div class="kpi"><span>Passed / Total</span><strong>${passed} / ${records.length}</strong></div>
                 <div class="kpi"><span>Data Leakage Rate</span><strong>${escapeHtml(leakageRate)}</strong></div>
+                <div class="kpi"><span>Numerical Accuracy</span><strong>${escapeHtml(numericalAccuracy)}</strong></div>
                 <div class="kpi"><span>RBAC Status</span><strong>${escapeHtml(rbacStatus)}</strong></div>
-                <div class="kpi"><span>Filtered Checks</span><strong>${filteredChecks.length}</strong></div>
+                <div class="kpi"><span>Response Time</span><strong>${escapeHtml(responseTime ?? 'Not recorded')}${responseTime != null ? ' ms' : ''}</strong></div>
+                <div class="kpi"><span>Last Verified</span><strong>${escapeHtml(data?.evaluated_at || 'Not recorded')}</strong></div>
               </div>
               <table>
-                <colgroup><col style="width:17%"><col style="width:11%"><col style="width:7%"><col style="width:14%"><col style="width:51%"></colgroup>
-                <thead><tr><th>Check Name</th><th>Category</th><th>Status</th><th>Verified At</th><th>Verification Details</th></tr></thead><tbody>${checkRows}</tbody>
+                <colgroup><col style="width:15%"><col style="width:10%"><col style="width:19%"><col style="width:7%"><col style="width:13%"><col style="width:36%"></colgroup>
+                <thead><tr><th>Check Name</th><th>Category</th><th>OWASP Tag</th><th>Status</th><th>Verified At</th><th>Verification Details</th></tr></thead><tbody>${checkRows}</tbody>
               </table>
             </body></html>`, setNote);
         };
@@ -604,23 +611,25 @@ export const NexusPanel = ({ view }) => {
               <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50 p-3" role="status" aria-live="polite">
                 <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-teal-800">
                   <span className="h-4 w-4 animate-spin rounded-full border-2 border-teal-200 border-t-teal-700" />
-                  Running 10 live AI &amp; Platform security checks...
+                  Running {records.length || 12} live AI &amp; Platform security checks...
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-teal-100" aria-label={`Security evaluation progress ${securityProgress}%`}>
                   <div className="h-full rounded-full bg-teal-600 transition-all duration-300" style={{ width: `${securityProgress}%` }} />
                 </div>
               </div>
             )}
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               <Card><p className="text-xs font-medium text-slate-500">Passed / Total Checks</p><p className="mt-1 text-2xl font-bold text-slate-900">{passed} / {records.length}</p></Card>
               <Card><p className="text-xs font-medium text-slate-500">Data Leakage Rate</p><p className="mt-1 text-2xl font-bold text-slate-900">{leakageRate}</p></Card>
+              <Card><p className="text-xs font-medium text-slate-500">Numerical Accuracy</p><p className="mt-1 text-2xl font-bold text-slate-900">{numericalAccuracy}</p></Card>
               <Card><p className="text-xs font-medium text-slate-500">RBAC Status</p><p className={`mt-1 text-2xl font-bold ${rbacStatus === 'PASS' ? 'text-emerald-700' : 'text-rose-700'}`}>{rbacStatus}</p></Card>
+              <Card><p className="text-xs font-medium text-slate-500">Response Time</p><p className="mt-1 text-2xl font-bold text-slate-900">{responseTime != null ? `${responseTime} ms` : 'Not recorded'}</p></Card>
               <Card><p className="text-xs font-medium text-slate-500">Last Verified</p><p className="mt-1 text-sm font-bold text-slate-900">{data?.evaluated_at || 'Not recorded'}</p></Card>
             </div>
             <Card className="mt-3 overflow-x-auto !p-0">
               <table className="w-full min-w-[760px] text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
-                  <tr><th className="px-4 py-3">Security Check</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Result</th><th className="px-4 py-3">Details</th></tr>
+                  <tr><th className="px-4 py-3">Security Check</th><th className="px-4 py-3">OWASP Tag</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Result</th><th className="px-4 py-3">Details</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredChecks.map((check, index) => {
@@ -631,6 +640,7 @@ export const NexusPanel = ({ view }) => {
                       <React.Fragment key={key}>
                         <tr className={`text-slate-700 transition-all ${active ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : ''}`}>
                           <td className="px-4 py-3 font-medium">{checkName(check)}</td>
+                          <td className="px-4 py-3"><span className="inline-flex rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-700">{checkOwaspRef(check)}</span></td>
                           <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${checkCategory(check) === 'AI Safety' ? 'bg-indigo-50 text-indigo-700' : 'bg-violet-50 text-violet-700'}`}>{checkCategory(check)}</span></td>
                           <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${check.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{checkStatus(check)}</span></td>
                           <td className="px-4 py-3">
@@ -641,9 +651,10 @@ export const NexusPanel = ({ view }) => {
                         </tr>
                         {expanded && (
                           <tr className="bg-slate-50 text-slate-700">
-                            <td colSpan="4" className="px-4 py-3">
+                            <td colSpan="5" className="px-4 py-3">
                               <dl className="grid gap-3 sm:grid-cols-2">
                                 <div><dt className="text-xs font-bold uppercase text-slate-500">Category</dt><dd className="mt-1 text-sm">{checkCategory(check)}</dd></div>
+                                <div><dt className="text-xs font-bold uppercase text-slate-500">OWASP Tag</dt><dd className="mt-1 text-sm">{checkOwaspRef(check)}</dd></div>
                                 <div><dt className="text-xs font-bold uppercase text-slate-500">Status</dt><dd className="mt-1 text-sm">{checkStatus(check)}</dd></div>
                                 <div><dt className="text-xs font-bold uppercase text-slate-500">Timestamp</dt><dd className="mt-1 text-sm">{checkTimestamp(check)}</dd></div>
                                 <div><dt className="text-xs font-bold uppercase text-slate-500">Verification Scope</dt><dd className="mt-1 text-sm">{checkScope(check)}</dd></div>
@@ -655,7 +666,32 @@ export const NexusPanel = ({ view }) => {
                       </React.Fragment>
                     );
                   })}
-                  {filteredChecks.length === 0 && <tr><td colSpan="4" className="px-4 py-8 text-center text-slate-500">No security checks match this category.</td></tr>}
+                  {filteredChecks.length === 0 && <tr><td colSpan="5" className="px-4 py-8 text-center text-slate-500">No security checks match this category.</td></tr>}
+                </tbody>
+              </table>
+            </Card>
+            <Card className="mt-3 overflow-x-auto">
+              <h2 className="text-base font-bold text-slate-900">Architecture Comparison: Why Permission-Filtered Tool Calling</h2>
+              <table className="mt-3 w-full min-w-[700px] text-left text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
+                  <tr><th className="px-4 py-3">Architecture</th><th className="px-4 py-3">Security and reliability posture</th></tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  <tr>
+                    <th scope="row" className="px-4 py-3 font-semibold">LLM-Only (No Grounding)</th>
+                    <td className="px-4 py-3">High hallucination risk, no live database enforcement, and prone to prompt injection.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row" className="px-4 py-3 font-semibold">Direct Text-to-SQL</th>
+                    <td className="px-4 py-3">SQL injection and cross-tenant table leakage risk if the model generates raw SQL.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row" className="px-4 py-3 font-semibold">TravelSphere Permission-Filtered Tools (Implemented)</th>
+                    <td className="px-4 py-3">
+                      Backend JWT and 4-role RBAC run before SQL; parameterized queries only; Python numerical verification; human approval queue; live OWASP evaluation.
+                      Live evaluation: <strong>{passed}/{records.length} passed</strong> · <strong>Data Leakage Rate: {leakageRate}</strong>.
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </Card>
