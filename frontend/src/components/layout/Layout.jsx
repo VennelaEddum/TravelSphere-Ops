@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { TraviaChat } from '../common/TraviaChat';
@@ -9,15 +9,14 @@ export const Layout = () => {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const showTravia = useLocation().pathname !== '/ai-assistant';
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] flex flex-col font-sans text-[#142B4A]">
-      {chatOpen && (
-        <div className="fixed bottom-24 right-4 z-50 w-[92vw] max-w-sm h-[65vh] max-h-[calc(100vh-7rem)] bg-slate-50 border border-slate-300 rounded-2xl shadow-xl p-3">
-          <TraviaChat />
-        </div>
+      {showTravia && chatOpen && <TraviaChat />}
+      {showTravia && (
+        <TraviaBot open={chatOpen} onClick={() => setChatOpen(!chatOpen)} />
       )}
-      <TraviaBot open={chatOpen} onClick={() => setChatOpen(!chatOpen)} />
 
       {/* Sidebar Navigation */}
       <Sidebar

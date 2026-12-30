@@ -16,7 +16,8 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import { sendAssistantChat } from '../../api/authApi';
-import { getLocalAssistantReply, resolveAssistantScopeLabel } from '../../utils/assistantIntents';
+import api from '../../api/client';
+import { resolveAssistantScopeLabel } from '../../utils/assistantIntents';
 
 const renderInline = (value, prefix) => {
   const nodes = [];
@@ -66,6 +67,8 @@ export const AIAssistant = () => {
 
   const [inputQuery, setInputQuery] = useState('');
   const [loading, setLoading] = useState(false);
+  const [approvalStatus, setApprovalStatus] = useState({});
+  const [approvalErrors, setApprovalErrors] = useState({});
   // Effective scope reported by the backend for the most recent response.
   const [lastDataScope, setLastDataScope] = useState(null);
   const messagesEndRef = useRef(null);
@@ -86,7 +89,7 @@ export const AIAssistant = () => {
           'Summarize network financial performance and target achievement',
           'Compare branch revenue, expenses, and cancellations this month',
           'Summarize network-wide revenue and identify top performing franchises',
-          'Check franchise compliance and license audit status across all regions',
+          'Audit overdue high-priority tasks and branch health across all regions',
           'Show me pending registration approvals and user counts by role',
           'Provide a system health overview and SQLite database status'
         ];
@@ -96,31 +99,31 @@ export const AIAssistant = () => {
           'Compare revenue, expenses, and cancellations across my branches',
           `How is my franchise (${user?.franchiseName || 'West Coast Tourism Holdings'}) performing this quarter?`,
           'Show revenue and booking breakdown across my branches',
-          'Which staff members in our franchise have the highest task completions?',
-          'Audit our SOP compliance score and upcoming renewal dates'
+          'Show open operational tasks across my branches',
+          'Audit overdue high-priority tasks and branch health across my branches'
         ];
       case ROLES.BRANCH_MANAGER:
       case ROLES.FRANCHISE_MANAGER:
         return [
           'Summarize this month’s revenue, expenses, and cancellation rate for my branch',
           'Why is my branch below its revenue target?',
-          `What is today's booking status for ${user?.branchName || 'Mumbai'} branch?`,
-          'Show operational task completion rate for my branch staff',
-          'Are there any pending customer vouchers or high priority tasks?',
-          'Review branch attendance punch logs and weekly roster'
+          `Show bookings and cancellation status for ${user?.branchName || 'Mumbai'} branch`,
+          'Show open operational tasks and due dates for my branch',
+          'Check audit status and operational health for my branch',
+          'Review branch compliance and operational health'
         ];
       case ROLES.STAFF:
         return [
-          'What are my assigned tasks and duties for today\'s shift?',
+          'Show my assigned open tasks',
           'Check customer booking details for reference BK-2026-001',
-          'Show me the standard operating procedure for visa submissions',
-          'What is my active shift schedule for this week?'
+          'Show my assigned open tasks and due dates',
+          'Show my assigned bookings'
         ];
       default:
         return [
-          'What are my assigned operational duties?',
-          'Show current branch booking metrics',
-          'Check system announcements and alerts'
+          'Show my assigned open tasks',
+          'Show my assigned bookings',
+          'Show active tour packages'
         ];
     }
   };
@@ -139,17 +142,6 @@ export const AIAssistant = () => {
     setMessages((prev) => [...prev, userMsg]);
     setInputQuery('');
 
-    const localReply = getLocalAssistantReply(textToSend, role, user);
-    if (localReply) {
-      setMessages((prev) => [...prev, {
-        id: (Date.now() + 1).toString(),
-        sender: 'assistant',
-        text: localReply,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      }]);
-      return;
-    }
-
     setLoading(true);
 
     try {
@@ -164,6 +156,9 @@ export const AIAssistant = () => {
         text: reply,
         agentSource: res?.agent_source,
         dataScope: responseScope,
+        toolsUsed: res?.tools_used || [],
+        mode: res?.mode || 'Rule-Based Fallback',
+        proposedAction: res?.proposed_action || null,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
       setMessages((prev) => [...prev, assistantMsg]);
@@ -172,11 +167,24 @@ export const AIAssistant = () => {
         id: (Date.now() + 1).toString(),
         sender: 'assistant',
         text: 'Sorry, I encountered an issue retrieving live data. Please try again or check backend connectivity.',
+        dataScope: resolveAssistantScopeLabel({ dataScope: lastDataScope, selectedBranch, branchName: user?.branchName }),
+        toolsUsed: ['Assistant'],
+        mode: 'Rule-Based Fallback',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
       setMessages((prev) => [...prev, errMsg]);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const submitProposedAction = async (message) => {
+    try {
+      await api.post('/nexus/approvals', message.proposedAction);
+      setApprovalStatus((current) => ({ ...current, [message.id]: true }));
+      setApprovalErrors((current) => ({ ...current, [message.id]: '' }));
+    } catch {
+      setApprovalErrors((current) => ({ ...current, [message.id]: 'Could not submit this action for approval.' }));
     }
   };
 
@@ -264,17 +272,32 @@ export const AIAssistant = () => {
                     : 'bg-white border border-slate-200 text-slate-800 rounded-tl-none space-y-1.5'
                 }`}
               >
-                {m.agentSource && (
-                  <span className="inline-flex mb-1 mr-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-teal-700">
-                    {m.agentSource}
-                  </span>
-                )}
-                {m.dataScope && (
-                  <span className="inline-flex mb-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold tracking-wide text-slate-600">
-                    Scope: {m.dataScope}
-                  </span>
+                {m.sender === 'assistant' && (
+                  <div className="flex flex-wrap gap-1">
+                    <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold tracking-wide text-slate-600">
+                      Scope: {m.dataScope || resolveAssistantScopeLabel({ dataScope: lastDataScope, selectedBranch, branchName: user?.branchName })}
+                    </span>
+                    <span className="inline-flex rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-teal-700">
+                      Agent/Tools Used: {(m.toolsUsed || (m.agentSource ? [m.agentSource] : [])).join(', ') || 'TRAVIA'}
+                    </span>
+                    <span className="inline-flex rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-indigo-700">
+                      {m.mode || 'Rule-Based Fallback'}
+                    </span>
+                  </div>
                 )}
                 <AssistantMarkdown text={m.text} />
+                {m.proposedAction && (
+                  <div>
+                    <button
+                      onClick={() => submitProposedAction(m)}
+                      disabled={approvalStatus[m.id]}
+                      className="mt-2 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                    >
+                      {approvalStatus[m.id] ? 'Submitted for approval' : 'Submit to Approval Queue'}
+                    </button>
+                    {approvalErrors[m.id] && <p className="mt-1 text-[10px] text-rose-600">{approvalErrors[m.id]}</p>}
+                  </div>
+                )}
                 <div
                   className={`text-[10px] text-right mt-1 font-medium ${
                     m.sender === 'user' ? 'text-slate-300' : 'text-slate-400'

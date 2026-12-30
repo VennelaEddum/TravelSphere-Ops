@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 
 const CSS = `
 @keyframes tvFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
@@ -10,8 +10,64 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){.tv-bot,.tv-eye,.tv-arm{animation:none}}
 `;
 
-export const TraviaBot = ({ open, onClick }) => (
-  <button onClick={onClick} aria-label={open ? 'Close TRAVIA' : 'Ask TRAVIA'} className="fixed bottom-3 right-3 z-50 flex items-end gap-1 group">
+export const TraviaBot = ({ open, onClick }) => {
+  const [position, setPosition] = useState(null);
+  const drag = useRef(null);
+
+  const handlePointerDown = (event) => {
+    if (event.button !== 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    drag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      left: rect.left,
+      top: rect.top,
+      moved: false
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handlePointerMove = (event) => {
+    const active = drag.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const dx = event.clientX - active.startX;
+    const dy = event.clientY - active.startY;
+    if (!active.moved && Math.hypot(dx, dy) <= 5) return;
+    active.moved = true;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setPosition({
+      left: Math.max(0, Math.min(Math.max(0, window.innerWidth - rect.width), active.left + dx)),
+      top: Math.max(0, Math.min(Math.max(0, window.innerHeight - rect.height), active.top + dy))
+    });
+  };
+
+  const handlePointerUp = (event) => {
+    const active = drag.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    drag.current = null;
+    if (!active.moved) onClick();
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onClick();
+    }
+  };
+
+  return (
+  <button
+    type="button"
+    onPointerDown={handlePointerDown}
+    onPointerMove={handlePointerMove}
+    onPointerUp={handlePointerUp}
+    onPointerCancel={() => { drag.current = null; }}
+    onKeyDown={handleKeyDown}
+    aria-label={open ? 'Close TRAVIA' : 'Ask TRAVIA'}
+    style={position || undefined}
+    className={`fixed z-50 flex items-end gap-1 group touch-none select-none ${position ? '' : 'bottom-3 right-3'}`}
+  >
     <style>{CSS}</style>
     <span className="mb-10 bg-white border border-teal-200 text-teal-800 text-xs font-bold rounded-2xl rounded-br-none px-3 py-2 shadow-md">
       {open ? 'Close' : 'Ask TRAVIA'}
@@ -32,4 +88,5 @@ export const TraviaBot = ({ open, onClick }) => (
       </svg>
     </span>
   </button>
-);
+  );
+};

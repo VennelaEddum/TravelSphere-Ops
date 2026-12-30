@@ -396,7 +396,7 @@ def _gemini_explanation(facts: dict) -> str | None:
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json={
                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": 256},
+                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024},
                 },
                 timeout=(3, 15),
             )

@@ -182,6 +182,8 @@ class AssignManagerRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str
     context: Optional[dict] = None
+    selectedBranch: Optional[Union[int, str]] = None
+    branch_id: Optional[int] = None
 
 class ChatResponse(BaseModel):
     reply: str
@@ -190,6 +192,9 @@ class ChatResponse(BaseModel):
     records_accessed: Optional[int] = 0
     is_demo: bool = True
     agent_source: Optional[Literal["AI_GENERATED", "RULE_BASED_FALLBACK"]] = None
+    tools_used: Optional[List[str]] = None
+    mode: Optional[str] = None
+    proposed_action: Optional[dict] = None
 
 # ==============================================================================
 # MILESTONE 2: CUSTOMER ENGAGEMENT & MARKETING SCHEMAS

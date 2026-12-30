@@ -2,6 +2,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 from backend.routes_data import get_auth_user
+from backend.schemas import ChatRequest, ChatResponse
 from backend.services import nexus
 
 router = APIRouter(prefix="/nexus", tags=["Module 6 - NEXUS & TRAVIA"])
@@ -21,6 +22,35 @@ def run(authorization, fn, *args):
         raise HTTPException(403, str(e))
     except ValueError as e:
         raise HTTPException(409, str(e))
+
+@router.post("/chat", response_model=ChatResponse)
+def chat(p: ChatRequest, authorization: Optional[str] = Header(None)):
+    user = get_auth_user(authorization)
+    selected_branch = p.selectedBranch
+    if selected_branch is None:
+        selected_branch = p.branch_id
+    if selected_branch is None and p.context:
+        selected_branch = p.context.get("branch") or p.context.get("branch_name")
+    reply, source, count, proposed_action = nexus.chat(
+        user,
+        p.message,
+        branch_id=p.branch_id,
+        selected_branch=selected_branch,
+        include_metadata=True,
+    )
+    mode, separator, tool = source.partition(" | ")
+    is_gemini = mode == "Gemini Live"
+    return ChatResponse(
+        reply=reply,
+        data_scope=f"NEXUS ({source})",
+        authorized_role=user.get("role", ""),
+        records_accessed=count,
+        is_demo=False,
+        agent_source="AI_GENERATED" if is_gemini else "RULE_BASED_FALLBACK",
+        tools_used=[tool] if separator and tool else [],
+        mode="Gemini Live" if is_gemini else "Rule-Based Fallback",
+        proposed_action=proposed_action,
+    )
 
 @router.get("/overview")
 def overview(authorization: Optional[str] = Header(None)):

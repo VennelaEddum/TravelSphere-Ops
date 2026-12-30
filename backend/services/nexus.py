@@ -146,6 +146,33 @@ def branches(u, pick=None):
     return result
 
 
+def branch_access_denied(u, msg, selected_branch=None):
+    if u.get("role") not in ("Franchise Owner", "Branch Manager", "Franchise Manager"):
+        return False
+    if selected_branch is not None:
+        _, denied = _resolve_selected_branch(u, selected_branch)
+        if denied:
+            return True
+
+    normalized = lambda value: re.sub(
+        r"\s+", " ",
+        re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()),
+    ).strip()
+    prompt = f" {normalized(msg)} "
+    allowed_ids = {branch["branch_id"] for branch in branches(u)}
+    for branch in _q("SELECT * FROM branches"):
+        if branch["branch_id"] in allowed_ids:
+            continue
+        for name in (branch.get("branch_name"), branch.get("city")):
+            name = normalized(name)
+            if name.endswith(" branch"):
+                name = name[:-7].strip()
+            if name and f" {name} " in prompt:
+                log(u, "DENIED", f"Branch outside scope: {branch['branch_name']}")
+                return True
+    return False
+
+
 def analyse(b):
     """All numbers come from SQL/Python, never from an LLM."""
 
@@ -507,6 +534,36 @@ def facts(u, msg, branch_id=None):
 
     has = lambda p: re.search(rf"\b(?:{p})", m)
 
+    if not manager and has(
+        r"revenue|finance|financial|profit|target|sales|expense|expenses|income|earnings|amount|branch performance"
+    ):
+        log(u, "DENIED", "Staff financial question")
+        return ["Finance data is not available for the Staff role."], "access-control"
+
+    all_branches = _q("SELECT * FROM branches")
+
+    def normalized(value):
+        return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(value or "").lower())).strip()
+
+    normalized_message = f" {normalized(m)} "
+    mentioned = []
+    for branch in all_branches:
+        names = [branch.get("branch_name"), branch.get("city")]
+        for name in names:
+            normalized_name = normalized(name)
+            if normalized_name:
+                if normalized_name.endswith(" branch"):
+                    normalized_name = normalized_name[:-7].strip()
+                if f" {normalized_name} " in normalized_message:
+                    mentioned.append(branch)
+                    break
+
+    allowed_ids = {b["branch_id"] for b in branches(u)}
+    outside = next((b for b in mentioned if b["branch_id"] not in allowed_ids), None)
+    if outside and u.get("role") in ("Franchise Owner", "Branch Manager", "Franchise Manager"):
+        log(u, "DENIED", f"Branch outside scope: {outside['branch_name']}")
+        return ["That branch is outside your access."], "access-control"
+
     if re.fullmatch(
         r"(hi+|hello|hey|namaste|good (morning|afternoon|evening))[ !.]*",
         m,
@@ -523,13 +580,6 @@ def facts(u, msg, branch_id=None):
 
     if has(r"help\b|who are you|what can you"):
         return [HELP], "TRAVIA"
-
-    if not manager and has(
-        "revenue|finance|profit|target|sales|branch performance"
-    ):
-        return [
-            "Finance data is not available for the Staff role."
-        ], "access-control"
 
     if has("package|tour|travel|trip|destination"):
         packages = _q(
@@ -553,18 +603,7 @@ def facts(u, msg, branch_id=None):
 
     mine = branches(u, branch_id)
 
-    # Only search names inside the user's authorized branch scope.
-    named = [
-        b for b in mine
-        if (
-            b.get("branch_name")
-            and b["branch_name"].lower() in m
-        )
-        or (
-            b.get("city")
-            and b["city"].lower() in m
-        )
-    ]
+    named = [b for b in mine if b["branch_id"] in {x["branch_id"] for x in mentioned}]
 
     if branch_id is not None and not mine:
         return [
@@ -581,7 +620,7 @@ def facts(u, msg, branch_id=None):
 
     marks = ",".join("?" * len(ids)) or "NULL"
 
-    if has("approval|pending request") and manager:
+    if has("approval|pending request") and manager and not has("registration"):
         pending = [
             r for r in queue(u)
             if r["status"] == "Pending"
@@ -597,7 +636,12 @@ def facts(u, msg, branch_id=None):
             "NEXUS",
         )
 
-    if has("task|overdue|duty|duties|shift|work"):
+    if (
+        has("task|overdue|duty|duties|shift|work")
+        and not has(r"worst|weakest|most overdue")
+        and not has(r"compare|comparison")
+        and not has(r"audit|sop|compliance|renewal")
+    ):
         if manager:
             where = f"branch_id IN ({marks})"
             args = ids
@@ -624,7 +668,7 @@ def facts(u, msg, branch_id=None):
             "Workforce Agent",
         )
 
-    if has("booking|cancel|seat"):
+    if has("booking|cancel|seat") and not has(r"compare|comparison"):
         if manager:
             where = f"branch_id IN ({marks})"
             args = ids
@@ -662,6 +706,130 @@ def facts(u, msg, branch_id=None):
         analyse(b)
         for b in mine
     ]
+
+    if has(r"registration|user counts?|users by role"):
+        if not manager:
+            return ["Registration and user administration data is available to managers only."], "access-control"
+        scope_sql = ""
+        scope_args = []
+        if u.get("role") in ("Franchise Owner", "Franchise Manager"):
+            scope_sql = " WHERE franchise_id=?"
+            scope_args.append(u.get("franchiseId"))
+        elif u.get("role") == "Branch Manager":
+            scope_sql = " WHERE branch_id=?"
+            scope_args.append(u.get("branchId"))
+        user_counts = _q(
+            "SELECT role, COUNT(*) AS total FROM users"
+            + scope_sql + " GROUP BY role ORDER BY role",
+            scope_args,
+        )
+        role_counts = ", ".join(
+            f"{row['role']}: {row['total']}"
+            for row in user_counts
+        ) or "no users found"
+        output = [f"Users by role: {role_counts}."]
+        if u.get("role") == "Super Admin":
+            pending = _q(
+                "SELECT COUNT(*) AS total FROM registration_requests WHERE UPPER(status)='PENDING'"
+            )[0]["total"]
+            output.insert(0, f"Pending registration approvals: {pending}.")
+        else:
+            output.insert(0, "Pending registration approvals are visible to Super Admin only.")
+        return output, "NEXUS"
+
+    if has(r"system health|database status|sqlite|table counts?|system overview"):
+        if not manager:
+            return ["System health details are available to managers only."], "access-control"
+        tables = _q(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+        counts = []
+        for table in tables:
+            name = table["name"].replace('"', '""')
+            count = _q(f'SELECT COUNT(*) AS total FROM "{name}"')[0]["total"]
+            counts.append(f"{table['name']}: {count} rows")
+        return (
+            [f"SQLite is available with {len(tables)} tables."]
+            + counts,
+            "NEXUS",
+        )
+
+    if has(r"audit|sop|compliance|renewal"):
+        output = []
+        for record in data:
+            overdue = next(
+                (finding["detail"] for finding in record["findings"] if finding["agent"] == "audit"),
+                "No overdue high-priority tasks found.",
+            )
+            output.append(
+                f"{record['branch']}: operational health "
+                f"{record['score'] if record['score'] is not None else 'n/a'}/100; {overdue}"
+            )
+        return output or ["No branch is assigned to your account."], "Audit & Compliance Agent"
+
+    if has(r"compare|comparison|across .* branches|between .* branches"):
+        if len(mine) < 2:
+            return ["Branch comparisons require at least two branches in your authorized scope."], "Booking Agent"
+        today = date.today()
+        start = end = None
+        explicit = re.search(
+            r"\b(20\d{2}-\d{2}-\d{2})(?:\s+(?:to|through|and)\s+(20\d{2}-\d{2}-\d{2}))?\b",
+            m,
+        )
+        if explicit:
+            start = explicit.group(1)
+            end = explicit.group(2) or start
+        elif "this month" in m:
+            start = today.replace(day=1).isoformat()
+            end = today.isoformat()
+        elif "last 30 days" in m:
+            start = (today - timedelta(days=29)).isoformat()
+            end = today.isoformat()
+        results = []
+        for branch in mine:
+            date_filter = ""
+            params = [branch["branch_id"]]
+            if start:
+                date_filter = " AND date(COALESCE(created_at, travel_date)) BETWEEN ? AND ?"
+                params.extend([start, end])
+            stats = _q(
+                """
+                SELECT COUNT(*) AS bookings,
+                       COALESCE(SUM(amount),0) AS revenue,
+                       COALESCE(SUM(lower(status) LIKE 'cancel%'),0) AS cancellations
+                FROM bookings WHERE branch_id=?
+                """ + date_filter,
+                params,
+            )[0]
+            results.append(
+                f"{branch['branch_name']}: {stats['bookings']} bookings, "
+                f"Rs {stats['revenue']:,.0f} booked, {stats['cancellations']} cancellations"
+            )
+        period = f" from {start} through {end}" if start else ""
+        return [f"Branch comparison{period}:", *results], "Booking Agent"
+
+    if has(r"worst|weakest|most overdue") and has(r"overdue|past due"):
+        ranked = []
+        for branch in mine:
+            overdue = _q(
+                """
+                SELECT COUNT(*) AS total FROM tasks
+                WHERE branch_id=? AND status!='Completed' AND due_date<date('now')
+                """,
+                (branch["branch_id"],),
+            )[0]["total"]
+            ranked.append((overdue, branch))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        if not ranked or ranked[0][0] == 0:
+            return ["No overdue tasks were found in your authorized branches."], "Workforce Agent"
+        top = ranked[0][0]
+        return (
+            [
+                f"Worst branch by overdue tasks: {branch['branch_name']} ({count} overdue task(s))."
+                for count, branch in ranked if count == top
+            ],
+            "Workforce Agent",
+        )
 
     if has("feedback|customer|rating|review|complaint"):
         feedback = _q(
@@ -797,7 +965,7 @@ def gemini(question, context, past):
     if not key:
         return None
 
-    model = api_key("GEMINI_MODEL") or "gemini-3.8-flash"
+    model = api_key("GEMINI_MODEL") or "gemini-3.5-flash-lite"
 
     system = (
         "You are TRAVIA, the assistant inside TravelSphere Ops. "
@@ -819,6 +987,7 @@ def gemini(question, context, past):
     ]
 
     body = {
+        "generationConfig": {"maxOutputTokens": 1024},
         "systemInstruction": {
             "parts": [{"text": system}]
         },
@@ -850,6 +1019,10 @@ def gemini(question, context, past):
             if not candidates:
                 return None
 
+            candidate = candidates[0]
+            if candidate.get("finishReason") not in (None, "STOP"):
+                return None
+
             parts = candidates[0].get(
                 "content", {}
             ).get("parts", [])
@@ -860,7 +1033,15 @@ def gemini(question, context, past):
                 if p.get("text")
             ).strip()
 
-            return answer or None
+            if not answer:
+                return None
+            if (
+                answer.count("```") % 2
+                or answer.count("**") % 2
+                or answer.count("`") % 2
+            ):
+                return None
+            return answer
 
         except urllib.error.HTTPError as error:
             print(f"Gemini HTTP error: {error.code}")
@@ -1012,7 +1193,50 @@ def remember(u, msg):
     return text
 
 
-def chat(u, msg, branch_id=None):
+def _resolve_selected_branch(u, selected_branch):
+    if selected_branch is None or str(selected_branch).strip().lower() in {
+        "", "all", "all branches", "network", "network-wide", "network wide",
+    }:
+        return None, False
+
+    all_branches = _q("SELECT branch_id, branch_name, city FROM branches")
+    selected = None
+    if isinstance(selected_branch, int) or str(selected_branch).isdigit():
+        selected_id = int(selected_branch)
+        selected = next(
+            (b for b in all_branches if b["branch_id"] == selected_id),
+            None,
+        )
+    else:
+        def clean(value):
+            normalized = re.sub(
+                r"\s+", " ",
+                re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()),
+            ).strip()
+            return normalized[:-7].strip() if normalized.endswith(" branch") else normalized
+
+        requested = clean(selected_branch)
+        selected = next(
+            (
+                b for b in all_branches
+                if requested in {
+                    clean(b.get(key))
+                    for key in ("branch_name", "city")
+                }
+            ),
+            None,
+        )
+
+    if selected is None:
+        return None, True
+    allowed_ids = {b["branch_id"] for b in branches(u)}
+    if selected["branch_id"] not in allowed_ids:
+        log(u, "DENIED", f"Branch outside scope: {selected['branch_name']}")
+        return None, True
+    return selected["branch_id"], False
+
+
+def _chat(u, msg, branch_id=None):
     msg = msg.strip()[:1000]
 
     if too_fast(u):
@@ -1029,7 +1253,7 @@ def chat(u, msg, branch_id=None):
         if not allowed:
             log(
                 u,
-                "denied.branch_selection",
+                "DENIED",
                 f"branch {branch_id}",
             )
 
@@ -1126,6 +1350,66 @@ def chat(u, msg, branch_id=None):
     log(u, "travia.chat", tool)
 
     return reply, source, len(lines)
+
+
+def chat_with_metadata(u, msg, branch_id=None, selected_branch=None):
+    if selected_branch is not None:
+        resolved_branch, denied = _resolve_selected_branch(u, selected_branch)
+        if denied:
+            return (
+                "That branch is outside your access.",
+                "Rule-Based (access-control) | access-control",
+                0,
+                None,
+            )
+        if resolved_branch is not None:
+            branch_id = resolved_branch
+
+    reply, source, count = _chat(u, msg, branch_id)
+    proposed_action = None
+    message = msg.lower()
+    if (
+        u.get("role") in MANAGERS
+        and not source.startswith("Rate Limited")
+        and re.search(r"\b(worst|weakest)\b", message)
+        and re.search(r"\boverdue\b", message)
+        and re.search(r"\b(submit|approval|recovery|action)\b", message)
+    ):
+        ranked = []
+        for branch in branches(u, branch_id):
+            total = _q(
+                """
+                SELECT COUNT(*) AS total FROM tasks
+                WHERE branch_id=? AND status!='Completed' AND due_date<date('now')
+                """,
+                (branch["branch_id"],),
+            )[0]["total"]
+            ranked.append((total, branch))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        if ranked and ranked[0][0] > 0:
+            branch = ranked[0][1]
+            if any(f["agent"] == "workforce" for f in analyse(branch)["findings"]):
+                submit(u, branch["branch_id"], "workforce")
+                proposed_action = {
+                    "branch_id": branch["branch_id"],
+                    "agent": "workforce",
+                    "title": "Clear overdue tasks",
+                }
+    return reply, source, count, proposed_action
+
+
+def chat(
+    u, msg, branch_id=None, selected_branch=None, selectedBranch=None,
+    include_metadata=False,
+):
+    selected = selected_branch if selected_branch is not None else selectedBranch
+    result = chat_with_metadata(
+        u,
+        msg,
+        branch_id=branch_id,
+        selected_branch=selected,
+    )
+    return result if include_metadata else result[:3]
 
 
 def history(u):

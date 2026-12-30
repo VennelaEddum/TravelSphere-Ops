@@ -1093,11 +1093,34 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
     user = get_auth_user(authorization)
     from backend.finance_agent import answer_finance_question
 
+    role = user.get("role")
+    query = req.message.lower().strip()
+    if role == "Staff" and re.search(
+        r"\b(revenue|finance|financial|profit|target|sales|expense|expenses|income|earnings|amount|branch performance)\b",
+        query,
+    ):
+        from backend.services import nexus
+        nexus.log(user, "DENIED", "Staff financial question")
+        return ChatResponse(
+            reply="Finance data is not available for the Staff role.",
+            data_scope="Personal (Staff Level)",
+            authorized_role=role,
+            records_accessed=0,
+            is_demo=False,
+            agent_source="RULE_BASED_FALLBACK",
+            tools_used=["access-control"],
+            mode="Rule-Based Fallback",
+        )
+
     # Optional UI context: the branch selected in the app header plus any
     # explicit reporting period. The selection can only NARROW the caller's
     # permitted scope — _finance_scope still enforces RBAC server-side.
     context = req.context or {}
-    context_branch = context.get("branch") or context.get("branch_name")
+    context_branch = req.selectedBranch
+    if context_branch is None:
+        context_branch = req.branch_id
+    if context_branch is None:
+        context_branch = context.get("branch") or context.get("branch_name")
     context_start = context.get("start_date")
     context_end = context.get("end_date")
     if not isinstance(context_start, str):
@@ -1113,12 +1136,20 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
         }:
             conn = get_connection()
             try:
-                row = conn.execute(
-                    """SELECT branch_id, branch_name FROM branches
-                       WHERE is_active = 1
-                         AND (LOWER(branch_name) = LOWER(?) OR LOWER(city) = LOWER(?))""",
-                    (branch_name, branch_name),
-                ).fetchone()
+                if branch_name.isdigit():
+                    row = conn.execute(
+                        """SELECT branch_id, branch_name FROM branches
+                           WHERE is_active = 1 AND branch_id = ?""",
+                        (int(branch_name),),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        """SELECT branch_id, branch_name FROM branches
+                           WHERE is_active = 1
+                             AND (LOWER(branch_name) = LOWER(?) OR LOWER(city) = LOWER(?)
+                                  OR LOWER(branch_name) = LOWER(?))""",
+                        (branch_name, branch_name, branch_name + " Branch"),
+                    ).fetchone()
             finally:
                 conn.close()
             if row is None:
@@ -1132,8 +1163,24 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
                     authorized_role=user.get("role"),
                     records_accessed=0,
                     is_demo=False,
+                    agent_source="RULE_BASED_FALLBACK",
+                    tools_used=["access-control"],
+                    mode="Rule-Based Fallback",
                 )
             selected_branch_id = row["branch_id"]
+
+    from backend.services import nexus
+    if nexus.branch_access_denied(user, req.message, selected_branch_id):
+        return ChatResponse(
+            reply="That branch is outside your access.",
+            data_scope="NEXUS (access-control)",
+            authorized_role=user.get("role"),
+            records_accessed=0,
+            is_demo=False,
+            agent_source="RULE_BASED_FALLBACK",
+            tools_used=["access-control"],
+            mode="Rule-Based Fallback",
+        )
 
     try:
         finance_answer = answer_finance_question(
@@ -1153,14 +1200,18 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
             authorized_role=user.get("role"),
             records_accessed=0,
             is_demo=False,
+            agent_source="RULE_BASED_FALLBACK",
+            tools_used=["Finance Agent"],
+            mode="Rule-Based Fallback",
         )
     if finance_answer is not None:
+        finance_answer["tools_used"] = ["Finance Agent"]
+        finance_answer["mode"] = "Rule-Based Fallback"
+        finance_answer.setdefault("agent_source", "RULE_BASED_FALLBACK")
         return ChatResponse(**finance_answer)
-    role = user.get("role")
     user_id = user.get("userId")
     branch_id = user.get("branchId")
     franchise_id = user.get("franchiseId")
-    query = req.message.lower().strip()
 
     # Booking reference lookup (e.g. "BK-2026-001" or "TS-BK-2026-901"),
     # strictly bounded by the caller's role scope.
@@ -1216,6 +1267,9 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
                 authorized_role=role,
                 records_accessed=0,
                 is_demo=False,
+                agent_source="RULE_BASED_FALLBACK",
+                tools_used=["Booking Agent"],
+                mode="Rule-Based Fallback",
             )
 
         if row:
@@ -1240,6 +1294,9 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
                 authorized_role=role,
                 records_accessed=1,
                 is_demo=False,
+                agent_source="RULE_BASED_FALLBACK",
+                tools_used=["Booking Agent"],
+                mode="Rule-Based Fallback",
             )
 
         conn.close()
@@ -1253,21 +1310,13 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
             authorized_role=role,
             records_accessed=0,
             is_demo=False,
+            agent_source="RULE_BASED_FALLBACK",
+            tools_used=["Booking Agent"],
+            mode="Rule-Based Fallback",
         )
 
-    # NEXUS operational intelligence.
-    # Finance questions and booking-reference lookups are handled above.
-    nexus_terms = (
-        "task", "overdue", "pending", "approval", "approvals",
-        "tour package", "tour packages", "feedback", "rating",
-        "compliance", "audit", "branch comparison", "compare branches",
-        "best branch", "worst branch", "operational health",
-        "performance", "recovery plan", "action plan", "workforce",
-        "summary", "overview", "weakest branch", "customer review",
-        "complaint", "shift", "duty"
-    )
-
-    if any(term in query for term in nexus_terms):
+    # Keep general and operational questions on NEXUS instead of a global summary.
+    if query:
         from backend.services import nexus
 
         try:
@@ -1277,17 +1326,16 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
                     detail="Too many assistant questions. Please wait a minute."
                 )
 
-            reply, source, count = nexus.chat(
+            reply, source, count, proposed_action = nexus.chat(
                 user,
                 req.message,
-                branch_id=selected_branch_id
+                branch_id=req.branch_id,
+                selected_branch=selected_branch_id,
+                include_metadata=True,
             )
 
-            ai_source = (
-                "AI_GENERATED"
-                if source.startswith("Gemini Live")
-                else "RULE_BASED_FALLBACK"
-            )
+            mode, separator, tool = source.partition(" | ")
+            is_gemini = mode == "Gemini Live"
 
             return ChatResponse(
                 reply=reply,
@@ -1295,7 +1343,10 @@ def assistant_chat(req: ChatRequest, authorization: Optional[str] = Header(None)
                 authorized_role=role,
                 records_accessed=count,
                 is_demo=False,
-                agent_source=ai_source
+                agent_source="AI_GENERATED" if is_gemini else "RULE_BASED_FALLBACK",
+                tools_used=[tool] if separator and tool else [],
+                mode="Gemini Live" if is_gemini else "Rule-Based Fallback",
+                proposed_action=proposed_action,
             )
 
         except nexus.Denied as exc:
