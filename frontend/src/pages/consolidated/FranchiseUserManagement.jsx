@@ -20,7 +20,9 @@ import {
   UserX,
   RefreshCw,
   UserPlus,
-  GitBranch
+  GitBranch,
+  Send,
+  Pencil
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -30,29 +32,56 @@ import { Modal } from '../../components/common/Modal';
 import { Drawer } from '../../components/common/Drawer';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { EmptyState } from '../../components/common/EmptyState';
-import { INITIAL_FRANCHISES } from '../../mock/franchiseData';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
-import { fetchAllUsers, toggleUserActive, createStaffAccount } from '../../api/authApi';
+import {
+  fetchAllUsers,
+  fetchUsersDirectory,
+  toggleUserActive,
+  createStaffAccount,
+  adminUpdateUser,
+  fetchFranchisesLive,
+  fetchBranchesLive
+} from '../../api/authApi';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
+import {
+  EMPTY_JOB_TITLE_FILTER,
+  deriveJobTitleOptions,
+  filterUserRecords
+} from '../../utils/module1TourSteps';
 import { NetworkSetupPanel } from './NetworkSetupPanel';
+import { RegistrationApprovalsPanel, InvitationsPanel } from './InvitationsAndApprovalsPanel';
 
 export const FranchiseUserManagement = () => {
   const { user } = useAuth();
+  const isSuperAdmin = user?.role === ROLES.SUPER_ADMIN;
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') || 'directory';
-  const [activeTab, setActiveTab] = useState(['users', 'network'].includes(initialTab) ? initialTab : 'directory');
+  const validTabs = isSuperAdmin
+    ? ['directory', 'users', 'network', 'approvals', 'invitations']
+    : ['directory', 'users', 'network'];
+  const [activeTab, setActiveTab] = useState(validTabs.includes(initialTab) ? initialTab : 'directory');
 
   // Sync tab with URL
+  useEffect(() => {
+    const requested = searchParams.get('tab');
+    if (requested && validTabs.includes(requested) && requested !== activeTab) {
+      setActiveTab(requested);
+    }
+  }, [searchParams, activeTab, validTabs]);
+
   const handleTabChange = (tab) => {
+    setUserActionMsg(null);
     setActiveTab(tab);
     setSearchParams({ tab });
   };
 
   // ==========================================
-  // FRANCHISE DIRECTORY STATE
+  // LIVE FRANCHISE DIRECTORY STATE
   // ==========================================
-  const [franchises, setFranchises] = useState(INITIAL_FRANCHISES);
+  const [franchises, setFranchises] = useState([]);
+  const [liveFranchises, setLiveFranchises] = useState([]);
+  const [liveBranches, setLiveBranches] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -79,10 +108,15 @@ export const FranchiseUserManagement = () => {
   // USER MANAGEMENT STATE
   // ==========================================
   const [usersList, setUsersList] = useState([]);
+  const [availableJobTitles, setAvailableJobTitles] = useState([]);
+  const [hasEmptyJobTitle, setHasEmptyJobTitle] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('ALL');
+  const [userJobTitleFilter, setUserJobTitleFilter] = useState('ALL');
+  const [userStatusFilter, setUserStatusFilter] = useState('ALL');
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
+  const [editUserModal, setEditUserModal] = useState(null);
   const [staffForm, setStaffForm] = useState({
     fullName: '',
     email: '',
@@ -93,21 +127,82 @@ export const FranchiseUserManagement = () => {
   });
   const [userActionMsg, setUserActionMsg] = useState(null);
 
+  const loadDirectoryData = async () => {
+    try {
+      const [fRows, bRows] = await Promise.all([fetchFranchisesLive(), fetchBranchesLive()]);
+      setLiveFranchises(fRows || []);
+      setLiveBranches(bRows || []);
+      const fMap = Object.fromEntries((fRows || []).map((f) => [f.franchise_id, f]));
+      const mapped = (bRows || []).map((b) => {
+        const parent = fMap[b.franchise_id] || {};
+        return {
+          id: b.branch_id,
+          code: parent.code ? `${parent.code}-B${b.branch_id}` : `BR-${b.branch_id}`,
+          name: b.branch_name,
+          address: parent.franchise_name || b.franchise_name || 'Franchise Branch',
+          city: b.city || 'India',
+          state: parent.headquarters || '',
+          ownerName: parent.owner_name || 'Assigned Principal',
+          ownerEmail: parent.owner_email || '—',
+          managerName: b.manager_names || 'Unassigned',
+          phone: `${b.active_users || 0} active users`,
+          status: b.is_active ? 'Active' : 'Inactive',
+        };
+      });
+      setFranchises(mapped);
+    } catch (err) {
+      console.error('Failed to load live franchise directory:', err);
+    }
+  };
+
   const loadUsers = async () => {
     setUsersLoading(true);
     try {
-      const data = await fetchAllUsers(userRoleFilter);
-      setUsersList(data);
+      const data = await fetchUsersDirectory({ roleFilter: userRoleFilter });
+      setUsersList(data?.users || []);
+      setAvailableJobTitles(Array.isArray(data?.available_titles) ? data.available_titles : []);
+      setHasEmptyJobTitle(Boolean(data?.has_empty_title));
     } catch (err) {
-      console.error('Failed to load users:', err);
+      try {
+        const fallbackUsers = await fetchAllUsers(userRoleFilter);
+        setUsersList(fallbackUsers || []);
+      } catch (innerErr) {
+        console.error('Failed to load users:', innerErr || err);
+      }
     } finally {
       setUsersLoading(false);
     }
   };
 
   useEffect(() => {
+    loadDirectoryData();
+  }, []);
+
+  useEffect(() => {
     loadUsers();
   }, [userRoleFilter]);
+
+  const handleSaveUserEdit = async (e) => {
+    e.preventDefault();
+    if (!editUserModal) return;
+    try {
+      const payload = {
+        fullName: editUserModal.full_name,
+        phone: editUserModal.phone || undefined,
+        title: editUserModal.title || undefined,
+        city: editUserModal.city || undefined,
+        role: editUserModal.role,
+        franchiseId: editUserModal.franchise_id ? Number(editUserModal.franchise_id) : undefined,
+        branchId: editUserModal.branch_id ? Number(editUserModal.branch_id) : undefined,
+      };
+      const res = await adminUpdateUser(editUserModal.id, payload);
+      setUserActionMsg({ type: 'success', text: res.message || 'User updated successfully.' });
+      setEditUserModal(null);
+      await loadUsers();
+    } catch (err) {
+      setUserActionMsg({ type: 'error', text: err.message || 'Failed to update user.' });
+    }
+  };
 
   const handleToggleUserStatus = async (targetUser) => {
     try {
@@ -155,15 +250,13 @@ export const FranchiseUserManagement = () => {
     return matchesSearch && matchesStatus;
   });
 
-  const filteredUsers = usersList.filter((u) => {
-    const q = userSearch.toLowerCase().trim();
-    const matchesSearch = !q ||
-      u.full_name?.toLowerCase().includes(q) ||
-      u.email?.toLowerCase().includes(q) ||
-      u.branch_name?.toLowerCase().includes(q) ||
-      u.role?.toLowerCase().includes(q);
-    const matchesRole = userRoleFilter === 'ALL' || u.role === userRoleFilter;
-    return matchesSearch && matchesRole;
+  const jobTitleOptions = deriveJobTitleOptions(usersList, availableJobTitles, hasEmptyJobTitle);
+
+  const filteredUsers = filterUserRecords(usersList, {
+    search: userSearch,
+    roleFilter: userRoleFilter,
+    titleFilter: userJobTitleFilter,
+    statusFilter: userStatusFilter
   });
 
   const totalBranches = franchises.length;
@@ -185,15 +278,15 @@ export const FranchiseUserManagement = () => {
           </Badge>
         }
         actions={
-          activeTab === 'network' ? null : activeTab === 'directory' ? (
-            <Button variant="primary" size="md" icon={Plus} onClick={() => setIsAddModalOpen(true)}>
-              Add Franchise Outlet
-            </Button>
-          ) : (
+          activeTab === 'users' ? (
             <Button variant="primary" size="md" icon={UserPlus} onClick={() => setIsAddStaffOpen(true)}>
               Provision Staff Account
             </Button>
-          )
+          ) : activeTab === 'directory' ? (
+            <Button variant="primary" size="md" icon={Plus} onClick={() => handleTabChange('network')}>
+              Manage Franchises &amp; Branches
+            </Button>
+          ) : null
         }
       />
 
@@ -254,7 +347,40 @@ export const FranchiseUserManagement = () => {
           <GitBranch className="w-4 h-4" />
           <span>Franchises &amp; Branches</span>
         </button>
+
+        {isSuperAdmin && (
+          <>
+            <button
+              onClick={() => handleTabChange('approvals')}
+              className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition-colors ${
+                activeTab === 'approvals'
+                  ? 'border-teal-600 text-teal-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>Registration Approvals</span>
+            </button>
+            <button
+              onClick={() => handleTabChange('invitations')}
+              className={`pb-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition-colors ${
+                activeTab === 'invitations'
+                  ? 'border-teal-600 text-teal-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Send className="w-4 h-4" />
+              <span>Email Invitations</span>
+            </button>
+          </>
+        )}
       </div>
+
+      {/* ==================================================================== */}
+      {/* SUPER ADMIN: APPROVAL QUEUE & EMAIL INVITATIONS                      */}
+      {/* ==================================================================== */}
+      {isSuperAdmin && activeTab === 'approvals' && <RegistrationApprovalsPanel onMessage={setUserActionMsg} />}
+      {isSuperAdmin && activeTab === 'invitations' && <InvitationsPanel onMessage={setUserActionMsg} />}
 
       {/* ==================================================================== */}
       {/* TAB 3 (rendered first): LIVE FRANCHISES & BRANCHES                   */}
@@ -415,9 +541,10 @@ export const FranchiseUserManagement = () => {
                 />
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Filter className="w-4 h-4 text-slate-400" />
                 <select
+                  aria-label="Filter by Role"
                   value={userRoleFilter}
                   onChange={(e) => setUserRoleFilter(e.target.value)}
                   className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
@@ -427,6 +554,31 @@ export const FranchiseUserManagement = () => {
                   <option value="Franchise Owner">Franchise Owner</option>
                   <option value="Branch Manager">Branch Manager</option>
                   <option value="Staff">Staff</option>
+                </select>
+                <select
+                  aria-label="Filter by Job Title"
+                  data-tour-id="users-job-title-filter"
+                  value={userJobTitleFilter}
+                  onChange={(e) => setUserJobTitleFilter(e.target.value)}
+                  className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
+                >
+                  <option value="ALL">All Job Titles</option>
+                  {jobTitleOptions.titles.map((title) => (
+                    <option key={title} value={title}>{title}</option>
+                  ))}
+                  {jobTitleOptions.hasEmptyTitle && (
+                    <option value={EMPTY_JOB_TITLE_FILTER}>Unassigned Job Title</option>
+                  )}
+                </select>
+                <select
+                  aria-label="Filter by Account Status"
+                  value={userStatusFilter}
+                  onChange={(e) => setUserStatusFilter(e.target.value)}
+                  className="text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
+                >
+                  <option value="ALL">All Status</option>
+                  <option value="ACTIVE">Active</option>
+                  <option value="INACTIVE">Suspended</option>
                 </select>
                 <Button variant="secondary" size="sm" icon={RefreshCw} onClick={loadUsers} disabled={usersLoading} />
               </div>
@@ -440,6 +592,7 @@ export const FranchiseUserManagement = () => {
                     <th className="py-3 px-4 font-semibold">Assigned Role</th>
                     <th className="py-3 px-4 font-semibold">Job Title</th>
                     <th className="py-3 px-4 font-semibold">Branch Assignment</th>
+                    <th className="py-3 px-4 font-semibold">Email Verified</th>
                     <th className="py-3 px-4 font-semibold">Account Status</th>
                     <th className="py-3 px-4 font-semibold text-right">Access Controls</th>
                   </tr>
@@ -475,13 +628,27 @@ export const FranchiseUserManagement = () => {
                         )}
                       </td>
                       <td className="py-3.5 px-4">
+                        <Badge variant={u.email_verified !== 0 ? 'success' : 'warning'} size="sm">
+                          {u.email_verified !== 0 ? 'Verified' : 'Unverified'}
+                        </Badge>
+                      </td>
+                      <td className="py-3.5 px-4">
                         <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${
                           u.is_active ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
                         }`}>
                           {u.is_active ? 'Active' : 'Suspended'}
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 text-right">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1">
+                        {isSuperAdmin && (
+                          <button
+                            onClick={() => setEditUserModal({ ...u })}
+                            title="Edit User Role & Scope"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-colors"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           onClick={() => handleToggleUserStatus(u)}
                           title={u.is_active ? 'Deactivate User' : 'Activate User'}
@@ -494,6 +661,13 @@ export const FranchiseUserManagement = () => {
                       </td>
                     </tr>
                   ))}
+                  {filteredUsers.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        No users match the selected search and filter criteria.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -575,6 +749,93 @@ export const FranchiseUserManagement = () => {
             </div>
           </div>
         </form>
+      </Modal>
+
+      {/* Edit User Role & Scope Modal (Super Admin) */}
+      <Modal
+        isOpen={!!editUserModal}
+        onClose={() => setEditUserModal(null)}
+        title="Edit User Account & Scope"
+        subtitle={editUserModal ? editUserModal.email : ''}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setEditUserModal(null)}>Cancel</Button>
+            <Button variant="primary" onClick={handleSaveUserEdit}>Save Changes</Button>
+          </div>
+        }
+      >
+        {editUserModal && (
+          <form onSubmit={handleSaveUserEdit} className="space-y-3 text-xs sm:text-sm">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label>
+              <input
+                type="text"
+                required
+                value={editUserModal.full_name || ''}
+                onChange={(e) => setEditUserModal({ ...editUserModal, full_name: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Phone</label>
+                <input
+                  type="text"
+                  value={editUserModal.phone || ''}
+                  onChange={(e) => setEditUserModal({ ...editUserModal, phone: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Role *</label>
+                <select
+                  value={editUserModal.role || ROLES.STAFF}
+                  onChange={(e) => setEditUserModal({ ...editUserModal, role: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                >
+                  <option value={ROLES.SUPER_ADMIN}>Super Admin</option>
+                  <option value={ROLES.FRANCHISE_OWNER}>Franchise Owner</option>
+                  <option value={ROLES.BRANCH_MANAGER}>Branch Manager</option>
+                  <option value={ROLES.STAFF}>Staff</option>
+                </select>
+              </div>
+            </div>
+            {editUserModal.role !== ROLES.SUPER_ADMIN && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Franchise</label>
+                  <select
+                    value={editUserModal.franchise_id || ''}
+                    onChange={(e) => setEditUserModal({ ...editUserModal, franchise_id: e.target.value ? Number(e.target.value) : null, branch_id: null })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  >
+                    <option value="">Select franchise</option>
+                    {liveFranchises.map((f) => (
+                      <option key={f.franchise_id} value={f.franchise_id}>{f.franchise_name}</option>
+                    ))}
+                  </select>
+                </div>
+                {editUserModal.role !== ROLES.FRANCHISE_OWNER && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
+                    <select
+                      value={editUserModal.branch_id || ''}
+                      onChange={(e) => setEditUserModal({ ...editUserModal, branch_id: e.target.value ? Number(e.target.value) : null })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                    >
+                      <option value="">Select branch</option>
+                      {liveBranches
+                        .filter((b) => !editUserModal.franchise_id || b.franchise_id === editUserModal.franchise_id)
+                        .map((b) => (
+                          <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+          </form>
+        )}
       </Modal>
 
       {/* Outlet Details Drawer */}

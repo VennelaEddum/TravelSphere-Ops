@@ -16,6 +16,8 @@ export const ROLES = {
   FRANCHISE_MANAGER: 'Branch Manager',
 };
 
+export const normalizeRole = (role) => (role === 'Franchise Manager' ? ROLES.BRANCH_MANAGER : role);
+
 export const ROUTE_PERMISSIONS = {
   // 1. Overview
   '/dashboard': [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER, ROLES.STAFF],
@@ -31,6 +33,7 @@ export const ROUTE_PERMISSIONS = {
   '/franchise-intelligence': [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER],
   '/ai-assistant': [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER, ROLES.STAFF],
   '/notifications': [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER, ROLES.STAFF],
+  '/audit-logs': [ROLES.SUPER_ADMIN],
 
   // Account & Profile
   '/profile': [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER, ROLES.STAFF],
@@ -55,9 +58,26 @@ export const ROUTE_PERMISSIONS = {
 export const canUserAccessRoute = (role, path) => {
   if (!path) return true;
   // Normalize role if alias passed
-  const normalizedRole = role === 'Franchise Manager' ? ROLES.BRANCH_MANAGER : role;
+  const normalizedRole = normalizeRole(role);
   const normalizedPath = path.endsWith('/') && path.length > 1 ? path.slice(0, -1) : path;
   const allowedRoles = ROUTE_PERMISSIONS[normalizedPath];
   if (!allowedRoles) return true;
   return allowedRoles.includes(normalizedRole);
+};
+
+/**
+ * Resolve where an authenticated user should land after sign-in.
+ * When `justLoggedOut` is true (or no prior protected path was captured),
+ * always default cleanly to `/dashboard` so a new user never inherits the
+ * previous user's route/redirect state.
+ */
+export const resolvePostLoginRoute = (loggedInRole, requestedFrom, justLoggedOut = false) => {
+  if (justLoggedOut || !requestedFrom) {
+    return '/dashboard';
+  }
+  const excluded = ['/login', '/register', '/verify-email', '/pending-approval', '/accept-invite', '/unauthorized'];
+  if (!excluded.includes(requestedFrom) && canUserAccessRoute(loggedInRole, requestedFrom)) {
+    return requestedFrom;
+  }
+  return '/dashboard';
 };

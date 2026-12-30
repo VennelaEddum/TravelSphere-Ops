@@ -40,7 +40,8 @@ const NAVIGATION_GROUPS = [
     items: [
       { name: 'Franchise Intelligence', path: '/franchise-intelligence', icon: Sparkles },
       { name: 'TRAVIA', path: '/ai-assistant', icon: Bot },
-      { name: 'Notifications', path: '/notifications', icon: Bell }
+      { name: 'Notifications', path: '/notifications', icon: Bell },
+      { name: 'Security Audit Logs', path: '/audit-logs', icon: Shield }
     ]
   }
 ];

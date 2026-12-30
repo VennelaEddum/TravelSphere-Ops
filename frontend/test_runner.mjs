@@ -1,4 +1,4 @@
-import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute } from './src/utils/rolePermissions.js';
+import { ROLES, ROUTE_PERMISSIONS, canUserAccessRoute, normalizeRole, resolvePostLoginRoute } from './src/utils/rolePermissions.js';
 import {
   parseNotificationTimestamp,
   isNotificationWithinDateRange,
@@ -8,6 +8,13 @@ import {
   getCustomerMarketingTourSteps,
   getNotificationTourSteps
 } from './src/utils/module5TourSteps.js';
+import {
+  EMAIL_INVITATIONS_TOUR_STEPS,
+  EMPTY_JOB_TITLE_FILTER,
+  deriveJobTitleOptions,
+  filterUserRecords,
+  resolveSmtpBannerState
+} from './src/utils/module1TourSteps.js';
 import { formatCurrency, formatLakhs, formatPercent, formatNumber, formatDate, formatNetAfterExpenses, formatRecordedExpenses } from './src/utils/formatters.js';
 import { aggregateExpenseCategories, getTargetAchievement, buildFinanceQueryParams, toApiDateParam, deriveFranchiseOptions, filterBranchesByFranchise, getFinanceReportCsv, financeNetCsvCell, simulateFinancialScenario, describeFinanceScope, buildSimulatorChartData } from './src/utils/financeMetrics.js';
 import { getLocalAssistantReply, resolveAssistantScopeLabel } from './src/utils/assistantIntents.js';
@@ -748,6 +755,87 @@ assert(adminNotifSteps.some((s) => s.description.includes('Evaluate Travel Remin
 assert(!ownerNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Franchise Owner Notifications tour excludes Super Admin reminder evaluation');
 assert(!managerNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Branch Manager Notifications tour excludes Super Admin reminder evaluation');
 assert(!staffNotifSteps.some((s) => s.description.includes('Evaluate Travel Reminders')), 'Staff Notifications tour excludes Super Admin reminder evaluation');
+
+// TEST 9: Logout Redirect Isolation & Role Alias Normalization
+console.log('\n--- 9. Testing Logout Redirect Isolation & Role Alias Compatibility ---');
+assert(normalizeRole('Franchise Manager') === ROLES.BRANCH_MANAGER, 'Franchise Manager alias normalizes to Branch Manager');
+assert(canUserAccessRoute('Franchise Manager', '/workforce'), 'Franchise Manager alias grants Branch Manager workforce route access');
+assert(!canUserAccessRoute('Franchise Manager', '/franchise-management'), 'Franchise Manager alias blocks franchise-management route');
+for (const r of [ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER, ROLES.STAFF]) {
+  assert(resolvePostLoginRoute(r, '/profile', true) === '/dashboard', `${r} defaults to /dashboard after explicit logout`);
+  assert(resolvePostLoginRoute(r, '/audit-logs', true) === '/dashboard', `${r} never inherits /audit-logs after explicit logout`);
+}
+assert(resolvePostLoginRoute(ROLES.FRANCHISE_OWNER, '/franchise-management', false) === '/franchise-management', 'Deep-link redirect works when not from logout and role is permitted');
+assert(resolvePostLoginRoute(ROLES.STAFF, '/audit-logs', false) === '/dashboard', 'Unauthorized deep-link falls back to /dashboard');
+
+// TEST 10: Module 1 Email Invitations Tour & SMTP Banner States
+console.log('\n--- 10. Testing Email Invitations Guided Tour & SMTP Banner States ---');
+assert(EMAIL_INVITATIONS_TOUR_STEPS.length === 7, 'Email Invitations tour contains exact 7 required steps');
+const expectedTourTitles = [
+  'Email Invitations Overview',
+  'Invitation Statistics',
+  'Invitation Filters',
+  'Refresh Button',
+  'Send Email Invitation',
+  'Invitation Details Table',
+  'SMTP Configuration'
+];
+assert(
+  EMAIL_INVITATIONS_TOUR_STEPS.every((step, idx) => step.title === expectedTourTitles[idx] && Boolean(step.targetId)),
+  'Email Invitations tour steps match exact required sequence and non-empty targetIds'
+);
+const smtpMissingState = resolveSmtpBannerState({
+  configured: false,
+  status: 'not_configured',
+  missingVariables: ['SMTP_HOST', 'SMTP_PORT', 'SMTP_FROM_EMAIL']
+});
+assert(
+  smtpMissingState.state === 'not_configured' && smtpMissingState.missingVariables.includes('SMTP_HOST'),
+  'SMTP not_configured state exposes missing variables without fake delivery claims'
+);
+const smtpConfiguredUnverified = resolveSmtpBannerState({ configured: true, status: 'configured' }, null);
+assert(
+  smtpConfiguredUnverified.state === 'configured' && smtpConfiguredUnverified.testedConnected === null,
+  'SMTP configured state stays unverified until live connection test succeeds'
+);
+const smtpFailed = resolveSmtpBannerState(
+  { configured: true, status: 'configured' },
+  { connected: false, status: 'connection_failed', errorCategory: 'AUTH_FAILED', message: 'Auth failed', troubleshooting: ['Check SMTP_USERNAME'] }
+);
+assert(
+  smtpFailed.state === 'connection_failed' && smtpFailed.troubleshooting.length === 1,
+  'SMTP connection_failed state exposes actionable troubleshooting guidance'
+);
+
+// TEST 11: User Management Dynamic Job Title Filter & Multi-Filter Combination
+console.log('\n--- 11. Testing Dynamic Job Title Filter & Combined User Filters ---');
+const dynamicUsers = [
+  { id: 1, full_name: 'Asha Rao', email: 'asha@demo.local', role: 'Super Admin', title: 'Head Office Administrator', branch_name: 'HQ', is_active: 1 },
+  { id: 2, full_name: 'Vikram Mehta', email: 'vikram@demo.local', role: 'Branch Manager', title: 'Branch Operations Manager', branch_name: 'Mumbai Hub', is_active: 1 },
+  { id: 3, full_name: 'Neha Singh', email: 'neha@demo.local', role: 'Staff', title: 'Visa Concierge', branch_name: 'Mumbai Hub', is_active: 1 },
+  { id: 4, full_name: 'Rohan Patel', email: 'rohan@demo.local', role: 'Staff', title: 'Visa Concierge', branch_name: 'Pune Gateway', is_active: 0 },
+  { id: 5, full_name: 'Kiran Das', email: 'kiran@demo.local', role: 'Staff', title: '', branch_name: 'Pune Gateway', is_active: 1 }
+];
+const derivedTitles = deriveJobTitleOptions(dynamicUsers);
+assert(
+  derivedTitles.titles.length === 3 && derivedTitles.titles.includes('Visa Concierge') && derivedTitles.hasEmptyTitle === true,
+  'deriveJobTitleOptions dynamically extracts distinct titles and flags empty titles without hardcoding'
+);
+const combinedMatch = filterUserRecords(dynamicUsers, {
+  search: 'Mumbai',
+  roleFilter: 'Staff',
+  titleFilter: 'Visa Concierge',
+  statusFilter: 'ACTIVE'
+});
+assert(
+  combinedMatch.length === 1 && combinedMatch[0].email === 'neha@demo.local',
+  'Combined Search + Role + Job Title + Account Status filters narrow users accurately'
+);
+const emptyTitleMatch = filterUserRecords(dynamicUsers, { titleFilter: EMPTY_JOB_TITLE_FILTER });
+assert(
+  emptyTitleMatch.length === 1 && emptyTitleMatch[0].email === 'kiran@demo.local',
+  'Unassigned Job Title filter matches users with missing or empty job titles'
+);
 
 console.log('\n====================================================');
 console.log(`TOTAL TESTS: ${passCount + failCount} | PASSED: ${passCount} | FAILED: ${failCount}`);

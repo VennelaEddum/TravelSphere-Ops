@@ -202,9 +202,12 @@ def authenticate(authorization: Optional[str]) -> Dict[str, Any]:
 
     conn = get_connection()
     try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        ev_expr = "COALESCE(email_verified, 1) AS email_verified" if "email_verified" in cols else "1 AS email_verified"
         row = conn.execute(
-            """
-            SELECT id, email, full_name, role, franchise_id, branch_id, branch_name, is_active
+            f"""
+            SELECT id, email, full_name, role, franchise_id, branch_id, branch_name, is_active,
+                   {ev_expr}
             FROM users WHERE id = ?
             """,
             (user_id,),
@@ -218,6 +221,11 @@ def authenticate(authorization: Optional[str]) -> Dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account has been deactivated. Please contact your administrator.",
+        )
+    if not row["email_verified"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your email address has not been verified yet.",
         )
 
     return {

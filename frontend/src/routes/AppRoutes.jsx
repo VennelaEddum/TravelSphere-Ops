@@ -4,6 +4,10 @@ import { ProtectedRoute } from './ProtectedRoute';
 import { Layout } from '../components/layout/Layout';
 import { Login } from '../pages/auth/Login';
 import { Register } from '../pages/auth/Register';
+import { EmailVerification } from '../pages/auth/EmailVerification';
+import { PendingApproval } from '../pages/auth/PendingApproval';
+import { AcceptInvitation } from '../pages/auth/AcceptInvitation';
+import { AuditLogs } from '../pages/audit/AuditLogs';
 import { Dashboard } from '../pages/dashboard/Dashboard';
 import { Unauthorized } from '../pages/system/Unauthorized';
 import { UserProfile } from '../pages/system/UserProfile';
@@ -26,6 +30,9 @@ export const AppRoutes = () => {
       {/* Public Authentication & Error Routes */}
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+      <Route path="/verify-email" element={<EmailVerification />} />
+      <Route path="/pending-approval" element={<PendingApproval />} />
+      <Route path="/accept-invite" element={<AcceptInvitation />} />
       <Route path="/unauthorized" element={<Unauthorized />} />
 
       {/* Authenticated Application Shell */}
@@ -112,6 +119,15 @@ export const AppRoutes = () => {
           element={
             <ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN, ROLES.FRANCHISE_OWNER, ROLES.BRANCH_MANAGER, ROLES.STAFF]}>
               <Notifications />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="audit-logs"
+          element={
+            <ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN]}>
+              <AuditLogs />
             </ProtectedRoute>
           }
         />

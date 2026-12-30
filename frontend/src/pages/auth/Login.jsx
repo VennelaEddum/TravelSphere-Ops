@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { ROLES, canUserAccessRoute } from '../../utils/rolePermissions';
+import { ROLES, resolvePostLoginRoute } from '../../utils/rolePermissions';
 import { DEMO_ACCOUNTS } from '../../api/authApi';
 import {
   Compass,
@@ -28,7 +28,7 @@ import { Button } from '../../components/common/Button';
 export const Login = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, loginAsDemo, loading, authError } = useAuth();
+  const { login, loginAsDemo, loading, authError, justLoggedOut } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -37,20 +37,10 @@ export const Login = () => {
   const [fieldErrors, setFieldErrors] = useState({});
   const [forgotPasswordOpen, setForgotPasswordOpen] = useState(false);
 
-  // Where to redirect after login (fallback safely to /dashboard if role lacks access to `from`)
-  const requestedFrom = location.state?.from?.pathname;
-  const resolvePostLoginRoute = (loggedInRole) => {
-    if (
-      requestedFrom &&
-      requestedFrom !== '/login' &&
-      requestedFrom !== '/register' &&
-      requestedFrom !== '/unauthorized' &&
-      canUserAccessRoute(loggedInRole, requestedFrom)
-    ) {
-      return requestedFrom;
-    }
-    return '/dashboard';
-  };
+  // Where to redirect after login (never inherits previous user's route after logout)
+  const requestedFrom = justLoggedOut ? null : location.state?.from?.pathname;
+  const getPostLoginRoute = (loggedInRole) =>
+    resolvePostLoginRoute(loggedInRole, requestedFrom, justLoggedOut);
 
   const validate = () => {
     const errors = {};
@@ -75,7 +65,7 @@ export const Login = () => {
 
     try {
       const loggedInUser = await login(email, password);
-      navigate(resolvePostLoginRoute(loggedInUser?.role), { replace: true });
+      navigate(getPostLoginRoute(loggedInUser?.role), { replace: true });
     } catch {
       // Error handled by AuthContext
     }
@@ -90,7 +80,7 @@ export const Login = () => {
       setFieldErrors({});
       try {
         const loggedInUser = await loginAsDemo(roleName);
-        navigate(resolvePostLoginRoute(loggedInUser?.role), { replace: true });
+        navigate(getPostLoginRoute(loggedInUser?.role), { replace: true });
       } catch (err) {
         console.error('Demo login failed', err);
       }

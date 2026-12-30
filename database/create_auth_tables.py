@@ -39,7 +39,11 @@ def create_auth_tables():
             rejection_reason TEXT,
             submitted_at TEXT NOT NULL,
             reviewed_at TEXT,
-            reviewed_by TEXT
+            reviewed_by TEXT,
+            email_verified INTEGER NOT NULL DEFAULT 0,
+            email_verified_at TEXT,
+            otp_required INTEGER NOT NULL DEFAULT 0,
+            invitation_id INTEGER
         )
     """)
 
@@ -59,7 +63,10 @@ def create_auth_tables():
             city TEXT,
             is_active INTEGER DEFAULT 1,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            registration_ref TEXT
+            registration_ref TEXT,
+            email_verified INTEGER NOT NULL DEFAULT 1,
+            email_verified_at TEXT,
+            invitation_id INTEGER
         )
     """)
 

@@ -18,6 +18,7 @@ export const AuthProvider = ({ children }) => {
   const [isDemo, setIsDemo] = useState(() => localStorage.getItem('travelsphere_is_demo') === 'true');
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState(null);
+  const [justLoggedOut, setJustLoggedOut] = useState(false);
 
   // For Super Admin: capability to view as specific branch or 'All Branches'
   const [selectedBranch, setSelectedBranch] = useState(() => {
@@ -52,6 +53,7 @@ export const AuthProvider = ({ children }) => {
   const login = async (email, password) => {
     setLoading(true);
     setAuthError(null);
+    setJustLoggedOut(false);
     try {
       const result = await loginUser(email, password);
       localStorage.setItem('travelsphere_token', result.token);
@@ -90,6 +92,7 @@ export const AuthProvider = ({ children }) => {
 
   // Logout
   const logout = () => {
+    setJustLoggedOut(true);
     logoutUser(token); // revoke the token on the server (fire and forget)
     setUser(null);
     setToken(null);
@@ -115,6 +118,15 @@ export const AuthProvider = ({ children }) => {
     return canUserAccessRoute(user.role, path);
   };
 
+  const updateUserSession = (updatedFields) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const merged = { ...prev, ...updatedFields };
+      localStorage.setItem('travelsphere_user', JSON.stringify(merged));
+      return merged;
+    });
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -125,6 +137,7 @@ export const AuthProvider = ({ children }) => {
         isDemo,
         loading,
         authError,
+        justLoggedOut,
         selectedBranch,
         setSelectedBranch,
         login,
@@ -132,6 +145,7 @@ export const AuthProvider = ({ children }) => {
         logout,
         hasRole,
         canAccess,
+        updateUserSession,
       }}
     >
       {children}

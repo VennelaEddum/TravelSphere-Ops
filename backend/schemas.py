@@ -18,6 +18,7 @@ class RegisterRequest(BaseModel):
     authCode: Optional[str] = Field(None, max_length=60, description="Invitation or authorization code for managers")
     # bcrypt only uses the first 72 bytes, so longer inputs are rejected rather than silently truncated.
     password: str = Field(..., min_length=8, max_length=72, description="Account password (8-72 chars)")
+    verifyWithOtp: Optional[bool] = Field(False, description="Enable email OTP verification step during self-registration")
 
     @field_validator("email")
     @classmethod
@@ -59,11 +60,13 @@ class UserResponse(BaseModel):
     name: str
     role: str
     title: Optional[str] = None
+    phone: Optional[str] = None
     franchiseId: Optional[int] = None
     franchiseName: Optional[str] = None
     branchId: Optional[int] = None
     branchName: Optional[str] = None
     city: Optional[str] = None
+    emailVerified: bool = True
     assignedModules: Optional[List[str]] = None
 
 class LoginResponse(BaseModel):
@@ -78,6 +81,11 @@ class RegistrationResponse(BaseModel):
     referenceId: str
     submittedAt: str
     message: str
+    email: Optional[str] = None
+    emailVerificationRequired: bool = False
+    emailVerified: bool = False
+    otpExpiresAt: Optional[str] = None
+    resendCooldownSeconds: Optional[int] = None
 
 class CreateStaffRequest(BaseModel):
     fullName: str = Field(..., min_length=2, max_length=100)
@@ -195,6 +203,7 @@ class ChatResponse(BaseModel):
     tools_used: Optional[List[str]] = None
     mode: Optional[str] = None
     proposed_action: Optional[dict] = None
+
 
 # ==============================================================================
 # MILESTONE 2: CUSTOMER ENGAGEMENT & MARKETING SCHEMAS
@@ -850,3 +859,102 @@ class TaskUpdate(BaseModel):
             raise ValueError(f"Task status must be one of: {', '.join(allowed)}")
         return clean
     agent_source: Optional[Literal["AI_GENERATED", "RULE_BASED_FALLBACK"]] = None
+
+
+# ==============================================================================
+# MODULE 1 COMPLETE: OTP, INVITATION, PROFILE & ADMIN USER SCHEMAS
+# ==============================================================================
+
+def _validate_strong_password(v: str) -> str:
+    if len(v) < 8 or not (re.search(r"[a-z]", v) and re.search(r"[A-Z]", v) and re.search(r"\d", v)):
+        raise ValueError("Password must be at least 8 characters and contain uppercase, lowercase, and numeric characters.")
+    return v
+
+
+def _clean_email(v: str) -> str:
+    clean = v.strip().lower()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean):
+        raise ValueError("Invalid email format")
+    return clean
+
+
+class OTPVerifyRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=150)
+    otp: str = Field(..., min_length=6, max_length=6)
+    purpose: Optional[Literal["REGISTRATION", "INVITATION"]] = "REGISTRATION"
+    referenceId: Optional[str] = Field(None, max_length=60)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
+
+
+class OTPResendRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=150)
+    purpose: Optional[Literal["REGISTRATION", "INVITATION"]] = "REGISTRATION"
+    referenceId: Optional[str] = Field(None, max_length=60)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
+
+
+class ProfileUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    fullName: Optional[str] = Field(None, min_length=2, max_length=100)
+    phone: Optional[str] = Field(None, min_length=7, max_length=20)
+    title: Optional[str] = Field(None, min_length=2, max_length=100)
+    city: Optional[str] = Field(None, min_length=2, max_length=100)
+
+
+class AdminUserUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    fullName: Optional[str] = Field(None, min_length=2, max_length=100)
+    phone: Optional[str] = Field(None, min_length=7, max_length=20)
+    title: Optional[str] = Field(None, min_length=2, max_length=100)
+    city: Optional[str] = Field(None, min_length=2, max_length=100)
+    role: Optional[str] = Field(None, max_length=40)
+    franchiseId: Optional[int] = Field(None, ge=1)
+    branchId: Optional[int] = Field(None, ge=1)
+
+
+class InvitationCreateRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=150)
+    intendedRole: str = Field(..., max_length=40)
+    franchiseId: Optional[int] = Field(None, ge=1)
+    branchId: Optional[int] = Field(None, ge=1)
+    notes: Optional[str] = Field(None, max_length=500)
+    expiresInHours: Optional[int] = Field(None, ge=1, le=720)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
+
+
+class InvitationTokenRequest(BaseModel):
+    token: str = Field(..., min_length=10, max_length=200)
+
+
+class InvitationVerifyOtpRequest(BaseModel):
+    token: str = Field(..., min_length=10, max_length=200)
+    otp: str = Field(..., min_length=6, max_length=6)
+
+
+class InvitationAcceptRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    token: str = Field(..., min_length=10, max_length=200)
+    fullName: str = Field(..., min_length=2, max_length=100)
+    phone: str = Field(..., min_length=7, max_length=20)
+    password: str = Field(..., min_length=8, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return _validate_strong_password(v)
+

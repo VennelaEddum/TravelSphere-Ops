@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, GitBranch, Plus, Pencil, UserCog, RefreshCw } from 'lucide-react';
+import { Building2, GitBranch, Plus, Pencil, UserCog, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
 import { Modal } from '../../components/common/Modal';
@@ -9,9 +9,11 @@ import {
   fetchFranchisesLive,
   createFranchise,
   updateFranchise,
+  deleteFranchise,
   fetchBranchesLive,
   createBranch,
   updateBranch,
+  deleteBranch,
   assignBranchManager,
   fetchAllUsers
 } from '../../api/authApi';
@@ -37,6 +39,7 @@ export const NetworkSetupPanel = ({ onMessage }) => {
   const [branchModal, setBranchModal] = useState(null);
   const [assignModal, setAssignModal] = useState(null); // branch
   const [assignUserId, setAssignUserId] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState(null); // { type: 'franchise'|'branch', id, name }
 
   const notify = (type, text) => onMessage && onMessage({ type, text });
 
@@ -165,7 +168,7 @@ export const NetworkSetupPanel = ({ onMessage }) => {
                   <td className="p-3">
                     <Badge variant={f.status === 'Active' ? 'success' : 'default'} size="sm">{f.status}</Badge>
                   </td>
-                  <td className="p-3 text-right">
+                  <td className="p-3 text-right space-x-3 whitespace-nowrap">
                     <button
                       className="text-teal-700 hover:text-teal-900"
                       title="Edit franchise"
@@ -173,6 +176,15 @@ export const NetworkSetupPanel = ({ onMessage }) => {
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
+                    {isAdmin && (
+                      <button
+                        className="text-rose-600 hover:text-rose-800"
+                        title="Delete franchise (requires zero linked branches/users/bookings)"
+                        onClick={() => setDeleteTarget({ type: 'franchise', id: f.franchise_id, name: f.franchise_name })}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -241,6 +253,13 @@ export const NetworkSetupPanel = ({ onMessage }) => {
                       onClick={() => setBranchModal({ mode: 'edit', data: { ...b } })}
                     >
                       <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      className="text-rose-600 hover:text-rose-800"
+                      title="Delete branch (requires zero linked records)"
+                      onClick={() => setDeleteTarget({ type: 'branch', id: b.branch_id, name: b.branch_name })}
+                    >
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </td>
                 </tr>
@@ -375,6 +394,36 @@ export const NetworkSetupPanel = ({ onMessage }) => {
             </p>
           </form>
         )}
+      </Modal>
+
+      {/* Safe Delete Confirmation Modal */}
+      <Modal
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        title={`Delete ${deleteTarget?.type === 'franchise' ? 'Franchise' : 'Branch'}`}
+        subtitle={`Are you sure you want to delete "${deleteTarget?.name}"?`}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() =>
+                run(
+                  () => (deleteTarget.type === 'franchise' ? deleteFranchise(deleteTarget.id) : deleteBranch(deleteTarget.id)),
+                  `${deleteTarget.type === 'franchise' ? 'Franchise' : 'Branch'} deleted.`,
+                  setDeleteTarget
+                )
+              }
+            >
+              Delete
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-xs text-slate-600">
+          For data integrity, deletion is only allowed when no users, bookings, customers, or tasks depend on this record.
+          If dependencies exist, deactivate the record via Edit instead.
+        </p>
       </Modal>
     </div>
   );
