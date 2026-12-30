@@ -1,8 +1,10 @@
 import os
 import sys
+import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import uvicorn
 from dotenv import load_dotenv
 
@@ -144,6 +146,11 @@ ALLOWED_ORIGINS = [
     if o.strip()
 ]
 
+if any("*" in origin for origin in ALLOWED_ORIGINS):
+    raise ValueError(
+        "CORS_ALLOWED_ORIGINS must contain explicit origins, not wildcards."
+    )
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -153,20 +160,66 @@ app.add_middleware(
 )
 
 
+def _is_sensitive_path(path: str) -> bool:
+    path_segments = path.strip("/").split("/")
+    return (
+        path_segments[0] in {"auth", "admin", "nexus"}
+        or (
+            path_segments[0] == "api"
+            and len(path_segments) > 1
+            and path_segments[1] in {"auth", "admin", "nexus"}
+        )
+        or (
+            path_segments[0] == "api"
+            and len(path_segments) > 2
+            and path_segments[1] == "v1"
+            and path_segments[2] in {"auth", "admin", "nexus"}
+        )
+    )
+
+
 # Security headers middleware
 @app.middleware("http")
 async def add_security_headers(request, call_next):
     """Baseline hardening headers on every response."""
     response = await call_next(request)
 
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = (
+        "camera=(), microphone=(), geolocation=()"
+    )
 
-    if request.url.path.startswith("/api"):
-        response.headers.setdefault("Cache-Control", "no-store")
+    if _is_sensitive_path(request.url.path):
+        response.headers["Cache-Control"] = "no-store"
 
     return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    logging.getLogger(__name__).error(
+        "Unhandled exception for %s %s",
+        request.method,
+        request.url.path,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    }
+    if _is_sensitive_path(request.url.path):
+        headers["Cache-Control"] = "no-store"
+    return JSONResponse(
+        {"detail": "Internal server error"},
+        status_code=500,
+        headers=headers,
+    )
 
 
 # Mount routes under both /api/v1 and /api
