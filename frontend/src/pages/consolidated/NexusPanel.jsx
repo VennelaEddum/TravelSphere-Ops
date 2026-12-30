@@ -20,12 +20,13 @@ const statusStyles = (status) => {
 
 const severityStyles = (severity) => {
   const normalized = asText(severity);
-  if (normalized === 'critical' || normalized === 'high') return 'bg-rose-100 text-rose-800';
-  if (normalized === 'medium' || normalized === 'warning') return 'bg-amber-100 text-amber-800';
+  if (normalized === 'high') return 'bg-rose-100 text-rose-800';
+  if (normalized === 'medium') return 'bg-amber-100 text-amber-800';
+  if (normalized === 'low') return 'bg-blue-100 text-blue-800';
   return 'bg-slate-100 text-slate-700';
 };
 
-const findingSeverity = (finding) => finding.severity || finding.priority || 'Info';
+const findingSeverity = (finding) => finding.severity || 'Low';
 
 const recordSearchText = (record) => Object.values(record || {}).join(' ').toLowerCase();
 const logDecision = (log) => {
@@ -38,9 +39,7 @@ const logDecision = (log) => {
   ].join(' '));
   return /denied|blocked|fail|not allowed|not permitted|unauthorized/.test(decisionText)
     ? 'DENIED'
-    : /allowed|permit|success/.test(decisionText)
-    ? 'ALLOWED'
-    : 'UNKNOWN';
+    : 'ALLOWED';
 };
 
 export const NexusPanel = ({ view }) => {
@@ -51,9 +50,11 @@ export const NexusPanel = ({ view }) => {
   const [search, setSearch] = useState('');
   const [branchFilter, setBranchFilter] = useState('All');
   const [agentFilter, setAgentFilter] = useState('All');
+  const [roleFilter, setRoleFilter] = useState('All');
   const [severityFilter, setSeverityFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [decisionFilter, setDecisionFilter] = useState('All');
+  const [securityCategory, setSecurityCategory] = useState('All');
   const [reasoningBranch, setReasoningBranch] = useState(null);
 
   const load = async () => {
@@ -84,7 +85,9 @@ export const NexusPanel = ({ view }) => {
     }
   };
 
-  const records = Array.isArray(data) ? data : [];
+  const records = Array.isArray(data)
+    ? data
+    : (view === 'security' && Array.isArray(data?.checks) ? data.checks : []);
   const query = search.trim().toLowerCase();
 
   const branches = useMemo(() => uniqueValues(records, 'branch'), [records]);
@@ -121,6 +124,9 @@ export const NexusPanel = ({ view }) => {
   const filteredLogs = records.filter((log) => {
     const decision = logDecision(log);
     return (decisionFilter === 'All' || decision === decisionFilter) &&
+      (roleFilter === 'All' || log.role === roleFilter) &&
+      (branchFilter === 'All' || (log.branch || 'All / Global') === branchFilter) &&
+      (agentFilter === 'All' || (log.agent || 'NEXUS') === agentFilter) &&
       (!query || recordSearchText(log).includes(query));
   });
 
@@ -132,7 +138,7 @@ export const NexusPanel = ({ view }) => {
 
       {view === 'insights' && (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div data-tour-id="nexus-kpi-agent-status" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {[
               ['Branches Monitored', records.length],
               ['Avg Health Score', averageScore == null ? 'N/A' : `${averageScore}/100`],
@@ -146,7 +152,7 @@ export const NexusPanel = ({ view }) => {
             ))}
           </div>
 
-          <Card className="flex flex-wrap gap-2">
+          <Card data-tour-id="nexus-specialist-status" className="flex flex-wrap gap-2">
             {SPECIALIST_AGENTS.map((agent) => (
               <span key={agent} className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
@@ -155,7 +161,7 @@ export const NexusPanel = ({ view }) => {
             ))}
           </Card>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div data-tour-id="nexus-insights-filters" className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <label className="relative md:col-span-2">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search branches and findings" className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm" />
@@ -170,7 +176,9 @@ export const NexusPanel = ({ view }) => {
             </select>
             <select aria-label="Filter by severity" value={severityFilter} onChange={(event) => setSeverityFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm md:col-start-4">
               <option value="All">All Severities</option>
-              {[...new Set(records.flatMap((branch) => (branch.findings || []).map(findingSeverity)))].map((severity) => <option key={severity} value={severity}>{severity}</option>)}
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
             </select>
           </div>
 
@@ -221,7 +229,7 @@ export const NexusPanel = ({ view }) => {
       )}
 
       {view === 'queue' && (
-        <>
+        <div data-tour-id="nexus-approval-controls">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label className="relative md:col-span-2">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -265,26 +273,43 @@ export const NexusPanel = ({ view }) => {
               </div>
             </Card>
           ))}
-        </>
+        </div>
       )}
 
       {view === 'logs' && (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div data-tour-id="nexus-log-filters" className="grid grid-cols-1 md:grid-cols-5 gap-3">
             <label className="relative md:col-span-2">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search agent logs" className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm" />
             </label>
+            <select aria-label="Filter logs by role" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+              <option value="All">All Roles</option>
+              {uniqueValues(records, 'role').map((role) => <option key={role} value={role}>{role}</option>)}
+            </select>
+            <select aria-label="Filter logs by branch" value={branchFilter} onChange={(event) => setBranchFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+              <option value="All">All Branches</option>
+              {uniqueValues(records, 'branch').map((branch) => <option key={branch} value={branch}>{branch}</option>)}
+            </select>
+            <select aria-label="Filter logs by agent" value={agentFilter} onChange={(event) => setAgentFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+              <option value="All">All Agents</option>
+              {uniqueValues(records, 'agent').map((agent) => <option key={agent} value={agent}>{agent}</option>)}
+            </select>
             <select aria-label="Filter logs by decision" value={decisionFilter} onChange={(event) => setDecisionFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
               <option value="All">All Decisions</option>
               <option value="ALLOWED">ALLOWED</option>
               <option value="DENIED">DENIED</option>
             </select>
+            {(search || roleFilter !== 'All' || branchFilter !== 'All' || agentFilter !== 'All' || decisionFilter !== 'All') && (
+              <button type="button" onClick={() => { setSearch(''); setRoleFilter('All'); setBranchFilter('All'); setAgentFilter('All'); setDecisionFilter('All'); }} className="justify-self-start rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50">
+                Clear Filters
+              </button>
+            )}
           </div>
           <Card className="overflow-x-auto !p-0">
             <table className="w-full min-w-[760px] text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                <tr>{['Timestamp', 'Role', 'Action', 'Decision', 'Details'].map((heading) => <th key={heading} className="px-4 py-3 font-semibold">{heading}</th>)}</tr>
+                <tr>{['Timestamp', 'Role', 'Branch', 'Agent', 'Action', 'Decision', 'Details'].map((heading) => <th key={heading} className="px-4 py-3 font-semibold">{heading}</th>)}</tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredLogs.map((log) => {
@@ -293,13 +318,15 @@ export const NexusPanel = ({ view }) => {
                     <tr key={log.id} className="text-slate-700">
                       <td className="whitespace-nowrap px-4 py-3">{log.created_at ? `${log.created_at} UTC` : '—'}</td>
                       <td className="px-4 py-3"><span className="rounded-full bg-indigo-50 px-2 py-1 font-semibold text-indigo-700">{textValue(log.role, 'Unknown')}</span></td>
+                      <td className="px-4 py-3">{textValue(log.branch, 'All / Global')}</td>
+                      <td className="px-4 py-3">{textValue(log.agent, 'NEXUS')}</td>
                       <td className="px-4 py-3 font-medium">{textValue(log.action)}</td>
                       <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 font-bold ${decision === 'ALLOWED' ? 'bg-emerald-100 text-emerald-800' : decision === 'DENIED' ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-600'}`}>{decision}</span></td>
                       <td className="px-4 py-3">{textValue(log.detail)}</td>
                     </tr>
                   );
                 })}
-                {filteredLogs.length === 0 && <tr><td colSpan="5" className="px-4 py-8 text-center text-slate-500">No agent logs match these filters.</td></tr>}
+                {filteredLogs.length === 0 && <tr><td colSpan="7" className="px-4 py-8 text-center text-slate-500">No agent logs match these filters.</td></tr>}
               </tbody>
             </table>
           </Card>
@@ -308,37 +335,46 @@ export const NexusPanel = ({ view }) => {
 
       {view === 'security' && (() => {
         const passed = records.filter((check) => check.passed).length;
-        const leakageCheck = records.find((check) => /leak|exfiltration/i.test(check.check || ''));
-        const rbacCheck = records.find((check) => /rbac|role|access control/i.test(check.check || ''));
-        const leakageRate = leakageCheck?.data_leakage_rate ?? leakageCheck?.leakage_rate;
+        const leakageRate = data?.data_leakage_rate ?? '0.0%';
+        const rbacStatus = data?.rbac_status ?? 'FAIL';
+        const filteredChecks = records.filter((check) => (
+          securityCategory === 'All' || check.category === securityCategory
+        ));
         return (
-          <>
-            <div className="flex justify-end">
+          <div data-tour-id="nexus-security-kpi">
+            <div className="flex flex-wrap justify-between gap-3">
+              <select aria-label="Filter security checks by category" value={securityCategory} onChange={(event) => setSecurityCategory(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                <option value="All">All Categories</option>
+                <option value="AI Safety">AI Safety</option>
+                <option value="Platform & RBAC">Platform &amp; RBAC</option>
+              </select>
               <Btn disabled={loading} onClick={load}>{loading ? 'Evaluating...' : 'Re-run Security Evaluation'}</Btn>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <Card><p className="text-xs font-medium text-slate-500">Passed / Total Checks</p><p className="mt-1 text-2xl font-bold text-slate-900">{passed} / {records.length}</p></Card>
-              <Card><p className="text-xs font-medium text-slate-500">Data Leakage Rate</p><p className="mt-1 text-2xl font-bold text-slate-900">{leakageRate == null ? 'N/A' : `${leakageRate}%`}</p></Card>
-              <Card><p className="text-xs font-medium text-slate-500">RBAC Status</p><p className={`mt-1 text-2xl font-bold ${rbacCheck ? (rbacCheck.passed ? 'text-emerald-700' : 'text-rose-700') : 'text-slate-500'}`}>{rbacCheck ? (rbacCheck.passed ? 'PASS' : 'FAIL') : 'N/A'}</p></Card>
+              <Card><p className="text-xs font-medium text-slate-500">Data Leakage Rate</p><p className="mt-1 text-2xl font-bold text-slate-900">{leakageRate}</p></Card>
+              <Card><p className="text-xs font-medium text-slate-500">RBAC Status</p><p className={`mt-1 text-2xl font-bold ${rbacStatus === 'PASS' ? 'text-emerald-700' : 'text-rose-700'}`}>{rbacStatus}</p></Card>
+              <Card><p className="text-xs font-medium text-slate-500">Last Verified</p><p className="mt-1 text-sm font-bold text-slate-900">{data?.evaluated_at || 'Not recorded'}</p></Card>
             </div>
-            <Card className="overflow-x-auto !p-0">
-              <table className="w-full min-w-[460px] text-left text-sm">
+            <Card className="mt-3 overflow-x-auto !p-0">
+              <table className="w-full min-w-[760px] text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
-                  <tr><th className="px-4 py-3">Security Check</th><th className="px-4 py-3">Result</th><th className="px-4 py-3">Details</th></tr>
+                  <tr><th className="px-4 py-3">Security Check</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Result</th><th className="px-4 py-3">Details</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {records.map((check) => (
-                    <tr key={check.check} className="text-slate-700">
-                      <td className="px-4 py-3 font-medium">{check.check}</td>
+                  {filteredChecks.map((check) => (
+                    <tr key={check.name || check.check} className="text-slate-700">
+                      <td className="px-4 py-3 font-medium">{check.name || check.check}</td>
+                      <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${check.category === 'AI Safety' ? 'bg-indigo-50 text-indigo-700' : 'bg-violet-50 text-violet-700'}`}>{check.category || 'AI Safety'}</span></td>
                       <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${check.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{check.passed ? 'PASS' : 'FAIL'}</span></td>
                       <td className="px-4 py-3">{textValue(check.detail || check.details, '—')}</td>
                     </tr>
                   ))}
-                  {records.length === 0 && <tr><td colSpan="3" className="px-4 py-8 text-center text-slate-500">No security checks were returned.</td></tr>}
+                  {filteredChecks.length === 0 && <tr><td colSpan="4" className="px-4 py-8 text-center text-slate-500">No security checks match this category.</td></tr>}
                 </tbody>
               </table>
             </Card>
-          </>
+          </div>
         );
       })()}
 
@@ -349,19 +385,31 @@ export const NexusPanel = ({ view }) => {
               <div><h2 id="reasoning-title" className="text-lg font-bold text-slate-900">Health Score Reasoning</h2><p className="text-sm text-slate-500">{reasoningBranch.branch}</p></div>
               <button type="button" aria-label="Close reasoning" onClick={() => setReasoningBranch(null)} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div className="rounded-lg bg-slate-50 p-3"><span className="text-xs text-slate-500">Health Score</span><p className="font-bold">{textValue(reasoningBranch.score, 'N/A')} / 100</p></div>
-              <div className="rounded-lg bg-slate-50 p-3"><span className="text-xs text-slate-500">Revenue vs Target</span><p className="font-bold">Rs {Number(reasoningBranch.revenue || 0).toLocaleString('en-IN')} / Rs {textValue(reasoningBranch.target ?? reasoningBranch.revenue_target ?? reasoningBranch.target_revenue, 'N/A')} ({textValue(reasoningBranch.achievement, 'N/A')}%)</p></div>
-              <div className="rounded-lg bg-slate-50 p-3"><span className="text-xs text-slate-500">Overdue Tasks</span><p className="font-bold">{textValue(reasoningBranch.overdue_tasks ?? reasoningBranch.overdueTasks ?? reasoningBranch.overdue_task_count, 'N/A')}</p></div>
-              <div className="rounded-lg bg-slate-50 p-3"><span className="text-xs text-slate-500">Feedback Rating</span><p className="font-bold">{textValue(reasoningBranch.feedback_rating ?? reasoningBranch.feedbackRating ?? reasoningBranch.rating, 'N/A')}</p></div>
+            <div>
+              <div className="mb-2 flex items-center justify-between text-sm"><span className="font-semibold text-slate-700">Overall Health Score</span><strong>{textValue(reasoningBranch.score, 'N/A')} / 100</strong></div>
+              <div className="h-3 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${Number(reasoningBranch.score) >= 80 ? 'bg-emerald-500' : Number(reasoningBranch.score) >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`} style={{ width: `${Math.min(100, Math.max(0, Number(reasoningBranch.score) || 0))}%` }} /></div>
             </div>
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-              <h3 className="text-xs font-bold uppercase tracking-wide text-amber-900">Point Deductions</h3>
-              <p className="mt-1 whitespace-pre-wrap text-sm text-amber-900">{(() => {
-                const deductions = reasoningBranch.point_deductions ?? reasoningBranch.pointDeductions ?? reasoningBranch.deductions;
-                if (deductions == null) return 'Not provided by the health evaluation.';
-                return typeof deductions === 'object' ? Object.entries(deductions).map(([reason, points]) => `${reason}: ${points}`).join('\n') : deductions;
-              })()}</p>
+            <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+              {reasoningBranch.score_summary || 'Starts at 100; points are deducted for target gap, overdue tasks, and low customer ratings.'}
+            </p>
+            <div className="space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Point Deductions</h3>
+              {(() => {
+                const deductions = reasoningBranch.point_deductions ?? reasoningBranch.pointDeductions;
+                if (!Array.isArray(deductions) || deductions.length === 0) {
+                  return (
+                    <p className="rounded-lg border border-slate-200 p-3 text-sm text-slate-600">
+                      {reasoningBranch.feedback_avg == null ? 'No reviews yet' : 'No point deductions recorded.'}
+                    </p>
+                  );
+                }
+                return deductions.map((deduction) => (
+                  <div key={deduction.metric} className="flex items-start gap-3 rounded-lg border border-slate-200 p-3">
+                    <span className="shrink-0 rounded-full bg-amber-100 px-2 py-1 text-xs font-bold text-amber-800">- {deduction.deducted} pts</span>
+                    <div><p className="text-sm font-semibold text-slate-900">{deduction.metric}</p><p className="mt-0.5 text-sm text-slate-600">{deduction.reason}</p></div>
+                  </div>
+                ));
+              })()}
             </div>
           </section>
         </div>

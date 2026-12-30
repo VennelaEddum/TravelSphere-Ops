@@ -9,33 +9,45 @@ import { ROLES } from '../../utils/rolePermissions';
 const STAFF_ROLE = Object.entries(ROLES).find(([key]) => key.toLowerCase().includes('staff'))?.[1] || 'Staff';
 
 const SUPER_ADMIN_TOUR_STEPS = [
-  { tab: 'insights', targetId: 'tour-tab-insights', title: 'NEXUS Command Center', description: 'Monitor branch health, findings, and specialist agents.' },
+  { tab: 'insights', targetId: 'nexus-tab-bar', title: 'NEXUS Command Center', description: 'Navigate the command center tabs: NEXUS insights, approvals, audit/SOP, logs, and security.' },
+  { tab: 'insights', targetId: 'nexus-kpi-agent-status', title: 'Health & Specialist Summary', description: 'Review branch KPIs and the monitoring status of all five specialist agents.' },
+  { tab: 'insights', targetId: 'nexus-insights-filters', title: 'Search & Finding Filters', description: 'Search branches and filter findings by branch, agent, and severity.' },
+  { tab: 'insights', targetId: 'nexus-branch-health', title: 'Health Score Reasoning', description: 'Read the health bar and open the Eye control for plain-English point deductions.' },
   { tab: 'insights', targetId: 'nexus-submit-approval', title: 'Submit for Approval', description: 'Send an agent finding to the human approval queue.' },
-  { tab: 'queue', targetId: 'tour-tab-queue', title: 'AI Approval Queue', description: 'Review, approve, or reject proposed actions.' },
-  { tab: 'audit', targetId: 'tour-tab-audit', title: 'Audit & SOP', description: 'Inspect compliance records and operating procedures.' },
-  { tab: 'logs', targetId: 'tour-tab-logs', title: 'Agent Logs', description: 'Review agent actions and access decisions.' },
-  { tab: 'security', targetId: 'tour-tab-security', title: 'AI Security', description: 'Review the latest security evaluation results.' }
+  { tab: 'queue', targetId: 'nexus-approval-controls', title: 'AI Approval Queue', description: 'Use search and status/branch filters, then approve or reject proposed actions.' },
+  { tab: 'audit', targetId: 'nexus-audit-sop', title: 'Audit & SOP', description: 'Review branch inspection logs or SOP checklists and inspect, edit, or verify records.' },
+  { tab: 'logs', targetId: 'nexus-log-filters', title: 'Agent Logs', description: 'Filter the audit trail by role, branch, agent, and decision.' },
+  { tab: 'security', targetId: 'nexus-security-kpi', title: 'AI & Platform Security', description: 'Review live AI and RBAC KPIs, category results, and re-run the security evaluation.' }
 ];
 
 const OWNER_TOUR_STEPS = [
-  { tab: 'insights', targetId: 'tour-tab-insights', title: 'NEXUS Command Center', description: 'Review health scores and findings across your franchise.' },
+  { tab: 'insights', targetId: 'nexus-tab-bar', title: 'NEXUS Command Center', description: 'Navigate the command center and its franchise-safe tabs.' },
+  { tab: 'insights', targetId: 'nexus-kpi-agent-status', title: 'Health & Specialist Summary', description: 'Review franchise KPI totals and specialist monitoring.' },
+  { tab: 'insights', targetId: 'nexus-insights-filters', title: 'Search & Finding Filters', description: 'Search and filter branch findings by branch, agent, and severity.' },
+  { tab: 'insights', targetId: 'nexus-branch-health', title: 'Health Score Reasoning', description: 'Open the Eye control to see the plain-English health score deductions.' },
   { tab: 'insights', targetId: 'nexus-submit-approval', title: 'Submit for Approval', description: 'Route an agent finding to the human approval queue.' },
-  { tab: 'queue', targetId: 'tour-tab-queue', title: 'AI Approval Queue', description: 'Track proposed actions and their decisions.' },
-  { tab: 'audit', targetId: 'tour-tab-audit', title: 'Audit & SOP', description: 'Review compliance status and edit your SOP details.' },
-  { tab: 'logs', targetId: 'tour-tab-logs', title: 'Agent Logs', description: 'See the activity recorded by NEXUS agents.' }
+  { tab: 'queue', targetId: 'nexus-approval-controls', title: 'AI Approval Queue', description: 'Search and filter requests, then approve or reject actions.' },
+  { tab: 'audit', targetId: 'nexus-audit-sop', title: 'Audit & SOP', description: 'Review inspection logs and SOP checklists for your franchise.' },
+  { tab: 'logs', targetId: 'nexus-log-filters', title: 'Agent Logs', description: 'Filter franchise activity by role, branch, agent, and decision.' }
 ];
 
 const MANAGER_TOUR_STEPS = [
-  { tab: 'insights', targetId: 'tour-tab-insights', title: 'NEXUS Command Center', description: 'Check branch health and review agent findings.' },
+  { tab: 'insights', targetId: 'nexus-tab-bar', title: 'NEXUS Command Center', description: 'Navigate your assigned branch scope and its tabs.' },
+  { tab: 'insights', targetId: 'nexus-kpi-agent-status', title: 'Health & Specialist Summary', description: 'Review branch health KPIs and specialist agent status.' },
+  { tab: 'insights', targetId: 'nexus-insights-filters', title: 'Search & Finding Filters', description: 'Search and filter the findings for your branch.' },
+  { tab: 'insights', targetId: 'nexus-branch-health', title: 'Health Score Reasoning', description: 'Use the Eye control to understand health score deductions.' },
   { tab: 'insights', targetId: 'nexus-submit-approval', title: 'Submit for Approval', description: 'Route an agent finding for human review.' },
-  { tab: 'queue', targetId: 'tour-tab-queue', title: 'AI Approval Queue', description: 'Follow the status of proposed actions.' },
-  { tab: 'audit', targetId: 'tour-tab-audit', title: 'Audit & SOP', description: 'Inspect branch compliance records and SOPs.' },
-  { tab: 'logs', targetId: 'tour-tab-logs', title: 'Agent Logs', description: 'Review recorded agent actions.' }
+  { tab: 'queue', targetId: 'nexus-approval-controls', title: 'AI Approval Queue', description: 'Follow filters and approve or reject branch requests.' },
+  { tab: 'audit', targetId: 'nexus-audit-sop', title: 'Audit & SOP', description: 'Inspect branch compliance and SOP records.' },
+  { tab: 'logs', targetId: 'nexus-log-filters', title: 'Agent Logs', description: 'Filter the audit trail for your assigned branch.' }
 ];
 
 const STAFF_TOUR_STEPS = [
-  { tab: 'insights', targetId: 'tour-tab-insights', title: 'NEXUS Command Center', description: 'View branch health and current agent findings.' },
-  { tab: 'logs', targetId: 'tour-tab-logs', title: 'Agent Logs', description: 'Review NEXUS activity and decisions.' }
+  { tab: 'insights', targetId: 'nexus-tab-bar', title: 'NEXUS Command Center', description: 'Navigate the tabs available to Staff.' },
+  { tab: 'insights', targetId: 'nexus-kpi-agent-status', title: 'Branch Health Summary', description: 'View operational health KPIs and specialist status.' },
+  { tab: 'insights', targetId: 'nexus-insights-filters', title: 'Finding Filters', description: 'Search and filter findings for your assigned scope.' },
+  { tab: 'insights', targetId: 'nexus-branch-health', title: 'Health Score Reasoning', description: 'Review the branch health score and available reasoning.' },
+  { tab: 'logs', targetId: 'nexus-log-filters', title: 'Agent Logs', description: 'Review your visible activity with the audit-log filters.' }
 ];
 
 const TOUR_STEPS_BY_ROLE = {
@@ -60,11 +72,14 @@ export const FranchiseIntelligence = () => {
   const roleKey = Object.keys(TOUR_STEPS_BY_ROLE).find((key) => String(key).toLowerCase() === String(role).toLowerCase());
   const fallbackTourSteps = String(role).toLowerCase().includes('staff') ? STAFF_TOUR_STEPS : MANAGER_TOUR_STEPS;
   const tourSteps = TOUR_STEPS_BY_ROLE[roleKey] || fallbackTourSteps;
+  const isStaff = String(role).toLowerCase().includes('staff');
 
   const tabs = [
     ['insights', 'NEXUS Command Center'],
-    ['queue', 'AI Approval Queue'],
-    ['audit', 'Audit & SOP'],
+    ...(!isStaff ? [
+      ['queue', 'AI Approval Queue'],
+      ['audit', 'Audit & SOP']
+    ] : []),
     ['logs', 'Agent Logs'],
     ...(isSuperAdmin ? [['security', 'AI Security']] : [])
   ];
@@ -72,7 +87,7 @@ export const FranchiseIntelligence = () => {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto border-b border-slate-200">
+        <div data-tour-id="nexus-tab-bar" className="flex min-w-0 flex-1 gap-2 overflow-x-auto border-b border-slate-200">
           {tabs.map(([id, label]) => (
             <button
               key={id}
@@ -97,10 +112,14 @@ export const FranchiseIntelligence = () => {
         </button>
       </div>
 
-      {['insights', 'queue', 'logs', 'security'].includes(activeTab) && (
+      {['insights', ...(!isStaff ? ['queue'] : []), 'logs', ...(isSuperAdmin ? ['security'] : [])].includes(activeTab) && (
         <NexusPanel key={activeTab} view={activeTab} />
       )}
-      {activeTab === 'audit' && <AuditCompliance />}
+      {activeTab === 'audit' && !isStaff && (
+        <div data-tour-id="nexus-audit-sop">
+          <AuditCompliance />
+        </div>
+      )}
 
       <GuidedTour
         steps={tourSteps}
