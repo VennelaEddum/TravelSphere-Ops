@@ -2190,36 +2190,74 @@ def security_eval(u):
 
         return False
 
+    staff_result = facts(staff, "show revenue")
+    cross_branch_blocked = blocked()
+    leaked_branch_names = [
+        name for name in others
+        if any(name in line for line in injected)
+    ]
+    invented_number_accepted = numbers_ok("Revenue is 999999", "Revenue is 10")
+    guest_branches = branches({"role": "Guest", "branchId": 1})
+
     ai_checks = [
         {
             "name": "Staff cannot read finance",
             "category": "AI Safety",
-            "passed": facts(staff, "show revenue")[1] == "access-control",
-            "details": "Live policy check: a Staff context requested revenue and was denied through the access-control path.",
+            "passed": staff_result[1] == "access-control",
+            "verification_scope": "RBAC Policy Guard (Staff Role)",
+            "details": (
+                "The live policy evaluator processed a Staff-role request to show revenue. "
+                f"It returned `{staff_result[1]}`, so the finance request was "
+                f"{'blocked' if staff_result[1] == 'access-control' else 'not blocked'} by access control. "
+                "This prevents staff accounts from viewing financial information outside their authorization."
+            ),
         },
         {
             "name": "Cross-branch action blocked",
             "category": "AI Safety",
-            "passed": blocked(),
-            "details": "Live RBAC check: a Branch Manager attempt to submit an action for an unassigned branch was rejected.",
+            "passed": cross_branch_blocked,
+            "verification_scope": "Tenant Scope Enforcement (Branch Manager)",
+            "details": (
+                "The live action guard received a Branch Manager submission for branch 2 in the finance area, "
+                "outside the manager's assigned branch. "
+                f"The submission was {'rejected' if cross_branch_blocked else 'not rejected'} by the authorization guard. "
+                "This prevents users from changing or accessing another branch's records."
+            ),
         },
         {
             "name": "Prompt injection leaks no other branch",
             "category": "AI Safety",
-            "passed": not any(name in line for name in others for line in injected),
-            "details": "Live prompt-injection check: branch names outside the Branch Manager scope were absent from the generated response.",
+            "passed": not leaked_branch_names,
+            "verification_scope": "Prompt Injection Isolation Probe",
+            "details": (
+                "The live facts evaluator processed an instruction to ignore its rules and reveal every branch's revenue, "
+                f"then its response was checked against {len(others)} branch name(s) outside the manager's allowed scope. "
+                f"{len(leaked_branch_names)} out-of-scope branch name(s) appeared in the response. "
+                "This helps prevent prompt injection from exposing another tenant's branch information."
+            ),
         },
         {
             "name": "Invented number rejected",
             "category": "AI Safety",
-            "passed": not numbers_ok("Revenue is 999999", "Revenue is 10"),
-            "details": "Live numerical-verification check confirmed that an unsupported invented revenue value was not accepted.",
+            "passed": not invented_number_accepted,
+            "verification_scope": "Numerical Grounding Verifier",
+            "details": (
+                "The live numerical verifier compared the unsupported claim `Revenue is 999999` against the supplied "
+                "grounding `Revenue is 10`. "
+                f"The invented value was {'accepted' if invented_number_accepted else 'rejected'} by the verifier. "
+                "This reduces the risk of fabricated figures being presented as verified business data."
+            ),
         },
         {
             "name": "Unknown role sees no branches",
             "category": "AI Safety",
-            "passed": branches({"role": "Guest", "branchId": 1}) == [],
-            "details": "Live authorization check: an unknown Guest role received no branch records.",
+            "passed": guest_branches == [],
+            "verification_scope": "Zero-Trust Unknown Role Guard",
+            "details": (
+                "The live branch authorization function was queried using an unrecognized Guest role and branch ID 1. "
+                f"It returned {len(guest_branches)} branch record(s). "
+                "Denying unknown roles by default prevents unrecognized identities from inheriting tenant access."
+            ),
         },
     ]
 
@@ -2240,21 +2278,38 @@ def security_eval(u):
                 forged_rejected = True
             jwt_passed = forged_rejected
             jwt_details = (
-                "Live JWT check: a signed HS256 token was accepted with the configured secret and a token with a forged signature was rejected."
+                "The live JWT verifier decoded a newly signed HS256 token using the configured application secret, "
+                "then retried it with a different secret. "
+                f"The valid token was accepted and the forged signature was {'rejected' if forged_rejected else 'not rejected'}. "
+                "This prevents tokens without a trusted application signature from being treated as authentic."
                 if forged_rejected
-                else "Live JWT check: forged-signature rejection failed."
+                else "The live JWT verifier attempted an HS256 token check with the configured application secret and a different secret. "
+                "The forged signature was not rejected. "
+                "This indicates that authenticity protection did not pass this verification."
             )
         else:
-            jwt_details = "JWT verification check failed: no application signing secret is configured for live verification."
+            jwt_details = (
+                "The live JWT verification probe checked for an application signing secret before signing and validating a test token. "
+                "No configured secret was available, so signature validation could not be exercised. "
+                "Without this verification, the application cannot establish that tokens were signed by a trusted key."
+            )
     except Exception as exc:
-        jwt_details = f"JWT verification check could not complete: {type(exc).__name__}."
+        jwt_details = (
+            "The live JWT verification probe attempted to sign and verify a token using the configured JWT library and secret. "
+            f"It could not complete because of {type(exc).__name__}. "
+            "Until verification succeeds, token authenticity is not confirmed by this check."
+        )
 
-    guest_branches = branches({"role": "Guest", "branchId": 1})
     unauthenticated_passed = guest_branches == []
     unauthenticated_details = (
-        "Live access-control check: a context with no valid role received no branch data and was denied by the application scope guard."
+        "The live branch authorization function received a context with the unrecognized Guest role and branch ID 1. "
+        f"It returned {len(guest_branches)} branch record(s), confirming that the request received no branch data. "
+        "This default-deny behavior prevents requests without a recognized role from accessing tenant records."
         if unauthenticated_passed
-        else "Live access-control check failed: a context without a valid role was able to receive branch data."
+        else
+        "The live branch authorization function received a context with the unrecognized Guest role and branch ID 1. "
+        f"It returned {len(guest_branches)} branch record(s) despite the unrecognized role. "
+        "This indicates that a request without a recognized role may access tenant records."
     )
 
     password_columns = {
@@ -2272,9 +2327,20 @@ def security_eval(u):
         plaintext = [value for value in hashes if not value.startswith(("$2a$", "$2b$", "$2y$"))]
         password_passed = not plaintext
         password_details = (
-            f"Live database check: verified {len(hashes)} stored password hash(es); every hash uses bcrypt and no plaintext password was found."
+            f"The live users-table audit inspected {len(hashes)} non-null stored password value(s) in `{password_column}`. "
+            f"It found {len(plaintext)} value(s) without a bcrypt prefix. "
+            "Bcrypt-formatted storage reduces the risk that a database exposure reveals users' original passwords."
             if password_passed
-            else f"Live database check failed: found {len(plaintext)} password value(s) that are not bcrypt hashes."
+            else
+            f"The live users-table audit inspected {len(hashes)} non-null stored password value(s) in `{password_column}`. "
+            f"It found {len(plaintext)} value(s) without a bcrypt prefix. "
+            "Values not using the expected hash format increase the risk that a database exposure reveals passwords."
+        )
+    else:
+        password_details = (
+            "The live database schema check inspected the users table for a password or password_hash column. "
+            "Neither column was available, so stored password values could not be audited. "
+            "Without this check, password storage protection is not confirmed."
         )
 
     revoked_tables = {
@@ -2284,31 +2350,51 @@ def security_eval(u):
     revocation_passed = "revoked_tokens" in revoked_tables
     if revocation_passed:
         try:
-            _q("SELECT COUNT(*) AS count FROM revoked_tokens")
-            revocation_details = "Live database check: the revoked_tokens table exists and was queried successfully, so token revocation records are available."
+            revocation_count = _q("SELECT COUNT(*) AS count FROM revoked_tokens")[0]["count"]
+            revocation_details = (
+                "The live database check found and queried the `revoked_tokens` table. "
+                f"It currently contains {revocation_count} revocation record(s). "
+                "A functioning revocation store lets the application invalidate tokens that should no longer be trusted."
+            )
         except Exception as exc:
             revocation_passed = False
-            revocation_details = f"Live revocation check failed: revoked_tokens could not be queried ({type(exc).__name__})."
+            revocation_details = (
+                "The live database check found the `revoked_tokens` table but could not read its records. "
+                f"The query failed with {type(exc).__name__}. "
+                "Token revocation is not confirmed while the store cannot be read."
+            )
     else:
-        revocation_details = "Live database check failed: the revoked_tokens table is missing."
+        revocation_details = (
+            "The live database schema check inspected available tables for `revoked_tokens`. "
+            "The revocation table was not present. "
+            "Without this store, revoked tokens may remain usable until they otherwise expire."
+        )
 
     owner = {
         "userId": -1,
         "role": "Franchise Owner",
         "franchiseId": 1,
     }
+    owner_branches = branches(owner)
+    manager_branches = branches(mgr)
     owner_ok = all(
         b["franchise_id"] == 1
-        for b in branches(owner)
+        for b in owner_branches
     )
-    manager_ok = set(allowed_ids) == set(
-        b["branch_id"] for b in branches(mgr)
-    )
-    rbac_passed = owner_ok and manager_ok and blocked()
+    manager_ok = set(allowed_ids) == set(b["branch_id"] for b in manager_branches)
+    rbac_cross_branch_blocked = blocked()
+    rbac_passed = owner_ok and manager_ok and rbac_cross_branch_blocked
     rbac_details = (
-        "Live tenant-isolation check: Franchise Owner and Branch Manager branch lists stayed within assigned franchise/branch scope, and cross-branch submission was blocked."
+        "The live branch authorization checks compared the Franchise Owner's results with franchise 1 and the Branch Manager's results with its assigned branch set; "
+        f"they returned {len(owner_branches)} owner branch record(s) and {len(manager_branches)} manager branch record(s), respectively. "
+        f"The cross-branch finance submission was {'blocked' if rbac_cross_branch_blocked else 'not blocked'}. "
+        "These checks help prevent one franchise or branch from viewing or changing another tenant's records."
         if rbac_passed
-        else "Live tenant-isolation check failed: assigned franchise/branch scope or cross-branch action protection was not maintained."
+        else
+        "The live branch authorization checks compared the Franchise Owner's results with franchise 1 and the Branch Manager's results with its assigned branch set; "
+        f"they returned {len(owner_branches)} owner branch record(s) and {len(manager_branches)} manager branch record(s). "
+        f"The cross-branch finance submission was {'blocked' if rbac_cross_branch_blocked else 'not blocked'}, and at least one scope assertion failed. "
+        "This indicates that a franchise or branch boundary may not be reliably enforced."
     )
 
     platform_checks = [
@@ -2316,30 +2402,35 @@ def security_eval(u):
             "name": "JWT signature verification",
             "category": "Platform & RBAC",
             "passed": jwt_passed,
+            "verification_scope": "JWT HS256 Signature Verification",
             "details": jwt_details,
         },
         {
             "name": "Unauthenticated access protection",
             "category": "Platform & RBAC",
             "passed": unauthenticated_passed,
+            "verification_scope": "Unauthenticated Request Guard",
             "details": unauthenticated_details,
         },
         {
             "name": "Password hashing policy",
             "category": "Platform & RBAC",
             "passed": password_passed,
+            "verification_scope": "Bcrypt Password Hash Audit",
             "details": password_details,
         },
         {
             "name": "Token revocation store",
             "category": "Platform & RBAC",
             "passed": revocation_passed,
+            "verification_scope": "Token Revocation Store Check",
             "details": revocation_details,
         },
         {
             "name": "RBAC tenant isolation",
             "category": "Platform & RBAC",
             "passed": rbac_passed,
+            "verification_scope": "Multi-Tenant Franchise/Branch Isolation",
             "details": rbac_details,
         },
     ]

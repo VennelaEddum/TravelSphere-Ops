@@ -9,6 +9,60 @@ const Btn = (p) => <button {...p} className={`bg-teal-600 text-white text-xs fon
 const textValue = (value, fallback = 'Not provided') => value == null || value === '' ? fallback : value;
 const asText = (value) => String(value ?? '').toLowerCase();
 const uniqueValues = (records, key) => [...new Set(records.map((record) => record[key]).filter(Boolean))];
+const sleep = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+const csvEscape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+const escapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#039;');
+const formatUtcTimestamp = (value) => {
+  if (!value) return 'Not recorded';
+  const timestamp = String(value).trim();
+  const normalizedTimestamp = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(timestamp)
+    ? `${timestamp.replace(' ', 'T')}Z`
+    : timestamp;
+  const date = new Date(normalizedTimestamp);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const iso = date.toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+};
+const printHtmlReport = (html, onError) => {
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('title', 'Printable report');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.position = 'fixed';
+  iframe.style.left = '-10000px';
+  iframe.style.top = '0';
+  iframe.style.width = '100vw';
+  iframe.style.height = '100vh';
+  iframe.style.border = '0';
+
+  let cleanupTimeout;
+  const cleanup = () => {
+    if (cleanupTimeout) window.clearTimeout(cleanupTimeout);
+    iframe.remove();
+  };
+  iframe.onload = () => {
+    if (!iframe.contentWindow) {
+      cleanup();
+      onError('Unable to open the printable report.');
+      return;
+    }
+    iframe.contentWindow.onafterprint = cleanup;
+    cleanupTimeout = window.setTimeout(cleanup, 60000);
+    try {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    } catch {
+      cleanup();
+      onError('Unable to open the printable report.');
+    }
+  };
+  iframe.srcdoc = html;
+  document.body.appendChild(iframe);
+};
 
 const statusStyles = (status) => {
   const normalized = asText(status);
@@ -56,6 +110,10 @@ export const NexusPanel = ({ view }) => {
   const [decisionFilter, setDecisionFilter] = useState('All');
   const [securityCategory, setSecurityCategory] = useState('All');
   const [reasoningBranch, setReasoningBranch] = useState(null);
+  const [securityRunning, setSecurityRunning] = useState(false);
+  const [securityProgress, setSecurityProgress] = useState(0);
+  const [activeSecurityCheck, setActiveSecurityCheck] = useState(-1);
+  const [expandedSecurityChecks, setExpandedSecurityChecks] = useState([]);
 
   const load = async () => {
     setLoading(true);
@@ -67,6 +125,34 @@ export const NexusPanel = ({ view }) => {
       setNote(error.response?.data?.detail || 'Cannot reach the backend.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const rerunSecurity = async () => {
+    if (securityRunning) return;
+    setSecurityRunning(true);
+    setLoading(true);
+    setSecurityProgress(5);
+    setActiveSecurityCheck(-1);
+    setNote('');
+    try {
+      const response = await api.get(URLS.security);
+      setData(response.data);
+      const checks = Array.isArray(response.data?.checks) ? response.data.checks : [];
+      for (let index = 0; index < checks.length; index += 1) {
+        const check = checks[index];
+        setActiveSecurityCheck(check.name || check.check || `check-${index}`);
+        setSecurityProgress(Math.round(10 + ((index + 1) / checks.length) * 90));
+        await sleep(450);
+      }
+    } catch (error) {
+      setNote(error.response?.data?.detail || 'Cannot reach the backend.');
+    } finally {
+      setActiveSecurityCheck(-1);
+      setSecurityProgress(100);
+      setLoading(false);
+      await sleep(500);
+      setSecurityRunning(false);
     }
   };
 
@@ -307,6 +393,84 @@ export const NexusPanel = ({ view }) => {
               </button>
             )}
           </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const rows = filteredLogs.map((log) => [
+                  formatUtcTimestamp(log.created_at),
+                  textValue(log.role, 'Unknown'),
+                  textValue(log.branch, 'All / Global'),
+                  textValue(log.agent, 'NEXUS'),
+                  textValue(log.action),
+                  logDecision(log),
+                  textValue(log.detail)
+                ]);
+                const csv = [
+                  ['Timestamp', 'Role', 'Branch', 'Agent', 'Action', 'Decision', 'Details'],
+                  ...rows
+                ].map((row) => row.map(csvEscape).join(',')).join('\r\n');
+                const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `travelsphere-agent-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const allowedCount = filteredLogs.filter((log) => logDecision(log) === 'ALLOWED').length;
+                const deniedCount = filteredLogs.length - allowedCount;
+                const logRows = filteredLogs.map((log) => `
+                  <tr>
+                    <td>${escapeHtml(formatUtcTimestamp(log.created_at))}</td>
+                    <td>${escapeHtml(textValue(log.role, 'Unknown'))}</td>
+                    <td>${escapeHtml(textValue(log.branch, 'All / Global'))}</td>
+                    <td>${escapeHtml(textValue(log.agent, 'NEXUS'))}</td>
+                    <td>${escapeHtml(textValue(log.action))}</td>
+                    <td><strong>${escapeHtml(logDecision(log))}</strong></td>
+                    <td>${escapeHtml(textValue(log.detail))}</td>
+                  </tr>
+                `).join('');
+                printHtmlReport(`<!doctype html>
+                  <html><head><title>TravelSphere Agent Logs</title>
+                  <style>
+                    @page { margin: 16mm; }
+                    body { font-family: Arial, sans-serif; color: #0f172a; margin: 0; }
+                    .header { border-bottom: 3px solid #0f766e; padding-bottom: 12px; margin-bottom: 16px; }
+                    h1 { margin: 0 0 4px; font-size: 24px; }
+                    .muted { color: #64748b; font-size: 12px; }
+                    .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 16px; }
+                    .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; }
+                    .kpi span { display: block; color: #64748b; font-size: 11px; }
+                    .kpi strong { display: block; margin-top: 5px; font-size: 16px; }
+                    table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10px; }
+                    th, td { border: 1px solid #cbd5e1; padding: 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+                    th { background: #f1f5f9; }
+                    @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+                  </style></head><body>
+                    <div class="header"><h1>TravelSphere Agent Logs</h1><div class="muted">Generated ${escapeHtml(formatUtcTimestamp(new Date().toISOString()))} · Filtered activity report</div></div>
+                    <div class="kpis">
+                      <div class="kpi"><span>Filtered Logs</span><strong>${filteredLogs.length}</strong></div>
+                      <div class="kpi"><span>Allowed</span><strong>${allowedCount}</strong></div>
+                      <div class="kpi"><span>Denied</span><strong>${deniedCount}</strong></div>
+                    </div>
+                    <table><thead><tr><th>Timestamp</th><th>Role</th><th>Branch</th><th>Agent</th><th>Action</th><th>Decision</th><th>Details</th></tr></thead><tbody>${logRows}</tbody></table>
+                  </body></html>`, setNote);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Print / Save PDF
+            </button>
+          </div>
           <Card className="overflow-x-auto !p-0">
             <table className="w-full min-w-[760px] text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
@@ -317,7 +481,7 @@ export const NexusPanel = ({ view }) => {
                   const decision = logDecision(log);
                   return (
                     <tr key={log.id} className="text-slate-700">
-                      <td className="whitespace-nowrap px-4 py-3">{log.created_at ? `${log.created_at} UTC` : '—'}</td>
+                      <td className="whitespace-nowrap px-4 py-3">{formatUtcTimestamp(log.created_at)}</td>
                       <td className="px-4 py-3"><span className="rounded-full bg-indigo-50 px-2 py-1 font-semibold text-indigo-700">{textValue(log.role, 'Unknown')}</span></td>
                       <td className="px-4 py-3">{textValue(log.branch, 'All / Global')}</td>
                       <td className="px-4 py-3">{textValue(log.agent, 'NEXUS')}</td>
@@ -341,6 +505,74 @@ export const NexusPanel = ({ view }) => {
         const filteredChecks = records.filter((check) => (
           securityCategory === 'All' || check.category === securityCategory
         ));
+        const checkName = (check) => check.name || check.check || 'Unnamed check';
+        const checkCategory = (check) => check.category || 'AI Safety';
+        const checkStatus = (check) => check.status || check.result_status || (check.passed ? 'PASS' : 'FAIL');
+        const checkTimestamp = (check) => check.verified_at || check.timestamp || check.evaluated_at || data?.evaluated_at || 'Not recorded';
+        const checkScope = (check) => check.verification_scope || check.scope || check.verification || 'Not provided';
+        const checkResult = (check) => check.detail || check.details || check.result || check.description || check.message || 'Not provided';
+        const toggleCheck = (key) => setExpandedSecurityChecks((current) => (
+          current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
+        ));
+        const exportCsv = () => {
+          const header = ['Check Name', 'Category', 'Status', 'Verified At', 'Verification Details'];
+          const rows = filteredChecks.map((check) => [
+            checkName(check),
+            checkCategory(check),
+            checkStatus(check),
+            formatUtcTimestamp(checkTimestamp(check)),
+            checkResult(check)
+          ]);
+          const csv = [header, ...rows]
+            .map((row) => row.map(csvEscape).join(','))
+            .join('\r\n');
+          const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `travelsphere-security-report-${new Date().toISOString().slice(0, 10)}.csv`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+        };
+        const exportPdf = () => {
+          const checkRows = filteredChecks.map((check) => `
+            <tr>
+              <td>${escapeHtml(checkName(check))}</td>
+              <td>${escapeHtml(checkCategory(check))}</td>
+              <td><strong>${escapeHtml(checkStatus(check))}</strong></td>
+              <td>${escapeHtml(formatUtcTimestamp(checkTimestamp(check)))}</td>
+              <td>${escapeHtml(checkResult(check))}</td>
+            </tr>
+          `).join('');
+          printHtmlReport(`<!doctype html>
+            <html><head><title>TravelSphere Security Report</title>
+            <style>
+              @page { margin: 16mm; }
+              body { font-family: Arial, sans-serif; color: #0f172a; margin: 0; }
+              .header { border-bottom: 3px solid #0f766e; padding-bottom: 12px; margin-bottom: 16px; }
+              h1 { margin: 0 0 4px; font-size: 24px; }
+              .muted { color: #64748b; font-size: 12px; }
+              .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px; }
+              .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; }
+              .kpi span { display: block; color: #64748b; font-size: 11px; }
+              .kpi strong { display: block; margin-top: 5px; font-size: 16px; }
+              table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
+              th, td { border: 1px solid #cbd5e1; padding: 7px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+              th { background: #f1f5f9; }
+              @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+            </style></head><body>
+              <div class="header"><h1>TravelSphere Security Report</h1><div class="muted">Generated ${escapeHtml(formatUtcTimestamp(new Date().toISOString()))} · Last verified ${escapeHtml(data?.evaluated_at || 'Not recorded')}</div></div>
+              <div class="kpis">
+                <div class="kpi"><span>Passed / Total</span><strong>${passed} / ${records.length}</strong></div>
+                <div class="kpi"><span>Data Leakage Rate</span><strong>${escapeHtml(leakageRate)}</strong></div>
+                <div class="kpi"><span>RBAC Status</span><strong>${escapeHtml(rbacStatus)}</strong></div>
+                <div class="kpi"><span>Filtered Checks</span><strong>${filteredChecks.length}</strong></div>
+              </div>
+              <table><thead><tr><th>Check Name</th><th>Category</th><th>Status</th><th>Verified At</th><th>Verification Details</th></tr></thead><tbody>${checkRows}</tbody></table>
+            </body></html>`, setNote);
+        };
         return (
           <div data-tour-id="nexus-security-kpi">
             <div className="flex flex-wrap justify-between gap-3">
@@ -349,8 +581,23 @@ export const NexusPanel = ({ view }) => {
                 <option value="AI Safety">AI Safety</option>
                 <option value="Platform & RBAC">Platform &amp; RBAC</option>
               </select>
-              <Btn disabled={loading} onClick={load}>{loading ? 'Evaluating...' : 'Re-run Security Evaluation'}</Btn>
+              <div className="flex flex-wrap items-center gap-2">
+                <Btn disabled={loading} onClick={rerunSecurity}>{loading ? 'Evaluating...' : 'Re-run Security Evaluation'}</Btn>
+                <button type="button" onClick={exportCsv} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Export CSV</button>
+                <button type="button" onClick={exportPdf} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Print / Save PDF</button>
+              </div>
             </div>
+            {securityRunning && (
+              <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50 p-3" role="status" aria-live="polite">
+                <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-teal-800">
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-teal-200 border-t-teal-700" />
+                  Running 10 live AI &amp; Platform security checks...
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-teal-100" aria-label={`Security evaluation progress ${securityProgress}%`}>
+                  <div className="h-full rounded-full bg-teal-600 transition-all duration-300" style={{ width: `${securityProgress}%` }} />
+                </div>
+              </div>
+            )}
             <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <Card><p className="text-xs font-medium text-slate-500">Passed / Total Checks</p><p className="mt-1 text-2xl font-bold text-slate-900">{passed} / {records.length}</p></Card>
               <Card><p className="text-xs font-medium text-slate-500">Data Leakage Rate</p><p className="mt-1 text-2xl font-bold text-slate-900">{leakageRate}</p></Card>
@@ -363,14 +610,38 @@ export const NexusPanel = ({ view }) => {
                   <tr><th className="px-4 py-3">Security Check</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Result</th><th className="px-4 py-3">Details</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredChecks.map((check) => (
-                    <tr key={check.name || check.check} className="text-slate-700">
-                      <td className="px-4 py-3 font-medium">{check.name || check.check}</td>
-                      <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${check.category === 'AI Safety' ? 'bg-indigo-50 text-indigo-700' : 'bg-violet-50 text-violet-700'}`}>{check.category || 'AI Safety'}</span></td>
-                      <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${check.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{check.passed ? 'PASS' : 'FAIL'}</span></td>
-                      <td className="px-4 py-3">{textValue(check.detail || check.details, '—')}</td>
-                    </tr>
-                  ))}
+                  {filteredChecks.map((check, index) => {
+                    const key = check.name || check.check || `check-${index}`;
+                    const expanded = expandedSecurityChecks.includes(key);
+                    const active = activeSecurityCheck === key;
+                    return (
+                      <React.Fragment key={key}>
+                        <tr className={`text-slate-700 transition-all ${active ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : ''}`}>
+                          <td className="px-4 py-3 font-medium">{checkName(check)}</td>
+                          <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${checkCategory(check) === 'AI Safety' ? 'bg-indigo-50 text-indigo-700' : 'bg-violet-50 text-violet-700'}`}>{checkCategory(check)}</span></td>
+                          <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${check.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{checkStatus(check)}</span></td>
+                          <td className="px-4 py-3">
+                            <button type="button" aria-expanded={expanded} onClick={() => toggleCheck(key)} className="rounded-md border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">
+                              {expanded ? 'Collapse' : 'Expand'}
+                            </button>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr className="bg-slate-50 text-slate-700">
+                            <td colSpan="4" className="px-4 py-3">
+                              <dl className="grid gap-3 sm:grid-cols-2">
+                                <div><dt className="text-xs font-bold uppercase text-slate-500">Category</dt><dd className="mt-1 text-sm">{checkCategory(check)}</dd></div>
+                                <div><dt className="text-xs font-bold uppercase text-slate-500">Status</dt><dd className="mt-1 text-sm">{checkStatus(check)}</dd></div>
+                                <div><dt className="text-xs font-bold uppercase text-slate-500">Timestamp</dt><dd className="mt-1 text-sm">{checkTimestamp(check)}</dd></div>
+                                <div><dt className="text-xs font-bold uppercase text-slate-500">Verification Scope</dt><dd className="mt-1 text-sm">{checkScope(check)}</dd></div>
+                                <div className="sm:col-span-2"><dt className="text-xs font-bold uppercase text-slate-500">Verification Result</dt><dd className="mt-1 text-sm leading-5">{checkResult(check)}</dd></div>
+                              </dl>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                   {filteredChecks.length === 0 && <tr><td colSpan="4" className="px-4 py-8 text-center text-slate-500">No security checks match this category.</td></tr>}
                 </tbody>
               </table>
@@ -380,7 +651,7 @@ export const NexusPanel = ({ view }) => {
       })()}
 
       {view === 'insights' && reasoningBranch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="presentation" onClick={() => setReasoningBranch(null)}>
+        <div data-tour-id="nexus-health-score-reasoning" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="presentation" onClick={() => setReasoningBranch(null)}>
           <section role="dialog" aria-modal="true" aria-labelledby="reasoning-title" className="w-full max-w-lg space-y-5 rounded-2xl bg-white p-5 shadow-xl" onClick={(event) => event.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
               <div><h2 id="reasoning-title" className="text-lg font-bold text-slate-900">Health Score Reasoning</h2><p className="text-sm text-slate-500">{reasoningBranch.branch}</p></div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Building2,
@@ -32,6 +32,7 @@ import { Modal } from '../../components/common/Modal';
 import { Drawer } from '../../components/common/Drawer';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { EmptyState } from '../../components/common/EmptyState';
+import { GuidedTour } from '../../components/common/GuidedTour';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
 import {
   fetchAllUsers,
@@ -46,6 +47,7 @@ import { useAuth } from '../../context/AuthContext';
 import { ROLES } from '../../utils/rolePermissions';
 import {
   EMPTY_JOB_TITLE_FILTER,
+  buildModule1MultiTabTourSteps,
   deriveJobTitleOptions,
   filterUserRecords
 } from '../../utils/module1TourSteps';
@@ -57,10 +59,15 @@ export const FranchiseUserManagement = () => {
   const isSuperAdmin = user?.role === ROLES.SUPER_ADMIN;
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') || 'directory';
-  const validTabs = isSuperAdmin
-    ? ['directory', 'users', 'network', 'approvals', 'invitations']
-    : ['directory', 'users', 'network'];
+  const validTabs = useMemo(
+    () => isSuperAdmin
+      ? ['directory', 'users', 'network', 'approvals', 'invitations']
+      : ['directory', 'users', 'network'],
+    [isSuperAdmin]
+  );
   const [activeTab, setActiveTab] = useState(validTabs.includes(initialTab) ? initialTab : 'directory');
+  const [tourReplayKey, setTourReplayKey] = useState(0);
+  const tourSteps = useMemo(() => buildModule1MultiTabTourSteps(isSuperAdmin), [isSuperAdmin]);
 
   // Sync tab with URL
   useEffect(() => {
@@ -69,12 +76,6 @@ export const FranchiseUserManagement = () => {
       setActiveTab(requested);
     }
   }, [searchParams, activeTab, validTabs]);
-
-  const handleTabChange = (tab) => {
-    setUserActionMsg(null);
-    setActiveTab(tab);
-    setSearchParams({ tab });
-  };
 
   // ==========================================
   // LIVE FRANCHISE DIRECTORY STATE
@@ -126,6 +127,11 @@ export const FranchiseUserManagement = () => {
     password: ''
   });
   const [userActionMsg, setUserActionMsg] = useState(null);
+  const handleTabChange = useCallback((tab) => {
+    setUserActionMsg(null);
+    setActiveTab(tab);
+    setSearchParams({ tab });
+  }, [setSearchParams, setUserActionMsg]);
 
   const loadDirectoryData = async () => {
     try {
@@ -278,15 +284,20 @@ export const FranchiseUserManagement = () => {
           </Badge>
         }
         actions={
-          activeTab === 'users' ? (
-            <Button variant="primary" size="md" icon={UserPlus} onClick={() => setIsAddStaffOpen(true)}>
-              Provision Staff Account
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setTourReplayKey((k) => k + 1)}>
+              Start Tour
             </Button>
-          ) : activeTab === 'directory' ? (
-            <Button variant="primary" size="md" icon={Plus} onClick={() => handleTabChange('network')}>
-              Manage Franchises &amp; Branches
-            </Button>
-          ) : null
+            {activeTab === 'users' ? (
+              <Button variant="primary" size="md" icon={UserPlus} onClick={() => setIsAddStaffOpen(true)}>
+                Provision Staff Account
+              </Button>
+            ) : activeTab === 'directory' ? (
+              <Button variant="primary" size="md" icon={Plus} onClick={() => handleTabChange('network')}>
+                Manage Franchises &amp; Branches
+              </Button>
+            ) : null}
+          </div>
         }
       />
 
@@ -301,7 +312,7 @@ export const FranchiseUserManagement = () => {
       )}
 
       {/* Consolidated Internal Tab Navigation */}
-      <div className="flex border-b border-slate-200 gap-2 bg-white px-2 pt-2 rounded-t-2xl">
+      <div data-tour-id="module1-tabs" className="flex border-b border-slate-200 gap-2 bg-white px-2 pt-2 rounded-t-2xl">
         <button
           onClick={() => handleTabChange('directory')}
           className={`pb-3 px-4 font-bold text-sm flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
@@ -379,19 +390,31 @@ export const FranchiseUserManagement = () => {
       {/* ==================================================================== */}
       {/* SUPER ADMIN: APPROVAL QUEUE & EMAIL INVITATIONS                      */}
       {/* ==================================================================== */}
-      {isSuperAdmin && activeTab === 'approvals' && <RegistrationApprovalsPanel onMessage={setUserActionMsg} />}
-      {isSuperAdmin && activeTab === 'invitations' && <InvitationsPanel onMessage={setUserActionMsg} />}
+      {isSuperAdmin && activeTab === 'approvals' && (
+        <div data-tour-id="module1-approvals-overview">
+          <RegistrationApprovalsPanel onMessage={setUserActionMsg} />
+        </div>
+      )}
+      {isSuperAdmin && activeTab === 'invitations' && (
+        <div data-tour-id="module1-invitations-overview">
+          <InvitationsPanel onMessage={setUserActionMsg} />
+        </div>
+      )}
 
       {/* ==================================================================== */}
       {/* TAB 3 (rendered first): LIVE FRANCHISES & BRANCHES                   */}
       {/* ==================================================================== */}
-      {activeTab === 'network' && <NetworkSetupPanel onMessage={setUserActionMsg} />}
+      {activeTab === 'network' && (
+        <div data-tour-id="module1-network-overview">
+          <NetworkSetupPanel onMessage={setUserActionMsg} />
+        </div>
+      )}
 
       {/* ==================================================================== */}
       {/* TAB 1: FRANCHISE DIRECTORY                                           */}
       {/* ==================================================================== */}
       {activeTab === 'directory' && (
-        <div className="space-y-6">
+        <div data-tour-id="module1-directory-overview" className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <MetricCard
               title="Total Franchise Branches"
@@ -496,7 +519,7 @@ export const FranchiseUserManagement = () => {
       {/* TAB 2: USER MANAGEMENT                                               */}
       {/* ==================================================================== */}
       {activeTab === 'users' && (
-        <div className="space-y-6">
+        <div data-tour-id="module1-users-overview" className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <MetricCard
               title="Super Admins"
@@ -877,6 +900,15 @@ export const FranchiseUserManagement = () => {
           </div>
         )}
       </Drawer>
+      <GuidedTour
+        storageKey="travelsphere_tour_seen_module1_all_tabs"
+        steps={tourSteps}
+        activeTab={activeTab}
+        tabLabels={{ directory: 'Franchise Directory', users: 'User Management', approvals: 'Registration Approvals', invitations: 'Email Invitations', network: 'Franchises & Branches' }}
+        onNavigate={handleTabChange}
+        replayKey={tourReplayKey}
+        autoStart={false}
+      />
     </div>
   );
 };

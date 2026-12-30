@@ -70,6 +70,67 @@ export const EMAIL_INVITATIONS_TOUR_STEPS = [
   }
 ];
 
+export const buildModule1MultiTabTourSteps = (isSuperAdmin = false) => [
+  {
+    id: 'module1-tabs-overview',
+    tab: 'directory',
+    tabLabel: 'Franchise Directory',
+    targetId: 'module1-tabs',
+    title: 'Tab Bar Overview',
+    description:
+      'Use these tabs to navigate the franchise directory, user administration, network setup, and—when permitted—registration approvals and email invitations.'
+  },
+  {
+    id: 'module1-franchise-directory',
+    tab: 'directory',
+    tabLabel: 'Franchise Directory',
+    targetId: 'module1-directory-overview',
+    title: 'Franchise Directory',
+    description:
+      'Review franchise directory KPI cards, search and filter outlets by status, and inspect franchise and branch records in the directory table.'
+  },
+  {
+    id: 'module1-user-management',
+    tab: 'users',
+    tabLabel: 'User Management',
+    targetId: 'module1-users-overview',
+    title: 'User Management',
+    description:
+      'Find users and refine the list by Role, Job Title, and Account Status. Use the row actions to update account status or manage user access where permitted.'
+  },
+  ...(isSuperAdmin
+    ? [
+        {
+          id: 'module1-registration-approvals',
+          tab: 'approvals',
+          tabLabel: 'Registration Approvals',
+          targetId: 'module1-approvals-overview',
+          title: 'Invitations & Approvals: Registration Approvals',
+          description:
+            'Review pending registration requests and process approvals from the registration queue.'
+        },
+        {
+          id: 'module1-email-invitations',
+          tab: 'invitations',
+          tabLabel: 'Email Invitations',
+          targetId: 'module1-invitations-overview',
+          title: 'Invitations & Approvals: Email Invitations',
+          description:
+            'Invite users by email, track invitation status, and manage outstanding invitations through the email invitation workflow.'
+        }
+      ]
+    : []),
+  {
+    id: 'module1-franchises-branches',
+    tab: 'network',
+    tabLabel: 'Franchises & Branches',
+    targetId: 'module1-network-overview',
+    title: 'Franchises & Branches',
+    description:
+      'Manage network setup and branch operations according to your role permissions.'
+  }
+];
+
 /**
  * Derive sorted distinct job title options dynamically from real user records and
  * optional backend metadata. Never invents or hardcodes job titles.
