@@ -94,9 +94,10 @@ class CreateStaffRequest(BaseModel):
     role: str = "Staff"
     title: str = Field("Travel Consultant", max_length=100)
     branchId: int = Field(..., ge=1)
-    # No shared default password. If omitted, the backend generates a random temporary
-    # password and returns it once to the creating administrator.
+    # No shared default password. If omitted, the backend sends an email invitation when
+    # real SMTP is configured or generates a random one-time temporary password otherwise.
     password: Optional[str] = Field(None, min_length=8, max_length=72)
+    deliveryMode: Optional[Literal["auto", "invitation", "temporary_password"]] = "auto"
 
     @field_validator("email")
     @classmethod

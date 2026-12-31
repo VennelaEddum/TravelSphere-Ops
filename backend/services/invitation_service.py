@@ -87,6 +87,56 @@ def _sync_expired_invitations(cursor) -> None:
     )
 
 
+def ensure_staff_profile(
+    cursor,
+    user_id: int,
+    franchise_id: Optional[int],
+    *,
+    department: str = "Operations",
+    shift_timing: str = "09:30 AM - 06:30 PM",
+    work_capabilities: str = "{}",
+    onboarding_token: Optional[str] = None,
+) -> str:
+    """Create the Module 4 `staff_profiles` row for a Staff user if missing."""
+    existing = cursor.execute(
+        "SELECT employee_code FROM staff_profiles WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if existing:
+        return existing["employee_code"] or f"EMP-{user_id:03d}"
+
+    candidate = f"EMP-{user_id:03d}"
+    conflict = cursor.execute(
+        """
+        SELECT 1 FROM staff_profiles
+        WHERE franchise_id IS ? AND UPPER(employee_code) = ?
+        """,
+        (franchise_id, candidate.upper()),
+    ).fetchone()
+    if conflict:
+        candidate = f"EMP-{user_id:03d}-{secrets.token_hex(2).upper()}"
+
+    cursor.execute(
+        """
+        INSERT INTO staff_profiles (
+            user_id, employee_code, franchise_id, department, shift_timing,
+            work_capabilities, onboarding_token, leave_balance, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, 15, CURRENT_TIMESTAMP)
+        """,
+        (
+            user_id,
+            candidate,
+            franchise_id,
+            department,
+            shift_timing,
+            work_capabilities,
+            onboarding_token,
+        ),
+    )
+    return candidate
+
+
 def _resolve_scope(cursor, role: str, franchise_id: Optional[int], branch_id: Optional[int]):
     canonical_role = normalize_role(role)
     if canonical_role not in ALLOWED_INVITE_ROLES:
@@ -620,6 +670,13 @@ def accept_invitation(
                 ROLE_BRANCH_MANAGER: "Branch Operations Manager",
                 ROLE_STAFF: "Travel Consultant",
             }
+            resolved_title = title_map.get(assigned_role, assigned_role)
+            inv_notes = (inv.get("notes") or "").strip()
+            if assigned_role == ROLE_STAFF and inv_notes.startswith("Job Title:"):
+                custom_title = inv_notes.split(":", 1)[1].strip()
+                if custom_title:
+                    resolved_title = custom_title[:100]
+
             cursor.execute(
                 """
                 INSERT INTO users (
@@ -634,7 +691,7 @@ def accept_invitation(
                     clean_name,
                     clean_phone,
                     assigned_role,
-                    title_map.get(assigned_role, assigned_role),
+                    resolved_title,
                     assigned_bid,
                     branch_name,
                     assigned_fid,
@@ -645,6 +702,8 @@ def accept_invitation(
                 ),
             )
             user_id = cursor.lastrowid
+            if assigned_role == ROLE_STAFF:
+                ensure_staff_profile(cursor, user_id, assigned_fid)
             cursor.execute(
                 """
                 UPDATE user_invitations

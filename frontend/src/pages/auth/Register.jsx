@@ -466,6 +466,8 @@ export const Register = () => {
                       </div>
                       <input
                         type="text"
+                        name="fullName"
+                        autoComplete="name"
                         value={formData.fullName}
                         onChange={(e) => handleChange('fullName', e.target.value)}
                         placeholder="e.g. Rajesh Sharma"
@@ -491,6 +493,8 @@ export const Register = () => {
                       </div>
                       <input
                         type="email"
+                        name="email"
+                        autoComplete="email"
                         value={formData.email}
                         onChange={(e) => handleChange('email', e.target.value)}
                         placeholder="name@company.com"
@@ -519,6 +523,8 @@ export const Register = () => {
                       </div>
                       <input
                         type="tel"
+                        name="phone"
+                        autoComplete="tel"
                         value={formData.phone}
                         onChange={(e) => handleChange('phone', e.target.value)}
                         placeholder="9876543210"
@@ -545,6 +551,8 @@ export const Register = () => {
                       </div>
                       <input
                         type="text"
+                        name="orgName"
+                        autoComplete="organization"
                         value={formData.orgName}
                         onChange={(e) => handleChange('orgName', e.target.value)}
                         placeholder={accountType === ROLES.FRANCHISE_OWNER ? "e.g. Western Tours LLP" : "e.g. TravelSphere Franchises"}
@@ -574,6 +582,8 @@ export const Register = () => {
                         </div>
                         <input
                           type="text"
+                          name="branchName"
+                          autoComplete="off"
                           value={formData.branchName}
                           onChange={(e) => handleChange('branchName', e.target.value)}
                           placeholder="e.g. Mumbai Coastal Outlet"
@@ -598,7 +608,10 @@ export const Register = () => {
                           <MapPin className="w-3.5 h-3.5" />
                         </div>
                         <input
+                          id="register-location"
                           type="text"
+                          name="businessCity"
+                          autoComplete="address-level2"
                           value={formData.location}
                           onChange={(e) => handleChange('location', e.target.value)}
                           placeholder="e.g. Mumbai, Maharashtra"
@@ -651,6 +664,8 @@ export const Register = () => {
                         </div>
                         <input
                           type="text"
+                          name="authCode"
+                          autoComplete="off"
                           value={formData.authCode}
                           onChange={(e) => handleChange('authCode', e.target.value)}
                           placeholder="e.g. INV-MUM-2026"
@@ -680,6 +695,8 @@ export const Register = () => {
                       </div>
                       <input
                         type={showPassword ? 'text' : 'password'}
+                        name="password"
+                        autoComplete="new-password"
                         value={formData.password}
                         onChange={(e) => handleChange('password', e.target.value)}
                         placeholder="••••••••"
@@ -713,6 +730,8 @@ export const Register = () => {
                       </div>
                       <input
                         type={showConfirmPassword ? 'text' : 'password'}
+                        name="confirmPassword"
+                        autoComplete="new-password"
                         value={formData.confirmPassword}
                         onChange={(e) => handleChange('confirmPassword', e.target.value)}
                         placeholder="••••••••"

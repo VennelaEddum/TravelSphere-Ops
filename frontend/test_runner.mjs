@@ -806,6 +806,27 @@ assert(
   smtpFailed.state === 'connection_failed' && smtpFailed.troubleshooting.length === 1,
   'SMTP connection_failed state exposes actionable troubleshooting guidance'
 );
+const smtpLocalDev = resolveSmtpBannerState(
+  { configured: true, isLocalDev: true, isRealSmtp: false, status: 'local_dev', mode: 'local_dev' },
+  null
+);
+assert(
+  smtpLocalDev.state === 'local_dev' && smtpLocalDev.description.includes('NOT delivered to real inboxes'),
+  'Local Development SMTP state explicitly warns emails do not reach real inboxes'
+);
+const smtpLocalDevVerified = resolveSmtpBannerState(
+  { configured: true, isLocalDev: true, isRealSmtp: false, status: 'local_dev', mode: 'local_dev' },
+  { connected: true, status: 'local_dev', message: 'Local Development SMTP reachable at 127.0.0.1:1025 (local capture only — emails are NOT delivered to real inboxes).' }
+);
+assert(
+  smtpLocalDevVerified.state === 'local_dev_verified' && smtpLocalDevVerified.testedConnected === true,
+  'Local Development SMTP verified state preserves non-real-delivery distinction'
+);
+const registerSource = fs.readFileSync(new URL('./src/pages/auth/Register.jsx', import.meta.url), 'utf8');
+assert(
+  registerSource.includes('autoComplete="address-level2"') && registerSource.includes('autoComplete="new-password"'),
+  'Register Business Location/City sets autoComplete="address-level2" and passwords use new-password to prevent email autofill'
+);
 
 // TEST 11: User Management Dynamic Job Title Filter & Multi-Filter Combination
 console.log('\n--- 11. Testing Dynamic Job Title Filter & Combined User Filters ---');

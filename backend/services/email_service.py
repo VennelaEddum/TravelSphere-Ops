@@ -51,9 +51,24 @@ def get_smtp_config() -> dict:
     }
 
 
+def is_local_dev_smtp(cfg: Optional[dict] = None) -> bool:
+    """Return True when SMTP points to a local development capture host (not real inbox delivery)."""
+    cfg = cfg or get_smtp_config()
+    host = (cfg.get("host") or "").strip().lower()
+    if not host:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"} or host.endswith(".local")
+
+
 def is_smtp_configured() -> bool:
     cfg = get_smtp_config()
     return bool(cfg["host"] and cfg["from_email"])
+
+
+def is_real_smtp_configured() -> bool:
+    """Return True only when an external (non-localhost) SMTP server is configured."""
+    cfg = get_smtp_config()
+    return bool(cfg["host"] and cfg["from_email"] and not is_local_dev_smtp(cfg))
 
 
 def get_smtp_public_status() -> dict:
@@ -75,12 +90,39 @@ def get_smtp_public_status() -> dict:
         missing_auth.append("SMTP_PASSWORD")
 
     configured = bool(cfg["host"] and cfg["from_email"])
+    local_dev = configured and is_local_dev_smtp(cfg)
+    real_smtp = configured and not local_dev
     base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     env_file_present = os.path.isfile(os.path.join(base_dir, ".env"))
 
+    if not configured:
+        status = "not_configured"
+        mode = "not_configured"
+        message = (
+            "SMTP Not Configured: Email invitations cannot be sent to external inboxes until "
+            "SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, and SMTP_FROM_EMAIL are configured."
+        )
+    elif local_dev:
+        status = "local_dev"
+        mode = "local_dev"
+        message = (
+            f"Local Development SMTP ({cfg['host']}:{cfg['port']}): Emails are captured locally for "
+            "testing (e.g. dev_smtp_server.py in logs/dev_emails/) and are NOT delivered to real inboxes."
+        )
+    else:
+        status = "configured"
+        mode = "real_smtp"
+        message = (
+            f"Real SMTP Configured ({cfg['host']}:{cfg['port']}): External SMTP settings are configured. "
+            "Do not assume inbox delivery until transmission is confirmed or tested."
+        )
+
     return {
         "configured": configured,
-        "status": "configured" if configured else "not_configured",
+        "isLocalDev": local_dev,
+        "isRealSmtp": real_smtp,
+        "mode": mode,
+        "status": status,
         "host": cfg["host"] or None,
         "port": cfg["port"] if configured else None,
         "fromEmail": cfg["from_email"] or None,
@@ -91,11 +133,7 @@ def get_smtp_public_status() -> dict:
         "missingVariables": missing_required,
         "optionalAuthVariables": missing_auth,
         "envFilePresent": env_file_present,
-        "message": (
-            "SMTP environment variables are configured. Run 'Test SMTP Connection' to verify live mail server reachability."
-            if configured
-            else "Email delivery service is not configured. Actual invitation and OTP emails cannot be delivered until required SMTP variables are set."
-        ),
+        "message": message,
         "restartNotice": "Restart the FastAPI backend after updating .env or environment variables.",
     }
 
@@ -166,11 +204,16 @@ def test_smtp_connection() -> dict:
             ],
         }
 
+    local_dev = bool(public.get("isLocalDev"))
     return {
         **public,
         "connected": True,
-        "status": "configured",
-        "message": f"SMTP connection verified with {cfg['host']}:{cfg['port']} (no test email was sent).",
+        "status": "local_dev" if local_dev else "configured",
+        "message": (
+            f"Local Development SMTP reachable at {cfg['host']}:{cfg['port']} (local capture only — emails are NOT delivered to real inboxes)."
+            if local_dev
+            else f"External SMTP connection verified with {cfg['host']}:{cfg['port']} (handshake only — no test email was sent)."
+        ),
         "troubleshooting": [],
     }
 

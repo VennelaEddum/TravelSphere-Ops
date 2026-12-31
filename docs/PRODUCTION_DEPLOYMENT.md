@@ -35,6 +35,20 @@
 | `INVITATION_REQUIRES_FINAL_APPROVAL` | Optional | `false` (or `true` for dual-step admin activation) | When `true`, invited recipients who verify OTP & set a password still enter the Super Admin approval queue. |
 | `APP_BASE_URL` | Yes | `https://ops.yourdomain.com` | Public frontend URL used to construct `/accept-invite?token=...` links in invitation emails. |
 
+### Gmail SMTP Example (Requires Gmail App Password)
+
+When using a Google / Gmail sender account, standard Google account passwords are rejected over SMTP whenever 2-Step Verification is enabled. Create a 16-character **Gmail App Password** under Google Account Security and configure these variables in `.env` (never commit real values):
+
+```env
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=<Gmail address>
+SMTP_PASSWORD=<Gmail App Password>
+SMTP_FROM_EMAIL=<verified sender address>
+```
+
+- **Local Development SMTP vs. Real SMTP:** Running `python scripts/dev_smtp_server.py` at `127.0.0.1:1025` captures `.eml` files locally under `logs/dev_emails/` for testing only; emails captured locally do **not** reach real inboxes. Configure an external SMTP server (such as Gmail with an App Password or an enterprise relay) for live inbox delivery.
+
 ## 3. Pre-Cutover Checklist
 
 1. Verify `ENVIRONMENT=production`, `SEED_DEMO_ACCOUNTS=false`, `ALLOW_DEMO_TOKENS=false`, and unique `JWT_SECRET_KEY`.

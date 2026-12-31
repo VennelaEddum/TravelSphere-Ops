@@ -577,21 +577,36 @@ def test_smtp_status_and_connection_test_rbac_and_states(client, tokens, monkeyp
 
         cfg_res = client.get(API + "/admin/email-status", headers=sa)
         assert cfg_res.status_code == 200
-        assert cfg_res.json()["configured"] is True
-        assert cfg_res.json()["status"] == "configured"
+        cfg_body = cfg_res.json()
+        assert cfg_body["configured"] is True
+        assert cfg_body["status"] == "local_dev"
+        assert cfg_body["isLocalDev"] is True
+        assert cfg_body["isRealSmtp"] is False
+        assert "not delivered to real inboxes" in cfg_body["message"].lower()
         assert secret_pw not in cfg_res.text
 
         live_res = client.post(API + "/admin/email-test-connection", headers=sa)
         assert live_res.status_code == 200
         live_body = live_res.json()
         assert live_body["connected"] is True
-        assert live_body["status"] == "configured"
+        assert live_body["status"] == "local_dev"
+        assert live_body["isLocalDev"] is True
         assert secret_pw not in live_res.text
         assert not any(c.upper().startswith(("MAIL FROM", "RCPT TO", "DATA")) for c in cmds)
     finally:
         stop_ev.set()
         srv.close()
         thread.join(timeout=2)
+
+    # 3b. External SMTP host reports real SMTP configured status distinctly
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "ops@travelsphere.example")
+    real_cfg = client.get(API + "/admin/email-status", headers=sa)
+    assert real_cfg.status_code == 200
+    assert real_cfg.json()["status"] == "configured"
+    assert real_cfg.json()["isRealSmtp"] is True
+    assert real_cfg.json()["isLocalDev"] is False
 
     # 4. Failed SMTP authentication returns connection_failed without exposing password
     srv2, port2, _cmds2, stop_ev2, thread2 = _run_mock_smtp_server(auth_fail=True)
@@ -688,3 +703,119 @@ def test_dynamic_job_title_filter_and_combined_rbac(client, tokens):
     assert owner_res.status_code == 200
     owner_users = owner_res.json()["users"]
     assert all(u["role"] != "Super Admin" for u in owner_users)
+
+
+# ------------------------------------------------------------------ Staff Sync, Temporary Fallback & Real SMTP Invite Flow
+def test_staff_creation_syncs_staff_profiles_workforce_and_invitation_modes(client, tokens, monkeypatch):
+    sa = auth(tokens["Super Admin"])
+    mgr = auth(tokens["Branch Manager"])
+
+    # 0. Public /register still strictly blocks Staff self-registration
+    reg_staff = client.post(
+        API + "/auth/register",
+        json={
+            "fullName": "Blocked Public Staff",
+            "email": f"{_uniq('blkstaff')}@travelsphere.test",
+            "phone": "9820012345",
+            "accountType": "Staff",
+            "orgName": "Test",
+            "branchName": "Mumbai",
+            "password": "Password@123",
+        },
+    )
+    assert reg_staff.status_code == 403
+
+    # 1. Fallback temporary credentials mode (no external SMTP) creates users + staff_profiles + Module 4 visibility
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    monkeypatch.delenv("SMTP_FROM_EMAIL", raising=False)
+    staff_email = f"{_uniq('syncstaff')}@travelsphere.test"
+    custom_title = "Itinerary Specialist"
+    res = client.post(
+        API + "/admin/users/create-staff",
+        headers=mgr,
+        json={
+            "fullName": "Synced Staff Member",
+            "email": staff_email,
+            "phone": "+91 98200 77889",
+            "branchId": 1,
+            "title": custom_title,
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["staffProfileCreated"] is True
+    assert body["onboardingMode"] == "temporary_credentials"
+    temp_pw = body["temporaryPassword"]
+    assert len(temp_pw) >= 12
+    uid = body["user_id"]
+
+    conn = get_connection()
+    u_row = conn.execute("SELECT id, role, branch_id, franchise_id, password_hash, title FROM users WHERE id = ?", (uid,)).fetchone()
+    sp_row = conn.execute("SELECT user_id, employee_code, franchise_id, onboarding_token FROM staff_profiles WHERE user_id = ?", (uid,)).fetchone()
+    conn.close()
+    assert u_row is not None and u_row["role"] == "Staff" and u_row["title"] == custom_title
+    assert temp_pw not in u_row["password_hash"] and u_row["password_hash"].startswith("$2")
+    assert sp_row is not None and sp_row["franchise_id"] == u_row["franchise_id"]
+    assert sp_row["employee_code"] == body["employeeCode"]
+
+    # Staff logs in with generated temporary password and appears in Module 4 staff directory
+    login_res = login(client, staff_email, temp_pw)
+    assert login_res.status_code == 200, login_res.text
+    wf_list = client.get(API + "/workforce/staff", headers=mgr)
+    assert wf_list.status_code == 200
+    assert any(s["id"] == uid and s["employee_code"] == body["employeeCode"] for s in wf_list.json()["staff"])
+
+    # 2. Real external SMTP mode triggers invitation_service email + creates staff_profiles on acceptance
+    sent_emails = []
+
+    def _fake_send(to_email, subject, html_body, text_body):
+        sent_emails.append({"to": to_email, "subject": subject, "body": text_body + "\n" + html_body})
+        return {"delivered": True, "recipient": to_email}
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "ops@travelsphere.example")
+    monkeypatch.setattr("backend.services.invitation_service.send_email", _fake_send)
+    monkeypatch.setattr("backend.services.otp_service.send_email", _fake_send)
+
+    inv_staff_email = f"{_uniq('invstaff')}@travelsphere.test"
+    inv_res = client.post(
+        API + "/admin/users/create-staff",
+        headers=sa,
+        json={
+            "fullName": "Invited Staff Member",
+            "email": inv_staff_email,
+            "phone": "+91 98200 66778",
+            "branchId": 1,
+            "title": "Senior Visa Advisor",
+        },
+    )
+    assert inv_res.status_code == 200, inv_res.text
+    inv_body = inv_res.json()
+    assert inv_body["onboardingMode"] == "email_invitation"
+    assert "temporaryPassword" not in inv_body
+    assert len(sent_emails) == 1 and sent_emails[0]["to"] == inv_staff_email
+    token_match = re.search(r"token=([A-Za-z0-9_\-]+)", sent_emails[0]["body"])
+    assert token_match
+    inv_token = token_match.group(1)
+
+    assert client.post(API + "/auth/invitations/send-otp", json={"token": inv_token}).status_code == 200
+    assert len(sent_emails) == 2
+    otp_match = re.search(r"\b(\d{6})\b", sent_emails[1]["body"])
+    assert otp_match
+    assert client.post(API + "/auth/invitations/verify-otp", json={"token": inv_token, "otp": otp_match.group(1)}).status_code == 200
+    accept_res = client.post(
+        API + "/auth/invitations/accept",
+        json={"token": inv_token, "fullName": "Invited Staff Member", "phone": "+91 98200 66778", "password": "StaffLogin@123"},
+    )
+    assert accept_res.status_code == 200, accept_res.text
+    inv_login = login(client, inv_staff_email, "StaffLogin@123")
+    assert inv_login.status_code == 200
+    inv_uid = inv_login.json()["user"]["id"]
+
+    conn = get_connection()
+    inv_sp = conn.execute("SELECT user_id, employee_code, franchise_id FROM staff_profiles WHERE user_id = ?", (inv_uid,)).fetchone()
+    conn.close()
+    assert inv_sp is not None and inv_sp["franchise_id"] == 1
+    wf_after = client.get(API + "/workforce/staff", headers=sa)
+    assert any(s["id"] == inv_uid for s in wf_after.json()["staff"])

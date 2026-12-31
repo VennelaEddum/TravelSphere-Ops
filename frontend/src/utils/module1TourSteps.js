@@ -245,7 +245,7 @@ export const resolveSmtpBannerState = (emailStatus, connectionResult = null) => 
           : 'SMTP Connection Failed',
       description:
         connectionResult.message ||
-        'SMTP variables are present, but the backend could not complete a connection test to the mail server.',
+        'The configured SMTP server could not be reached or authenticated.',
       missingVariables: [],
       optionalAuthVariables: emailStatus.optionalAuthVariables || [],
       troubleshooting: Array.isArray(connectionResult.troubleshooting)
@@ -259,13 +259,39 @@ export const resolveSmtpBannerState = (emailStatus, connectionResult = null) => 
     };
   }
 
+  const isLocalDev =
+    Boolean(emailStatus.isLocalDev) ||
+    emailStatus.status === 'local_dev' ||
+    emailStatus.mode === 'local_dev';
+
+  if (isLocalDev) {
+    const connected = Boolean(connectionResult && connectionResult.connected === true);
+    return {
+      state: connected ? 'local_dev_verified' : 'local_dev',
+      title: connected
+        ? 'Local Development SMTP (Capture Server Reachable)'
+        : 'Local Development SMTP (Not Real Email Delivery)',
+      description:
+        (connected && connectionResult?.message) ||
+        emailStatus.message ||
+        'Emails are captured locally (e.g. dev_smtp_server.py at 127.0.0.1:1025) and are NOT delivered to real inboxes.',
+      missingVariables: [],
+      optionalAuthVariables: [],
+      troubleshooting: [
+        'Local capture writes .eml files under logs/dev_emails/ for testing only; recipients will never receive emails in real inboxes.',
+        'Switch to an external SMTP provider (e.g. smtp.gmail.com with a Gmail App Password) to send real invitation and OTP emails.'
+      ],
+      testedConnected: connected ? true : null
+    };
+  }
+
   if (connectionResult && connectionResult.connected === true) {
     return {
       state: 'configured_verified',
-      title: 'SMTP Configured & Connection Verified',
+      title: 'Real SMTP Configured (Handshake Verified)',
       description:
         connectionResult.message ||
-        'SMTP server handshake succeeded without sending an email. Live invitation and OTP email delivery is ready.',
+        'External SMTP server handshake succeeded without sending a test email. Actual inbox delivery is confirmed only when an invitation email is transmitted and accepted.',
       missingVariables: [],
       optionalAuthVariables: emailStatus.optionalAuthVariables || [],
       troubleshooting: [],
@@ -275,10 +301,10 @@ export const resolveSmtpBannerState = (emailStatus, connectionResult = null) => 
 
   return {
     state: 'configured',
-    title: 'SMTP Variables Configured (Connection Not Yet Tested)',
+    title: 'Real SMTP Configured (Delivery Unconfirmed)',
     description:
       emailStatus.message ||
-      'SMTP environment variables are set, which does not guarantee mail delivery on its own. Use Test SMTP Connection to verify live server reachability.',
+      'External SMTP settings are configured. Do not assume email delivery succeeded until a message is sent and accepted, or run Test SMTP Connection to verify reachability.',
     missingVariables: [],
     optionalAuthVariables: emailStatus.optionalAuthVariables || [],
     troubleshooting: [

@@ -705,12 +705,10 @@ export const createStaffAccount = async (staffData) => {
     const response = await api.post('/admin/users/create-staff', staffData);
     if (response.data) return response.data;
   } catch (err) {
-    if (err.response && err.response.data && err.response.data.detail) {
-      throw new Error(err.response.data.detail);
-    }
-    console.warn('Backend create staff unavailable.');
+    rethrowAuthOrHttpError(err);
+    throw new Error('Unable to create staff account. Backend unreachable.');
   }
-  return { success: true, message: `Staff account provisioned for ${staffData.fullName}.` };
+  throw new Error('Unexpected empty response from staff provisioning service.');
 };
 
 /**

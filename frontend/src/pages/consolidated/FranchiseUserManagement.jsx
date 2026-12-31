@@ -23,7 +23,11 @@ import {
   GitBranch,
   Send,
   Pencil,
-  Play
+  Play,
+  Copy,
+  Check,
+  Key,
+  AlertTriangle
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { MetricCard } from '../../components/common/MetricCard';
@@ -118,6 +122,10 @@ export const FranchiseUserManagement = () => {
   const [userJobTitleFilter, setUserJobTitleFilter] = useState('ALL');
   const [userStatusFilter, setUserStatusFilter] = useState('ALL');
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
+  const [staffCreating, setStaffCreating] = useState(false);
+  const [staffModalError, setStaffModalError] = useState('');
+  const [staffCredentialsModal, setStaffCredentialsModal] = useState(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
   const [editUserModal, setEditUserModal] = useState(null);
   const [staffForm, setStaffForm] = useState({
     fullName: '',
@@ -228,21 +236,70 @@ export const FranchiseUserManagement = () => {
   const handleCreateStaff = async (e) => {
     e.preventDefault();
     if (!staffForm.fullName || !staffForm.email) return;
+    setStaffCreating(true);
+    setStaffModalError('');
     try {
-      const payload = { ...staffForm };
-      if (!payload.password) delete payload.password; // backend generates a random temporary password
+      const payload = {
+        ...staffForm,
+        fullName: staffForm.fullName.trim(),
+        email: staffForm.email.trim(),
+        phone: staffForm.phone.trim(),
+        title: (staffForm.title || 'Travel Consultant').trim()
+      };
+      if (!payload.password) delete payload.password; // backend sends SMTP invite or generates one-time temp password
       const res = await createStaffAccount(payload);
-      setUserActionMsg({
-        type: 'success',
-        text: (res.message || 'Staff account created successfully.') +
-          (res.temporaryPassword ? ` Temporary password: ${res.temporaryPassword}` : '')
-      });
-      setTimeout(() => setUserActionMsg(null), res.temporaryPassword ? 30000 : 4000);
       setIsAddStaffOpen(false);
-      setStaffForm({ fullName: '', email: '', phone: '', branchId: 1, title: 'Travel Consultant', password: '' });
+      setStaffForm({
+        fullName: '',
+        email: '',
+        phone: '',
+        branchId: liveBranches[0]?.branch_id || 1,
+        title: 'Travel Consultant & Booking Specialist',
+        password: ''
+      });
+      if (res.temporaryPassword) {
+        setCopiedCreds(false);
+        setStaffCredentialsModal({
+          fullName: res.fullName || payload.fullName,
+          email: res.email || payload.email,
+          branchName: res.branchName || '',
+          employeeCode: res.employeeCode || '',
+          temporaryPassword: res.temporaryPassword,
+          inviteUrl: res.inviteUrl || '/login',
+          smtpMode: res.smtpMode || 'not_configured',
+          message: res.message
+        });
+      } else {
+        setUserActionMsg({
+          type: 'success',
+          text: res.message || 'Staff onboarding completed successfully.'
+        });
+        setTimeout(() => setUserActionMsg(null), 6000);
+      }
       await loadUsers();
     } catch (err) {
-      setUserActionMsg({ type: 'error', text: err.message || 'Failed to create staff account.' });
+      setStaffModalError(err.message || 'Failed to create staff account.');
+    } finally {
+      setStaffCreating(false);
+    }
+  };
+
+  const handleCopyStaffCredentials = async () => {
+    if (!staffCredentialsModal) return;
+    const text = [
+      `TravelSphere Ops Staff Credentials — ${staffCredentialsModal.fullName}`,
+      `Email: ${staffCredentialsModal.email}`,
+      staffCredentialsModal.employeeCode ? `Employee Code: ${staffCredentialsModal.employeeCode}` : null,
+      `Temporary Password: ${staffCredentialsModal.temporaryPassword}`,
+      `Sign-in URL: ${window.location.origin}/login`
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCreds(true);
+    } catch {
+      setStaffModalError('Clipboard unavailable; please copy credentials manually.');
     }
   };
 
@@ -703,18 +760,31 @@ export const FranchiseUserManagement = () => {
       {/* Provision Staff Modal */}
       <Modal
         isOpen={isAddStaffOpen}
-        onClose={() => setIsAddStaffOpen(false)}
+        onClose={() => {
+          setIsAddStaffOpen(false);
+          setStaffModalError('');
+        }}
         title="Provision Staff Account"
-        subtitle="Create an authorized Staff login under branch supervision."
+        subtitle="Creates both the Staff user login and Module 4 Workforce profile under branch supervision."
         size="md"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <Button variant="secondary" size="md" onClick={() => setIsAddStaffOpen(false)}>Cancel</Button>
-            <Button variant="primary" size="md" onClick={handleCreateStaff}>Create Staff Account</Button>
+            <Button variant="secondary" size="md" onClick={() => { setIsAddStaffOpen(false); setStaffModalError(''); }}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="md" onClick={handleCreateStaff} disabled={staffCreating}>
+              {staffCreating ? 'Provisioning...' : 'Create Staff Account'}
+            </Button>
           </div>
         }
       >
         <form onSubmit={handleCreateStaff} className="space-y-3.5 text-xs sm:text-sm">
+          {staffModalError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <span>{staffModalError}</span>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label>
             <input
@@ -737,15 +807,29 @@ export const FranchiseUserManagement = () => {
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number</label>
-            <input
-              type="text"
-              value={staffForm.phone}
-              onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })}
-              placeholder="+91 98200 44556"
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number *</label>
+              <input
+                type="text"
+                required
+                value={staffForm.phone}
+                onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })}
+                placeholder="+91 98200 44556"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Job Title *</label>
+              <input
+                type="text"
+                required
+                value={staffForm.title}
+                onChange={(e) => setStaffForm({ ...staffForm, title: e.target.value })}
+                placeholder="Travel Consultant"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -755,11 +839,20 @@ export const FranchiseUserManagement = () => {
                 onChange={(e) => setStaffForm({ ...staffForm, branchId: Number(e.target.value) })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
               >
-                <option value={1}>Mumbai Hub</option>
-                <option value={2}>Pune Gateway</option>
-                <option value={3}>Hyderabad Center</option>
-                <option value={4}>Nagpur Regional</option>
-                <option value={5}>Bengaluru Tech City</option>
+                {(liveBranches.length > 0
+                  ? liveBranches.filter((b) => Boolean(b.is_active))
+                  : [
+                      { branch_id: 1, branch_name: 'Mumbai Hub' },
+                      { branch_id: 2, branch_name: 'Pune Gateway' },
+                      { branch_id: 3, branch_name: 'Hyderabad Center' },
+                      { branch_id: 4, branch_name: 'Nagpur Regional' },
+                      { branch_id: 5, branch_name: 'Bengaluru Tech City' },
+                    ]
+                ).map((b) => (
+                  <option key={b.branch_id} value={b.branch_id}>
+                    {b.branch_name}{b.city ? ` (${b.city})` : ''}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -767,13 +860,71 @@ export const FranchiseUserManagement = () => {
               <input
                 type="text"
                 value={staffForm.password}
-                placeholder="Leave blank to auto-generate"
+                placeholder="Leave blank to invite or auto-generate"
                 onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
               />
             </div>
           </div>
+          <p className="text-[11px] text-slate-500">
+            If password is left blank: an OTP invitation is emailed when external SMTP is configured, or a one-time temporary password is generated for secure sharing otherwise.
+          </p>
         </form>
+      </Modal>
+
+      {/* One-Time Staff Credentials Modal (temporary fallback when external SMTP is inactive) */}
+      <Modal
+        isOpen={!!staffCredentialsModal}
+        onClose={() => setStaffCredentialsModal(null)}
+        title="Staff Onboarding Credentials"
+        subtitle="Displayed once only. Share these credentials securely with the new staff member."
+        size="md"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setStaffCredentialsModal(null)}>
+              Done
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={copiedCreds ? Check : Copy}
+              onClick={handleCopyStaffCredentials}
+            >
+              {copiedCreds ? 'Copied Credentials' : 'Copy Credentials'}
+            </Button>
+          </div>
+        }
+      >
+        {staffCredentialsModal && (
+          <div className="space-y-3 text-xs text-slate-700">
+            <div className="p-3.5 rounded-xl bg-[#F5F7FA] border border-slate-200 space-y-1.5">
+              <div><span className="font-semibold text-[#142B4A]">Staff Member:</span> {staffCredentialsModal.fullName}</div>
+              <div><span className="font-semibold text-[#142B4A]">Email:</span> <span className="font-mono">{staffCredentialsModal.email}</span></div>
+              {staffCredentialsModal.employeeCode && (
+                <div><span className="font-semibold text-[#142B4A]">Workforce Employee Code:</span> <span className="font-mono">{staffCredentialsModal.employeeCode}</span></div>
+              )}
+              {staffCredentialsModal.branchName && (
+                <div><span className="font-semibold text-[#142B4A]">Assigned Branch:</span> {staffCredentialsModal.branchName}</div>
+              )}
+              <div className="pt-1 border-t border-slate-200">
+                <span className="font-semibold text-[#142B4A]">Temporary Password:</span>{' '}
+                <code data-testid="staff-temp-password" className="px-2 py-0.5 rounded bg-white border border-teal-300 font-mono text-[#142B4A] font-bold">
+                  {staffCredentialsModal.temporaryPassword}
+                </code>
+              </div>
+              <div><span className="font-semibold text-[#142B4A]">Login Page:</span> <code>{window.location.origin}/login</code></div>
+            </div>
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2">
+              <Key className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <span>
+                {staffCredentialsModal.smtpMode === 'local_dev'
+                  ? 'Local Development SMTP is capture-only (not real inbox delivery), so temporary credentials were generated securely and hashed in the database. This password will not be shown again once closed.'
+                  : 'Real external SMTP is not configured, so temporary credentials were generated securely and hashed in the database. This password will not be shown again once closed.'}
+              </span>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Edit User Role & Scope Modal (Super Admin) */}

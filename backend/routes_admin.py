@@ -17,10 +17,12 @@ from backend.security import (
 )
 from backend.services.notification_service import NotificationService
 from backend.services.email_service import (
-    EmailConfigurationError, EmailDeliveryError, get_smtp_public_status, test_smtp_connection
+    EmailConfigurationError, EmailDeliveryError, get_smtp_public_status,
+    is_real_smtp_configured, test_smtp_connection
 )
 from backend.services.invitation_service import (
-    InvitationError, create_invitation, list_invitations, resend_invitation, cancel_invitation
+    InvitationError, create_invitation, ensure_staff_profile,
+    list_invitations, resend_invitation, cancel_invitation
 )
 
 router = APIRouter(prefix="/admin", tags=["Super Admin & User Management"])
@@ -625,68 +627,170 @@ def create_staff_user(
     current_user: dict = Depends(user_provisioners)
 ):
     """
-    Provision a Staff account.
+    Provision a Staff account & Module 4 workforce profile.
 
       Super Admin     -> any branch
       Franchise Owner -> branches of their own franchise
       Branch Manager  -> their own branch only
     Only the Staff role can be created here, whatever the request says.
+
+    When real external SMTP is configured and no explicit password is provided,
+    reuses invitation_service to email a role-locked OTP invitation.
+    Otherwise creates both `users` and `staff_profiles` atomically and returns a
+    one-time temporary password (only when auto-generated) without logging secrets.
     """
     if (req.role or "Staff").strip().title() != ROLE_STAFF:
         raise HTTPException(status_code=400, detail="Only Staff accounts can be provisioned through this endpoint.")
 
     conn = get_connection()
     cursor = conn.cursor()
-
     email_clean = req.email.lower().strip()
-    cursor.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email_clean,))
-    if cursor.fetchone():
-        conn.close()
-        raise HTTPException(status_code=409, detail="An account with this email address already exists.")
+    try:
+        cursor.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email_clean,))
+        if cursor.fetchone():
+            raise HTTPException(status_code=409, detail="An account with this email address already exists.")
 
-    cursor.execute(
-        "SELECT branch_id, branch_name, franchise_id, city, is_active FROM branches WHERE branch_id = ?",
-        (req.branchId,)
+        cursor.execute(
+            "SELECT branch_id, branch_name, franchise_id, city, is_active FROM branches WHERE branch_id = ?",
+            (req.branchId,)
+        )
+        branch = cursor.fetchone()
+        if not branch or not branch["is_active"]:
+            raise HTTPException(status_code=400, detail="Invalid branch ID.")
+
+        if not can_access_branch(current_user, branch["branch_id"], branch["franchise_id"]):
+            deny(current_user, "you can only provision staff for branches within your own scope.", "BRANCH", req.branchId)
+    finally:
+        conn.close()
+
+    smtp_status = get_smtp_public_status()
+    should_invite = (
+        not req.password
+        and req.deliveryMode != "temporary_password"
+        and is_real_smtp_configured()
     )
-    branch = cursor.fetchone()
-    if not branch or not branch["is_active"]:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Invalid branch ID.")
 
-    if not can_access_branch(current_user, branch["branch_id"], branch["franchise_id"]):
-        conn.close()
-        deny(current_user, "you can only provision staff for branches within your own scope.", "BRANCH", req.branchId)
+    if should_invite:
+        try:
+            title_note = f"Job Title: {(req.title or 'Travel Consultant').strip()}"
+            invitation = create_invitation(
+                email=email_clean,
+                intended_role=ROLE_STAFF,
+                franchise_id=branch["franchise_id"],
+                branch_id=branch["branch_id"],
+                actor=current_user,
+                notes=title_note,
+                ip_address=client_ip(http_request),
+            )
+            log_activity(
+                "STAFF_INVITED",
+                user=current_user,
+                resource_type="INVITATION",
+                resource_id=str(invitation["id"]),
+                details=f"Branch #{branch['branch_id']} | mode=email_invitation",
+                ip=client_ip(http_request),
+            )
+            return {
+                "success": True,
+                "onboardingMode": "email_invitation",
+                "smtpMode": smtp_status.get("mode", "real_smtp"),
+                "invitationId": invitation["id"],
+                "invitationStatus": invitation["status"],
+                "email": email_clean,
+                "expiresAt": invitation["expires_at"],
+                "message": (
+                    f"Staff invitation sent via external SMTP to {email_clean}. "
+                    "The staff member can verify via OTP, set their password, and log in."
+                ),
+            }
+        except InvitationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+        except EmailConfigurationError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except EmailDeliveryError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
 
     generated = None
+    onboarding_token = None
     password = req.password
+    onboarding_mode = "direct_password"
     if not password:
         generated = secrets.token_urlsafe(9) + "Aa1"
         password = generated
+        onboarding_token = secrets.token_urlsafe(32)
+        onboarding_mode = "temporary_credentials"
 
-    cursor.execute("""
-        INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, franchise_id, city, is_active)
-        VALUES (?, ?, ?, ?, 'Staff', ?, ?, ?, ?, ?, 1)
-    """, (
-        email_clean, hash_password(password), req.fullName.strip(), req.phone.strip(), req.title,
-        branch["branch_id"], branch["branch_name"], branch["franchise_id"], branch["city"]
-    ))
-    user_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
+    pwd_hash = hash_password(password)
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email_clean,))
+        if cursor.fetchone():
+            raise HTTPException(status_code=409, detail="An account with this email address already exists.")
+
+        cursor.execute(
+            """
+            INSERT INTO users (email, password_hash, full_name, phone, role, title, branch_id, branch_name, franchise_id, city, is_active)
+            VALUES (?, ?, ?, ?, 'Staff', ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                email_clean,
+                pwd_hash,
+                req.fullName.strip(),
+                req.phone.strip(),
+                (req.title or "Travel Consultant").strip(),
+                branch["branch_id"],
+                branch["branch_name"],
+                branch["franchise_id"],
+                branch["city"],
+            ),
+        )
+        user_id = cursor.lastrowid
+        employee_code = ensure_staff_profile(
+            cursor,
+            user_id,
+            branch["franchise_id"],
+            onboarding_token=onboarding_token,
+        )
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
     log_activity(
-        "STAFF_CREATED", user=current_user, resource_type="USER", resource_id=user_id,
-        details=f"Branch #{branch['branch_id']}", ip=client_ip(http_request)
+        "STAFF_CREATED",
+        user=current_user,
+        resource_type="USER",
+        resource_id=user_id,
+        details=f"Branch #{branch['branch_id']} | employee_code={employee_code} | mode={onboarding_mode}",
+        ip=client_ip(http_request),
     )
 
     response = {
         "success": True,
         "user_id": user_id,
-        "message": f"Staff account created successfully for {req.fullName}."
+        "email": email_clean,
+        "fullName": req.fullName.strip(),
+        "branchName": branch["branch_name"],
+        "employeeCode": employee_code,
+        "staffProfileCreated": True,
+        "onboardingMode": onboarding_mode,
+        "smtpMode": smtp_status.get("mode", "not_configured"),
+        "message": f"Staff account and workforce profile ({employee_code}) created for {req.fullName.strip()}.",
     }
     if generated:
         response["temporaryPassword"] = generated
-        response["message"] += " A temporary password was generated; share it securely and ask the user to change it."
+        response["inviteUrl"] = f"/login?invite={onboarding_token}"
+        response["message"] += (
+            " One-time temporary credentials were generated because real external SMTP is not active. "
+            "Copy and share them securely; this temporary password will not be displayed again."
+        )
     return response
 
 
@@ -1273,7 +1377,20 @@ def send_user_invitation(
             expires_in_hours=req.expiresInHours,
             ip_address=client_ip(http_request),
         )
-        return {"success": True, "invitation": invitation, "message": f"Invitation sent to {req.email}."}
+        smtp_status = get_smtp_public_status()
+        is_local = bool(smtp_status.get("isLocalDev"))
+        msg = (
+            f"Invitation captured locally for {req.email} by Local Development SMTP (not delivered to a real inbox)."
+            if is_local
+            else f"Invitation accepted by external SMTP server for {req.email}."
+        )
+        return {
+            "success": True,
+            "invitation": invitation,
+            "smtpMode": smtp_status.get("mode", "real_smtp"),
+            "isLocalDev": is_local,
+            "message": msg,
+        }
     except InvitationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
     except EmailConfigurationError as exc:
@@ -1290,7 +1407,20 @@ def resend_user_invitation(
 ):
     try:
         invitation = resend_invitation(invitation_id, current_user, ip_address=client_ip(http_request))
-        return {"success": True, "invitation": invitation, "message": "Invitation resent successfully."}
+        smtp_status = get_smtp_public_status()
+        is_local = bool(smtp_status.get("isLocalDev"))
+        msg = (
+            "Invitation resent to Local Development SMTP capture (not delivered to a real inbox)."
+            if is_local
+            else "Invitation re-accepted by external SMTP server."
+        )
+        return {
+            "success": True,
+            "invitation": invitation,
+            "smtpMode": smtp_status.get("mode", "real_smtp"),
+            "isLocalDev": is_local,
+            "message": msg,
+        }
     except InvitationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
     except EmailConfigurationError as exc:

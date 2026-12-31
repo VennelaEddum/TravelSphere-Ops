@@ -527,7 +527,7 @@ export const InvitationsPanel = ({ onMessage }) => {
           wrap: 'bg-emerald-50/90 border-emerald-200 text-emerald-900',
           iconWrap: 'bg-emerald-100 text-emerald-700',
           badge: 'success',
-          badgeText: 'Connected',
+          badgeText: 'Real SMTP Connected',
           Icon: CheckCircle2
         }
       : smtpBanner.state === 'configured'
@@ -535,7 +535,15 @@ export const InvitationsPanel = ({ onMessage }) => {
           wrap: 'bg-[#EAF4FA] border-sky-200 text-[#142B4A]',
           iconWrap: 'bg-sky-100 text-[#0F9D9A]',
           badge: 'primary',
-          badgeText: 'Configured',
+          badgeText: 'Real SMTP Configured',
+          Icon: Server
+        }
+      : smtpBanner.state === 'local_dev' || smtpBanner.state === 'local_dev_verified'
+      ? {
+          wrap: 'bg-amber-50/90 border-amber-300 text-amber-950',
+          iconWrap: 'bg-amber-100 text-amber-700',
+          badge: 'warning',
+          badgeText: smtpBanner.state === 'local_dev_verified' ? 'Local Dev SMTP (Connected)' : 'Local Dev SMTP',
           Icon: Server
         }
       : smtpBanner.state === 'connection_failed'
@@ -938,19 +946,28 @@ export const InvitationsPanel = ({ onMessage }) => {
           </div>
 
           <div className="space-y-1.5">
-            <p className="font-bold text-[#142B4A]">Safe <code>.env</code> Placeholder Template</p>
-            <pre className="p-3 rounded-xl bg-[#142B4A] text-slate-100 font-mono text-[11px] overflow-x-auto">{`SMTP_HOST=smtp.provider.example
+            <p className="font-bold text-[#142B4A]">Gmail Real SMTP Example (Requires Gmail App Password)</p>
+            <p className="text-[11px] text-slate-600">
+              Google accounts with 2-Step Verification do not accept regular account passwords for SMTP. Generate a 16-character <strong>Gmail App Password</strong> in Google Account Security and place it in your server <code>.env</code>:
+            </p>
+            <pre className="p-3 rounded-xl bg-[#142B4A] text-slate-100 font-mono text-[11px] overflow-x-auto">{`SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
-SMTP_USERNAME=your-smtp-username
-SMTP_PASSWORD=replace-with-provider-app-password
-SMTP_FROM_EMAIL=noreply@yourdomain.com
+SMTP_USERNAME=<Gmail address>
+SMTP_PASSWORD=<Gmail App Password>
+SMTP_FROM_EMAIL=<verified sender address>
 SMTP_FROM_NAME=TravelSphere Ops
 SMTP_USE_TLS=true`}</pre>
           </div>
 
-          <p className="text-[11px] text-slate-500">
-            Keep <code>.env.example</code> limited to blank or safe placeholders, never commit <code>.env</code> to Git, and use <strong>Test SMTP Connection</strong> above to confirm live connectivity without sending an email.
-          </p>
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
+            <p className="font-bold text-[#142B4A]">Local Development SMTP vs. Real SMTP</p>
+            <p>
+              Running <code>python scripts/dev_smtp_server.py</code> at <code>127.0.0.1:1025</code> captures emails locally in <code>logs/dev_emails/</code> for testing only — captured messages never reach external user inboxes.
+            </p>
+            <p>
+              Keep <code>.env.example</code> limited to safe placeholders, never commit <code>.env</code> or real credentials to Git, and use <strong>Test SMTP Connection</strong> above to verify reachability without sending an email.
+            </p>
+          </div>
         </div>
       </Modal>
 
