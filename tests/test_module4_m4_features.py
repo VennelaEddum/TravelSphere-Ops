@@ -286,7 +286,7 @@ def test_staff_operational_capabilities_gate_claims_and_audit_completion(isolate
     audit_task = _create_task(client, manager, title="Audit claim disabled")
     conn = get_conn()
     conn.execute(
-        "UPDATE tasks SET checklist_category = 'weekly_shift_handover' WHERE task_id = ?",
+        "UPDATE tasks SET checklist_category = 'monthly_branch_audit' WHERE task_id = ?",
         (audit_task,),
     )
     conn.commit()
@@ -301,7 +301,7 @@ def test_staff_operational_capabilities_gate_claims_and_audit_completion(isolate
     enabled_audit_task = _create_task(client, manager, title="Audit claim enabled")
     conn = get_conn()
     conn.execute(
-        "UPDATE tasks SET checklist_category = 'weekly_shift_handover' WHERE task_id = ?",
+        "UPDATE tasks SET checklist_category = 'monthly_branch_audit' WHERE task_id = ?",
         (enabled_audit_task,),
     )
     conn.commit()
@@ -321,7 +321,7 @@ def test_staff_operational_capabilities_gate_claims_and_audit_completion(isolate
     )
     conn = get_conn()
     conn.execute(
-        "UPDATE tasks SET checklist_category = 'weekly_shift_handover' WHERE task_id = ?",
+        "UPDATE tasks SET checklist_category = 'monthly_branch_audit' WHERE task_id = ?",
         (completion_task,),
     )
     conn.commit()
